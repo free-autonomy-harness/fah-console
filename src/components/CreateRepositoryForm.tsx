@@ -9,6 +9,7 @@ import type {
   RepositoryTaskValidationErrors,
   RepositoryTemplate,
 } from '../repositoryTasks';
+import { CreateRepoStatusPanel } from './CreateRepoStatus';
 
 interface CreateRepositoryFormProps {
   accessToken: string;
@@ -158,15 +159,18 @@ export function CreateRepositoryForm({ accessToken }: CreateRepositoryFormProps)
             <a href={submission.issueUrl} target="_blank" rel="noreferrer">
               Issue #{submission.issueNumber} и ответ харнеса ↗
             </a>
-            <a href={submission.repositoryUrl} target="_blank" rel="noreferrer">
-              Будущий репозиторий {submission.repositoryName} ↗
-            </a>
           </div>
           <p className="repository-status-note">
-            Статус подтверждает только отправку. Дубликат имени, выключенный
-            HARNESS_AUTOCREATE_REPOS или clarify — ошибки в ответе issue, а не создание
-            репозитория. Ссылка на будущий репозиторий заработает после успешного выполнения.
+            Отправка не означает создание репозитория. Дубликат имени, выключенный
+            HARNESS_AUTOCREATE_REPOS, дневной лимит или clarify видны ниже по статусу issue;
+            репозиторий появится только после ответа харнеса.
           </p>
+          <CreateRepoStatusPanel
+            accessToken={accessToken}
+            issueNumber={submission.issueNumber}
+            issueUrl={submission.issueUrl}
+            repositoryName={submission.repositoryName}
+          />
         </div>
       )}
     </section>
