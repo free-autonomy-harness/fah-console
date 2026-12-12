@@ -1,16 +1,21 @@
 import { useCallback, useEffect, useState } from 'react';
 import { DeviceCodePage } from './components/DeviceCodePage';
+import { OAuthCallbackPage } from './components/OAuthCallbackPage';
 import { ConsolePage } from './components/ConsolePage';
 import { LoginPage } from './components/LoginPage';
 import { loadOAuthConfig } from './auth/appConfig';
-import { OAUTH_SCOPE, OPERATOR_OAUTH_SCOPE } from './auth/oauth';
+import { OPERATOR_OAUTH_SCOPE } from './auth/oauth';
+import { parseOAuthCallback } from './auth/webFlow';
 import { useSession } from './auth/useSession';
 import type { OAuthAppConfig, Session } from './auth/types';
 
 type View =
   | { kind: 'loading' }
   | { kind: 'login' }
-  | { kind: 'device'; config: OAuthAppConfig | null; scope: string; returnTo: 'login' | 'console' }
+  /** Возврат из GitHub с ?code=…&state=…: завершение Authorization Code Flow. */
+  | { kind: 'callback'; config: OAuthAppConfig | null }
+  /** Повторный вход оператора через Device Flow (scope с repo). */
+  | { kind: 'device'; config: OAuthAppConfig | null; scope: string }
   | { kind: 'console' };
 
 export function App() {
@@ -18,11 +23,17 @@ export function App() {
   const [view, setView] = useState<View>({ kind: 'loading' });
 
   useEffect(() => {
+    // Возврат из GitHub продолжает вход даже при активной сессии: повторный
+    // вход (например, смена аккаунта) заменяет сессию целиком.
+    if (parseOAuthCallback(window.location.search).kind !== 'none') {
+      setView({ kind: 'callback', config: loadOAuthConfig() });
+      return;
+    }
     setView(session !== null ? { kind: 'console' } : { kind: 'login' });
     // Сессия читается один раз при монтировании; дальнейшие переходы — по входу/выходу.
-  }, []);
+  }, [session]);
 
-  const handleDeviceSuccess = useCallback(
+  const handleCallbackSuccess = useCallback(
     (nextSession: Session): void => {
       signIn(nextSession);
       setView({ kind: 'console' });
@@ -31,25 +42,16 @@ export function App() {
   );
 
   const handleDeviceCancel = useCallback((): void => {
-    setView((current) => {
-      if (current.kind !== 'device') return current;
-      // Возврат на экран, с которого начался вход; отмена не удаляет сессию.
-      return current.returnTo === 'console' && session !== null
-        ? { kind: 'console' }
-        : { kind: 'login' };
-    });
+    // Device Flow остался только для повторного входа оператора: он начинается
+    // из консоли, поэтому отмена возвращает в консоль (или на вход без сессии).
+    setView(session !== null ? { kind: 'console' } : { kind: 'login' });
   }, [session]);
-
-  const startLogin = useCallback((config: OAuthAppConfig): void => {
-    setView({ kind: 'device', config, scope: OAUTH_SCOPE, returnTo: 'login' });
-  }, []);
 
   const startOperatorReauth = useCallback((): void => {
     setView({
       kind: 'device',
       config: loadOAuthConfig(),
       scope: OPERATOR_OAUTH_SCOPE,
-      returnTo: 'console',
     });
   }, []);
 
@@ -65,18 +67,21 @@ export function App() {
       </main>
     );
   }
+  if (view.kind === 'callback') {
+    return <OAuthCallbackPage config={view.config} onSuccess={handleCallbackSuccess} />;
+  }
   if (view.kind === 'device') {
     return (
       <DeviceCodePage
         config={view.config}
         scope={view.scope}
-        onSuccess={handleDeviceSuccess}
+        onSuccess={handleCallbackSuccess}
         onCancel={handleDeviceCancel}
       />
     );
   }
   if (view.kind === 'login' || session === null) {
-    return <LoginPage onLogin={startLogin} />;
+    return <LoginPage />;
   }
   return (
     <ConsolePage

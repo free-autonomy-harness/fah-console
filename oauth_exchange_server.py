@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""Серверный обменный endpoint для входа в harness-console через GitHub web flow.
+
+Консоль (GitHub Pages, статический сайт) не может хранить client_secret:
+после редиректа на github.com/login/oauth/authorize она получает одноразовый
+?code=… и отправляет его сюда. Только этот сервис знает GITHUB_CLIENT_SECRET,
+обменивает code на access token у GitHub и возвращает токен консоли.
+
+Контракт (вызывается из src/auth/webFlow.ts):
+
+    POST /token
+    Content-Type: application/x-www-form-urlencoded
+    body: code=<одноразовый code>&redirect_uri=<адрес возврата>
+
+Ответы (JSON, Cache-Control: no-store):
+
+    200 {"access_token": "…", "token_type": "bearer", "scope": "read:user public_repo"}
+    400 {"error": "bad_verification_code", "error_description": "…"}   — ошибка GitHub
+    400 {"error": "invalid_request", "error_description": "…"}          — плохой запрос
+    403 {"error": "origin_forbidden", "error_description": "…"}         — Origin вне allowlist
+    502 {"error": "upstream_unavailable" | "upstream_invalid_response", …}
+
+Секрет и выданные токены никогда не пишутся в логи. Code одноразовый и живёт
+10 минут, поэтому повторная отправка того же code возвращает ошибку GitHub.
+
+Запуск (референсная реализация, только stdlib Python 3.10+):
+
+    GITHUB_CLIENT_ID=Ov23li… GITHUB_CLIENT_SECRET=… \
+    EXCHANGE_ALLOWED_ORIGINS=https://free-autonomy-harness.github.io \
+    PORT=8787 python3 oauth_exchange_server.py
+
+За HTTPS-прокси (обязательно в проде: браузеры не шлют form POST на http)
+сервис ставится за nginx/caddy/облачным LB, который терминирует TLS и
+пробрасывает заголовок Origin как есть. Секрет держится в env/secret-manager,
+не в репозитории и не в клиентском бандле (guard `no-client-secrets`).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib import error as urlerror
+from urllib import parse as urlparse
+from urllib import request as urlrequest
+
+GITHUB_TOKEN_URL = os.environ.get("GITHUB_TOKEN_URL", "https://github.com/login/oauth/access_token")
+GITHUB_CLIENT_ID = os.environ.get("GITHUB_CLIENT_ID", "")
+GITHUB_CLIENT_SECRET = os.environ.get("GITHUB_CLIENT_SECRET", "")
+# Origin консоли, которому разрешено читать ответы (CORS) и слать запросы.
+EXCHANGE_ALLOWED_ORIGINS = [
+    origin.strip()
+    for origin in os.environ.get(
+        "EXCHANGE_ALLOWED_ORIGINS",
+        "https://free-autonomy-harness.github.io",
+    ).split(",")
+    if origin.strip()
+]
+BIND_ADDRESS = os.environ.get("BIND", "127.0.0.1")
+PORT = int(os.environ.get("PORT", "8787"))
+EXCHANGE_PATH = "/token"
+MAX_BODY_BYTES = 8192
+UPSTREAM_TIMEOUT_SECONDS = 15
+
+
+def log(message: str) -> None:
+    """Строки лога без тел запросов, секретов и токенов."""
+    print(time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), message, flush=True)
+
+
+class ExchangeConfigError(RuntimeError):
+    """Сервис нельзя запускать без client_id/client_secret."""
+
+
+def exchange_code(code: str, redirect_uri: str) -> tuple[int, dict]:
+    """Обмен code на токен у GitHub; возвращает (http_status, json_payload)."""
+    form = {
+        "client_id": GITHUB_CLIENT_ID,
+        "client_secret": GITHUB_CLIENT_SECRET,
+        "code": code,
+        "grant_type": "authorization_code",
+    }
+    if redirect_uri != "":
+        form["redirect_uri"] = redirect_uri
+    request = urlrequest.Request(
+        GITHUB_TOKEN_URL,
+        data=urlparse.urlencode(form).encode("utf-8"),
+        method="POST",
+        headers={"Accept": "application/json", "Content-Type": "application/x-www-form-urlencoded"},
+    )
+    try:
+        with urlrequest.urlopen(request, timeout=UPSTREAM_TIMEOUT_SECONDS) as response:
+            raw = response.read(MAX_BODY_BYTES)
+            status = response.status
+    except urlerror.HTTPError as cause:
+        # GitHub отвечает ошибкой обмена тем же JSON-форматом.
+        raw = cause.read(MAX_BODY_BYTES)
+        status = cause.code
+    except (urlerror.URLError, OSError, TimeoutError) as cause:
+        log(f"upstream unreachable: {type(cause).__name__}")
+        return 502, {"error": "upstream_unavailable", "error_description": "github.com недоступен"}
+
+    try:
+        payload = json.loads(raw.decode("utf-8", errors="replace"))
+        if not isinstance(payload, dict):
+            raise ValueError("not an object")
+    except (ValueError, UnicodeDecodeError):
+        log(f"upstream invalid response (status {status})")
+        return 502, {
+            "error": "upstream_invalid_response",
+            "error_description": f"github token endpoint вернул не-JSON ответ (status {status})",
+        }
+
+    if isinstance(payload.get("access_token"), str) and payload["access_token"] != "":
+        # Токен отдаётся как есть; scope нормализуем к строке (GitHub шлёт строку).
+        scope = payload.get("scope")
+        return 200, {
+            "access_token": payload["access_token"],
+            "token_type": payload.get("token_type") if isinstance(payload.get("token_type"), str) else "bearer",
+            "scope": scope if isinstance(scope, str) else "",
+        }
+
+    error = payload.get("error")
+    if isinstance(error, str) and error != "":
+        description = payload.get("error_description")
+        log(f"github rejected exchange: {error}")
+        return 400, {
+            "error": error,
+            "error_description": description if isinstance(description, str) else "",
+        }
+
+    log(f"upstream unexpected payload (status {status})")
+    return 502, {
+        "error": "upstream_invalid_response",
+        "error_description": f"github token endpoint responded with status {status} без access_token",
+    }
+
+
+class ExchangeHandler(BaseHTTPRequestHandler):
+    server_version = "harness-console-oauth-exchange/1.0"
+    protocol_version = "HTTP/1.1"
+
+    def _cors_origin(self) -> str | None:
+        origin = self.headers.get("Origin", "")
+        if origin != "" and origin in EXCHANGE_ALLOWED_ORIGINS:
+            return origin
+        return None
+
+    def _send_json(self, status: int, payload: dict) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        cors_origin = self._cors_origin()
+        if cors_origin is not None:
+            self.send_header("Access-Control-Allow-Origin", cors_origin)
+            self.send_header("Vary", "Origin")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_OPTIONS(self) -> None:  # noqa: N802 (имя фиксирует BaseHTTPRequestHandler)
+        # Preflight для клиентов, которые шлют JSON/кастомные заголовки: форма
+        # консоли CORS-simple, но не запрещаем и такой вызов.
+        cors_origin = self._cors_origin()
+        if cors_origin is None:
+            self._send_json(403, {"error": "origin_forbidden", "error_description": "Origin не в allowlist"})
+            return
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Origin", cors_origin)
+        self.send_header("Vary", "Origin")
+        self.send_header("Access-Control-Allow-Methods", "POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Max-Age", "600")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def do_GET(self) -> None:  # noqa: N802
+        if urlparse.urlsplit(self.path).path == "/healthz":
+            self._send_json(200, {"ok": True})
+            return
+        self._send_json(404, {"error": "not_found", "error_description": "Только POST /token и GET /healthz"})
+
+    def do_POST(self) -> None:  # noqa: N802
+        started = time.monotonic()
+        path = urlparse.urlsplit(self.path).path
+        if path != EXCHANGE_PATH:
+            self._send_json(404, {"error": "not_found", "error_description": "Обмен выполняется на POST /token"})
+            return
+        cors_origin = self._cors_origin()
+        if cors_origin is None and self.headers.get("Origin", "") != "":
+            log("forbidden origin (browser callers must be allowlisted)")
+            self._send_json(403, {"error": "origin_forbidden", "error_description": "Origin не в allowlist"})
+            return
+
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = -1
+        if length < 0 or length > MAX_BODY_BYTES:
+            self._send_json(400, {"error": "invalid_request", "error_description": "Некорректный Content-Length"})
+            return
+        raw = self.rfile.read(length) if length > 0 else b""
+        form = urlparse.parse_qs(raw.decode("utf-8", errors="replace"), keep_blank_values=True)
+        code_values = form.get("code", [])
+        code = code_values[0].strip() if code_values else ""
+        redirect_values = form.get("redirect_uri", [])
+        redirect_uri = redirect_values[0].strip() if redirect_values else ""
+        if code == "":
+            self._send_json(400, {
+                "error": "invalid_request",
+                "error_description": "Параметр code обязателен (form-encoded POST /token)",
+            })
+            return
+
+        status, payload = exchange_code(code, redirect_uri)
+        log(f"POST {path} -> {status} ({(time.monotonic() - started) * 1000:.0f} ms)")
+        self._send_json(status, payload)
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+        # Базовый лог access.log содержит путь; тел он не пишет, но дублирует
+        # наш формат — глушим и логируем сами только нужное.
+        return
+
+
+def main() -> int:
+    if GITHUB_CLIENT_ID == "" or GITHUB_CLIENT_SECRET == "":
+        print(
+            "Нужны переменные окружения GITHUB_CLIENT_ID и GITHUB_CLIENT_SECRET "
+            "(секрет только здесь, не в клиентском бандле).",
+            file=sys.stderr,
+        )
+        return 2
+    if GITHUB_TOKEN_URL.startswith("http://") and BIND_ADDRESS != "127.0.0.1":
+        print("Небезопасно: http:// до GitHub допустим только для локальной отладки.", file=sys.stderr)
+        return 2
+    server = ThreadingHTTPServer((BIND_ADDRESS, PORT), ExchangeHandler)
+    server.daemon_threads = True
+    log(f"exchange endpoint listening on http://{BIND_ADDRESS}:{PORT}{EXCHANGE_PATH}")
+    log(f"allowed origins: {', '.join(EXCHANGE_ALLOWED_ORIGINS) or '(никакие)'}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        log("shutdown")
+    finally:
+        server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

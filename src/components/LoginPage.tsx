@@ -1,48 +1,61 @@
 import { useState } from 'react';
 import { loadOAuthConfig, saveOAuthConfig } from '../auth/appConfig';
 import { OAUTH_SCOPE } from '../auth/oauth';
+import { startWebFlowLogin } from '../auth/webFlow';
 import type { OAuthAppConfig } from '../auth/types';
 
-interface LoginPageProps {
-  /** Открывает Device Flow: запрос кода устройства и показ user_code. */
-  onLogin: (config: OAuthAppConfig) => void;
-}
-
-export function LoginPage({ onLogin }: LoginPageProps) {
+export function LoginPage() {
   const [stored] = useState(() => loadOAuthConfig());
   const [clientId, setClientId] = useState(() => stored?.clientId ?? '');
+  const [exchangeUrl, setExchangeUrl] = useState(() => stored?.exchangeUrl ?? '');
   const [saved] = useState(() => stored !== null);
-  const [editing, setEditing] = useState(() => stored === null || stored.clientId.trim() === '');
+  const [editing, setEditing] = useState(
+    () =>
+      stored === null ||
+      stored.clientId.trim() === '' ||
+      (stored.exchangeUrl ?? '').trim() === '',
+  );
 
-  const ready = clientId.trim() !== '';
+  const clientReady = clientId.trim() !== '';
+  // Web flow требует оба публичных значения: client_id приложения и адрес
+  // серверного обменного endpoint (client_secret в браузере не хранится).
+  const ready = clientReady && exchangeUrl.trim() !== '';
 
   const handleSave = (): void => {
-    if (!ready) return;
-    const next: OAuthAppConfig = { clientId: clientId.trim() };
+    if (!clientReady) return;
+    const next: OAuthAppConfig = { clientId: clientId.trim(), exchangeUrl: exchangeUrl.trim() };
     saveOAuthConfig(next);
     setClientId(next.clientId);
+    setExchangeUrl(next.exchangeUrl ?? '');
     setEditing(false);
   };
 
   const handleLogin = (): void => {
     if (!ready) return;
-    onLogin({ clientId: clientId.trim() });
+    const config: OAuthAppConfig = { clientId: clientId.trim(), exchangeUrl: exchangeUrl.trim() };
+    // Сохраняем использованную конфигурацию и редиректим на GitHub: страница
+    // перезагрузится с ?code=…&state=…, вход завершит OAuthCallbackPage.
+    saveOAuthConfig(config);
+    startWebFlowLogin(config);
   };
 
   return (
     <main className="login">
       <h1>Вход в консоль</h1>
       <p className="login-lead">
-        Вход через GitHub Device Flow: без паролей и без client_secret в браузере. GitHub покажет
-        одноразовый код — введите его на github.com/login/device, и консоль сама получит сессию.
+        Вход через GitHub без паролей: консоль перенаправит вас на
+        github.com/login/oauth/authorize, GitHub вернёт одноразовый code, а серверный обменный
+        endpoint (единственный, у кого есть client_secret) обменяет его на сессию. Сессия
+        привязывается к неизменяемому GitHub user id.
       </p>
       <button type="button" className="btn btn-primary" onClick={handleLogin} disabled={!ready}>
         Войти через GitHub
       </button>
       {!ready && (
         <p className="login-hint">
-          Кнопка станет активной после настройки OAuth-приложения. Нужен только client_id:
-          exchange-прокси и client_secret Device Flow не требуются.
+          Кнопка станет активной после настройки OAuth-приложения: нужен публичный client_id и адрес
+          обменного endpoint, который серверно обменивает code на токен. Client secret в браузере не
+          вводится, не хранится и никуда не отправляется.
         </p>
       )}
 
@@ -51,8 +64,9 @@ export function LoginPage({ onLogin }: LoginPageProps) {
           <h2>Настройка OAuth-приложения</h2>
           <p>
             Приложение <code>fah-console</code>: GitHub → Settings → Developer settings → OAuth
-            Apps → fah-console. Client ID публичный, вводить client_secret никуда не нужно:
-            во frontend он не хранится и не передаётся.
+            Apps → fah-console. Client ID публичный; Callback URL приложения должен совпадать с
+            адресом этой страницы. Client secret вводится только в настройках обменного endpoint
+            на сервере.
           </p>
           <label>
             GitHub client_id
@@ -64,17 +78,29 @@ export function LoginPage({ onLogin }: LoginPageProps) {
               spellCheck={false}
             />
           </label>
+          <label>
+            Адрес обменного endpoint (token exchange)
+            <input
+              value={exchangeUrl}
+              onChange={(event) => setExchangeUrl(event.target.value)}
+              placeholder="https://oauth-exchange.example.org/token"
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </label>
           <p>
-            Callback URL для Device Flow не используется; в настройках приложения достаточно
-            включить Device Flow. Access token получается поллингом с этим устройства.
+            Обменный endpoint принимает POST с code и redirect_uri, а GitHub отдаёт ему access
+            token только вместе с client_secret. Референсная реализация —{' '}
+            <code>oauth_exchange_server.py</code> в корне репозитория.
           </p>
-          <button type="button" className="btn" onClick={handleSave} disabled={!ready}>
+          <button type="button" className="btn" onClick={handleSave} disabled={!clientReady}>
             Сохранить
           </button>
           {saved && (
             <p className="login-hint">
-              Прошлые настройки были сохранены в этом браузере и будут перезаписаны. Ранее
-              настроенный exchange-прокси больше не нужен: сохраняется только client_id.
+              Прошлые настройки были сохранены в этом браузере и будут перезаписаны. Вход выполняется
+              через Authorization Code Flow: Device Flow остаётся только для повторного входа
+              оператора с расширенными правами.
             </p>
           )}
         </section>
@@ -84,7 +110,7 @@ export function LoginPage({ onLogin }: LoginPageProps) {
             Изменить OAuth-настройки
           </button>
           {' · '}scope: <code>{OAUTH_SCOPE}</code>
-          {' · '}вход через Device Flow
+          {' · '}вход через Authorization Code Flow
         </p>
       )}
     </main>

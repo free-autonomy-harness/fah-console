@@ -5,17 +5,20 @@ import { memoryStore } from './storage';
 describe('oauth app config', () => {
   it('roundtrip с обрезкой пробелов', () => {
     const store = memoryStore();
-    saveOAuthConfig({ clientId: '  id-1  ' }, store);
-    expect(loadOAuthConfig(store)).toEqual({ clientId: 'id-1' });
+    saveOAuthConfig(
+      { clientId: '  id-1  ', exchangeUrl: '  https://exchange.example/token  ' },
+      store,
+    );
+    expect(loadOAuthConfig(store)).toEqual({
+      clientId: 'id-1',
+      exchangeUrl: 'https://exchange.example/token',
+    });
   });
 
-  it('legacy-настройки с exchangeUrl читаются: clientId остаётся, прокси игнорируется', () => {
+  it('legacy-настройки эпохи Device Flow без exchangeUrl читаются: exchangeUrl пустой', () => {
     const store = memoryStore();
-    store.set(
-      OAUTH_CONFIG_KEY,
-      JSON.stringify({ clientId: 'legacy-id', exchangeUrl: 'https://proxy.example' }),
-    );
-    expect(loadOAuthConfig(store)).toEqual({ clientId: 'legacy-id' });
+    store.set(OAUTH_CONFIG_KEY, JSON.stringify({ clientId: 'legacy-id' }));
+    expect(loadOAuthConfig(store)).toEqual({ clientId: 'legacy-id', exchangeUrl: '' });
   });
 
   it('без настроек возвращает null', () => {
@@ -34,7 +37,7 @@ describe('oauth app config', () => {
     expect(loadOAuthConfig(store)).toBeNull();
   });
 
-  it('пустая конфигурация имеет пустой client_id', () => {
-    expect(emptyOAuthConfig()).toEqual({ clientId: '' });
+  it('пустая конфигурация имеет пустой client_id и адрес endpoint', () => {
+    expect(emptyOAuthConfig()).toEqual({ clientId: '', exchangeUrl: '' });
   });
 });
