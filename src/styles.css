@@ -11,7 +11,7 @@ body {
 }
 
 .login,
-.callback,
+.device,
 .loading,
 .console {
   width: 100%;
@@ -21,7 +21,7 @@ body {
 }
 
 .login,
-.callback,
+.device,
 .loading {
   max-width: 40rem;
 }
@@ -117,6 +117,30 @@ textarea {
   margin-top: 1.5rem;
   border-top: 1px solid rgba(127, 127, 127, 0.35);
   padding-top: 1rem;
+}
+
+/* Device Flow: user_code крупно, шаги входа как нумерованный список. */
+.device-steps {
+  padding-left: 1.25rem;
+}
+
+.device-steps li {
+  margin: 0.5rem 0;
+}
+
+.device-user-code {
+  font-size: 1.4rem;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  padding: 0.2rem 0.6rem;
+}
+
+.device-copy {
+  margin-left: 0.75rem;
+}
+
+.device-status {
+  font-weight: 600;
 }
 
 .error-text {

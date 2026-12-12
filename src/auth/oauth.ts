@@ -1,10 +1,15 @@
-import { BASE_PATH } from '../config';
-import type { KVStore } from './storage';
-import { browserSessionStore, prefixedStore } from './storage';
 import type { AuthResult, OAuthAppConfig, OAuthError, Session } from './types';
 
-export const GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize';
+/**
+ * GitHub Device Flow (RFC 8628 в реализации GitHub): вход без redirect/callback
+ * и без client_secret во frontend. Консоль запрашивает код устройства, показывает
+ * user_code, а токен получает поллингом — серверный exchange-прокси не нужен.
+ * docs: https://docs.github.com/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#device-flow
+ */
+export const GITHUB_DEVICE_CODE_URL = 'https://github.com/login/device/code';
+export const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
 export const GITHUB_USER_API_URL = 'https://api.github.com/user';
+
 /** Профиль и создание задач в публичном harness-core; private repo access не запрашивается. */
 export const OAUTH_SCOPE = 'read:user public_repo';
 
@@ -15,26 +20,20 @@ export const OAUTH_SCOPE = 'read:user public_repo';
  */
 export const OPERATOR_OAUTH_SCOPE = `${OAUTH_SCOPE} repo`;
 
-/** Ключ одноразового state в sessionStorage. */
-export const PENDING_STATE_KEY = 'oauth:pending-state';
+/** Grant type Device Flow по RFC 8628 / GitHub docs. */
+export const DEVICE_GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:device_code';
 
-const HANDLED_CODES = new Set<string>();
-
-export interface PendingAuth {
-  state: string;
-  createdAt: string;
-}
-
-export interface CallbackParams {
-  code?: string;
-  state?: string;
-  error?: string;
-  errorDescription?: string;
-}
-
-export interface ExchangeResponse {
-  accessToken: string;
-  scopes: string;
+/** Ответ GitHub на успешный запрос кода устройства (шаг 1 Device Flow). */
+export interface DeviceCodeInfo {
+  deviceCode: string;
+  userCode: string;
+  verificationUri: string;
+  /** Прямая ссылка с уже подставленным user_code, если GitHub её выдал. */
+  verificationUriComplete: string | null;
+  /** Через сколько секунд код устройства истечёт (обычно 900). */
+  expiresInSeconds: number;
+  /** Минимальный интервал опроса в секундах (обычно 5). */
+  intervalSeconds: number;
 }
 
 export interface GitHubProfile {
@@ -44,160 +43,227 @@ export interface GitHubProfile {
   avatarUrl: string | null;
 }
 
-export interface StartLoginOptions {
-  store?: KVStore;
-  redirectUri?: string;
-  /** Переопределение scope для повторного входа оператора. */
+export interface DeviceFlowOptions {
+  /** Переопределение scope (например, операторский вход с `repo`). */
   scope?: string;
-}
-
-export interface HandleCallbackOptions {
-  store?: KVStore;
   fetchImpl?: typeof fetch;
+  /** Пауза между попытками опроса (мс); подменяется в тестах. */
+  sleep?: (ms: number) => Promise<void>;
+  /** Вызывается один раз, когда user_code получен и его можно показать. */
+  onDeviceCode?: (info: DeviceCodeInfo) => void;
+  /** Отмена входа (кнопка или размонтирование страницы): опрос прекращается. */
+  isCancelled?: () => boolean;
 }
 
-/** Адрес callback (его же надо регистрировать в OAuth App). */
-export function callbackUrl(origin: string = window.location.origin): string {
-  return origin + BASE_PATH;
+export interface DevicePollOptions {
+  fetchImpl?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
+  isCancelled?: () => boolean;
+  /** Источник времени для проверки истечения; подменяется в тестах. */
+  now?: () => number;
 }
 
-/** Непредсказуемый одноразовый state: base64url от 16 случайных байт. */
-export function randomState(): string {
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  return base64UrlEncode(bytes);
-}
+/** Ошибка Device Flow с кодом, готовым к показу в UI как OAuthError. */
+export class DeviceFlowError extends Error {
+  readonly oauthCode: OAuthError['code'];
 
-export function base64UrlEncode(bytes: Uint8Array): string {
-  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-  let out = '';
-  for (let i = 0; i < bytes.length; i += 3) {
-    const b0 = bytes.at(i) ?? 0;
-    const b1 = bytes.at(i + 1);
-    const b2 = bytes.at(i + 2);
-    out += alphabet[b0 >> 2];
-    out += alphabet[((b0 & 0x03) << 4) | ((b1 ?? 0) >> 4)];
-    if (b1 === undefined) break;
-    out += alphabet[((b1 & 0x0f) << 2) | ((b2 ?? 0) >> 6)];
-    if (b2 === undefined) break;
-    out += alphabet[b2 & 0x3f];
-  }
-  return out;
-}
-
-export function buildAuthorizeUrl(
-  config: OAuthAppConfig,
-  state: string,
-  redirectUri: string,
-  scope: string = OAUTH_SCOPE,
-): string {
-  const url = new URL(GITHUB_AUTHORIZE_URL);
-  url.searchParams.set('client_id', config.clientId);
-  url.searchParams.set('redirect_uri', redirectUri);
-  url.searchParams.set('state', state);
-  url.searchParams.set('scope', scope);
-  return url.toString();
-}
-
-export function savePendingState(store: KVStore, state: string): PendingAuth {
-  const pending: PendingAuth = { state, createdAt: new Date().toISOString() };
-  store.set(PENDING_STATE_KEY, JSON.stringify(pending));
-  return pending;
-}
-
-/** Одноразовое чтение pending state: защита от повторного использования. */
-export function consumePendingState(store: KVStore): PendingAuth | null {
-  const raw = store.get(PENDING_STATE_KEY);
-  if (raw === null) return null;
-  store.remove(PENDING_STATE_KEY);
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== 'object' || parsed === null) return null;
-    const record = parsed as Record<string, unknown>;
-    if (typeof record.state !== 'string' || record.state.length === 0) return null;
-    if (typeof record.createdAt !== 'string') return null;
-    return { state: record.state, createdAt: record.createdAt };
-  } catch {
-    return null;
+  constructor(oauthCode: OAuthError['code'], message: string) {
+    super(message);
+    this.name = 'DeviceFlowError';
+    this.oauthCode = oauthCode;
   }
 }
 
-/** Готовит одноразовый state и возвращает URL авторизации GitHub. */
-export function startLogin(
-  config: OAuthAppConfig,
-  options: StartLoginOptions = {},
-): { authorizeUrl: string; redirectUri: string; state: string } {
-  const store = options.store ?? prefixedStore(browserSessionStore());
-  const redirectUri = options.redirectUri ?? callbackUrl();
-  const state = randomState();
-  savePendingState(store, state);
-  return {
-    authorizeUrl: buildAuthorizeUrl(config, state, redirectUri, options.scope),
-    redirectUri,
-    state,
-  };
+/** GitHub по умолчанию просит опрашивать не чаще раза в 5 секунд. */
+const DEFAULT_INTERVAL_SECONDS = 5;
+/** GitHub docs: при `slow_down` интервал увеличивается на 5 секунд. */
+const SLOW_DOWN_EXTRA_MS = 5000;
+/** Запасной срок жизни кода устройства, если GitHub не прислал expires_in. */
+const DEFAULT_EXPIRES_SECONDS = 900;
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }
 
-export function parseCallbackParams(search: string): CallbackParams {
-  const params = new URLSearchParams(search);
-  const result: CallbackParams = {};
-  const code = params.get('code');
-  if (code !== null && code !== '') result.code = code;
-  const state = params.get('state');
-  if (state !== null && state !== '') result.state = state;
-  const error = params.get('error');
-  if (error !== null && error !== '') result.error = error;
-  const errorDescription = params.get('error_description');
-  if (errorDescription !== null && errorDescription !== '') {
-    result.errorDescription = errorDescription;
+function asMessage(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
+function strField(json: Record<string, unknown>, key: string): string {
+  const value = json[key];
+  return typeof value === 'string' ? value : '';
+}
+
+function numField(json: Record<string, unknown>, key: string, fallback: number): number {
+  const value = json[key];
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value;
+  if (typeof value === 'string' && value !== '' && Number.isFinite(Number(value))) {
+    return Number(value);
   }
-  return result;
+  return fallback;
 }
 
-/** Есть ли в URL параметры OAuth callback (code+state или error). */
-export function hasCallbackParams(search: string): boolean {
-  const params = parseCallbackParams(search);
-  return params.error !== undefined || (params.code !== undefined && params.state !== undefined);
+function errorDescription(json: Record<string, unknown>): string {
+  const description = strField(json, 'error_description');
+  const error = strField(json, 'error');
+  if (description !== '' && error !== '') return `${error}: ${description}`;
+  return description !== '' ? description : error;
 }
 
 /**
- * Обмен code на access token. Секрет client_secret есть только у серверного
- * exchange-прокси; клиент шлёт ему code и redirect_uri.
+ * Шаг 1 Device Flow: запрос кода устройства. Тело — form-encoded, чтобы запрос
+ * оставался CORS-simple (без preflight) с origin GitHub Pages.
  */
-export async function exchangeCodeForToken(
-  code: string,
+export async function requestDeviceCode(
   config: OAuthAppConfig,
-  redirectUri: string,
+  scope: string = OAUTH_SCOPE,
   fetchImpl: typeof fetch = fetch,
-): Promise<ExchangeResponse> {
-  if (config.exchangeUrl.trim() === '') {
-    throw new Error('exchange endpoint is not configured');
-  }
-  const response = await fetchImpl(config.exchangeUrl, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-    body: JSON.stringify({ code, redirect_uri: redirectUri }),
-  });
-  if (!response.ok) {
-    throw new Error(`exchange endpoint responded with status ${response.status}`);
+): Promise<DeviceCodeInfo> {
+  let response: Response;
+  try {
+    response = await fetchImpl(GITHUB_DEVICE_CODE_URL, {
+      method: 'POST',
+      headers: { Accept: 'application/json' },
+      body: new URLSearchParams({ client_id: config.clientId.trim(), scope }),
+    });
+  } catch (cause) {
+    throw new DeviceFlowError(
+      'device_flow_failed',
+      `Сетевой запрос к github.com/login/device/code не удался: ${asMessage(cause)}`,
+    );
   }
   const text = await response.text();
-  let payload: ExchangeResponse;
+  let json: Record<string, unknown>;
   try {
-    const json = JSON.parse(text) as Record<string, unknown>;
-    payload = {
-      accessToken: typeof json.access_token === 'string' ? json.access_token : '',
-      scopes: typeof json.scope === 'string' ? json.scope : '',
-    };
+    json = JSON.parse(text) as Record<string, unknown>;
   } catch {
-    // Прокси может пробросить form-encoded ответ GitHub как есть.
-    const form = new URLSearchParams(text);
-    payload = { accessToken: form.get('access_token') ?? '', scopes: form.get('scope') ?? '' };
+    throw new DeviceFlowError(
+      'device_flow_failed',
+      `github device/code вернул не-JSON ответ (status ${response.status})`,
+    );
   }
-  if (payload.accessToken === '') {
-    throw new Error('exchange response has no access_token');
+  if (strField(json, 'error') !== '') {
+    throw new DeviceFlowError(
+      'device_flow_failed',
+      `github device/code отклонил запрос: ${errorDescription(json)}`,
+    );
   }
-  return payload;
+  if (!response.ok) {
+    throw new DeviceFlowError(
+      'device_flow_failed',
+      `github device/code responded with status ${response.status}`,
+    );
+  }
+  const deviceCode = strField(json, 'device_code');
+  const userCode = strField(json, 'user_code');
+  const verificationUri = strField(json, 'verification_uri');
+  if (deviceCode === '' || userCode === '' || verificationUri === '') {
+    throw new DeviceFlowError(
+      'device_flow_failed',
+      'github device/code вернул неполный payload (нет device_code/user_code/verification_uri)',
+    );
+  }
+  const verificationUriComplete = strField(json, 'verification_uri_complete');
+  return {
+    deviceCode,
+    userCode,
+    verificationUri,
+    verificationUriComplete: verificationUriComplete === '' ? null : verificationUriComplete,
+    expiresInSeconds: numField(json, 'expires_in', DEFAULT_EXPIRES_SECONDS),
+    intervalSeconds: numField(json, 'interval', DEFAULT_INTERVAL_SECONDS),
+  };
+}
+
+/**
+ * Шаг 3 Device Flow: поллинг access_token. Обрабатывает `authorization_pending`
+ * (ждём interval), `slow_down` (+5 c), `expired_token`, `access_denied` и
+ * неизвестные ошибки GitHub. Возвращает null, если вход отменён.
+ */
+export async function pollForAccessToken(
+  config: OAuthAppConfig,
+  device: DeviceCodeInfo,
+  options: DevicePollOptions = {},
+): Promise<{ accessToken: string; scopes: string } | null> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const sleep = options.sleep ?? defaultSleep;
+  const now = options.now ?? Date.now;
+  const expiresAt = now() + Math.max(device.expiresInSeconds, 0) * 1000;
+  let intervalMs = Math.max(device.intervalSeconds, 1) * 1000;
+
+  while (true) {
+    if (options.isCancelled?.() === true) return null;
+    let response: Response;
+    try {
+      response = await fetchImpl(GITHUB_TOKEN_URL, {
+        method: 'POST',
+        headers: { Accept: 'application/json' },
+        body: new URLSearchParams({
+          client_id: config.clientId.trim(),
+          device_code: device.deviceCode,
+          grant_type: DEVICE_GRANT_TYPE,
+        }),
+      });
+    } catch (cause) {
+      throw new DeviceFlowError(
+        'device_flow_failed',
+        `Сетевой запрос к github.com/login/oauth/access_token не удался: ${asMessage(cause)}`,
+      );
+    }
+    const text = await response.text();
+    let json: Record<string, unknown>;
+    try {
+      json = JSON.parse(text) as Record<string, unknown>;
+    } catch {
+      throw new DeviceFlowError(
+        'device_flow_failed',
+        `github access_token вернул не-JSON ответ (status ${response.status})`,
+      );
+    }
+    const error = strField(json, 'error');
+    if (error === 'authorization_pending') {
+      // Код ещё не введён: ждём интервал и опрашиваем снова.
+    } else if (error === 'slow_down') {
+      intervalMs += SLOW_DOWN_EXTRA_MS;
+    } else if (error === 'expired_token') {
+      throw new DeviceFlowError(
+        'device_code_expired',
+        `Код устройства истёк до подтверждения: ${errorDescription(json) || 'начните вход заново'}.`,
+      );
+    } else if (error === 'access_denied') {
+      throw new DeviceFlowError(
+        'access_denied',
+        errorDescription(json) || 'Вход отклонён на github.com (access_denied).',
+      );
+    } else if (error !== '') {
+      throw new DeviceFlowError(
+        'device_flow_failed',
+        `github access_token отклонил запрос: ${errorDescription(json)}`,
+      );
+    } else if (!response.ok) {
+      throw new DeviceFlowError(
+        'device_flow_failed',
+        `github access_token responded with status ${response.status}`,
+      );
+    } else {
+      const accessToken = strField(json, 'access_token');
+      if (accessToken === '') {
+        throw new DeviceFlowError(
+          'device_flow_failed',
+          'github access_token response has no access_token',
+        );
+      }
+      return { accessToken, scopes: strField(json, 'scope') };
+    }
+    if (now() >= expiresAt) {
+      throw new DeviceFlowError(
+        'device_code_expired',
+        'Код устройства истёк до подтверждения: начните вход заново.',
+      );
+    }
+    await sleep(intervalMs);
+  }
 }
 
 /** Профиль GitHub по access token; даёт неизменяемый user id. */
@@ -230,69 +296,63 @@ export async function fetchGitHubProfile(
 }
 
 /**
- * Завершает OAuth-вход: проверяет одноразовый state, обменивает code на
- * токен через exchange-прокси и создаёт сессию по профилю GitHub.
+ * Полный вход через Device Flow: код устройства → показ user_code → поллинг
+ * токена → профиль GitHub → сессия. Ошибки возвращаются как AuthResult,
+ * а не бросаются: UI показывает их на странице входа.
  */
-export async function handleCallback(
-  params: CallbackParams,
+export async function runDeviceFlow(
   config: OAuthAppConfig | null,
-  redirectUri: string,
-  options: HandleCallbackOptions = {},
+  options: DeviceFlowOptions = {},
 ): Promise<AuthResult> {
-  const store = options.store ?? prefixedStore(browserSessionStore());
-  const fetchImpl = options.fetchImpl ?? fetch;
   const fail = (code: OAuthError['code'], message: string): AuthResult => ({
     ok: false,
     error: { code, message },
   });
-
-  if (params.error !== undefined) {
-    return fail('access_denied', params.errorDescription ?? `GitHub отклонил вход: ${params.error}`);
-  }
-  if (config === null || config.clientId.trim() === '' || config.exchangeUrl.trim() === '') {
+  if (config === null || config.clientId.trim() === '') {
     return fail(
       'config_missing',
-      'OAuth-приложение не настроено: укажите client_id и exchange URL на странице входа.',
+      'OAuth-приложение не настроено: укажите client_id на странице входа.',
     );
   }
-  if (params.code === undefined || params.state === undefined) {
-    return fail('missing_code', 'В callback отсутствуют code и state.');
-  }
-  if (HANDLED_CODES.has(params.code)) {
-    return fail('already_handled', 'Этот code уже был использован.');
-  }
-  const pending = consumePendingState(store);
-  if (pending === null || pending.state !== params.state) {
-    return fail('state_mismatch', 'OAuth state не совпал: вход устарел или параметры подделаны.');
-  }
-  HANDLED_CODES.add(params.code);
-  try {
-    const { accessToken, scopes } = await exchangeCodeForToken(
-      params.code,
-      config,
-      redirectUri,
-      fetchImpl,
-    );
-    try {
-      const profile = await fetchGitHubProfile(accessToken, fetchImpl);
-      const session: Session = {
-        userId: profile.userId,
-        login: profile.login,
-        name: profile.name,
-        avatarUrl: profile.avatarUrl,
-        accessToken,
-        scopes,
-        createdAt: new Date().toISOString(),
-      };
-      return { ok: true, session };
-    } catch (cause) {
-      return fail('profile_failed', `Не удалось получить профиль GitHub: ${asMessage(cause)}`);
-    }
-  } catch (cause) {
-    return fail('exchange_failed', `Обмен code на токен не удался: ${asMessage(cause)}`);
-  }
-}
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const sleep = options.sleep ?? defaultSleep;
 
-function asMessage(cause: unknown): string {
-  return cause instanceof Error ? cause.message : String(cause);
+  let device: DeviceCodeInfo;
+  try {
+    device = await requestDeviceCode(config, options.scope ?? OAUTH_SCOPE, fetchImpl);
+  } catch (cause) {
+    if (cause instanceof DeviceFlowError) return fail(cause.oauthCode, cause.message);
+    return fail('device_flow_failed', `Не удалось запросить код устройства: ${asMessage(cause)}`);
+  }
+  options.onDeviceCode?.(device);
+
+  let token: { accessToken: string; scopes: string } | null;
+  try {
+    token = await pollForAccessToken(config, device, {
+      fetchImpl,
+      sleep,
+      isCancelled: options.isCancelled,
+    });
+  } catch (cause) {
+    if (cause instanceof DeviceFlowError) return fail(cause.oauthCode, cause.message);
+    return fail('device_flow_failed', `Опрос access token не удался: ${asMessage(cause)}`);
+  }
+  if (token === null) {
+    return fail('cancelled', 'Вход отменён: код устройства больше не опрашивается.');
+  }
+  try {
+    const profile = await fetchGitHubProfile(token.accessToken, fetchImpl);
+    const session: Session = {
+      userId: profile.userId,
+      login: profile.login,
+      name: profile.name,
+      avatarUrl: profile.avatarUrl,
+      accessToken: token.accessToken,
+      scopes: token.scopes,
+      createdAt: new Date().toISOString(),
+    };
+    return { ok: true, session };
+  } catch (cause) {
+    return fail('profile_failed', `Не удалось получить профиль GitHub: ${asMessage(cause)}`);
+  }
 }

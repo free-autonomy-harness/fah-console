@@ -14,23 +14,24 @@ export interface Session {
   createdAt: string;
 }
 
-/** Публичная конфигурация OAuth-приложения; секретов здесь нет и быть не должно. */
+/**
+ * Публичная конфигурация OAuth-приложения; секретов здесь нет и быть не должно.
+ * Вход выполняется через GitHub Device Flow: нужен только client_id,
+ * client_secret и exchange-прокси не участвуют вовсе.
+ */
 export interface OAuthAppConfig {
   /** Client ID GitHub OAuth App — публичное значение. */
   clientId: string;
-  /** URL серверного exchange-прокси, который единственный держит client_secret. */
-  exchangeUrl: string;
 }
 
 export interface OAuthError {
   code:
-    | 'config_missing'
-    | 'access_denied'
-    | 'state_mismatch'
-    | 'missing_code'
-    | 'exchange_failed'
-    | 'profile_failed'
-    | 'already_handled';
+    | /** OAuth-приложение не настроено (нет client_id). */ 'config_missing'
+    | /** Пользователь отклонил запрос на github.com. */ 'access_denied'
+    | /** Код устройства истёк до подтверждения. */ 'device_code_expired'
+    | /** Сбой запросов Device Flow (сеть, неожиданный ответ). */ 'device_flow_failed'
+    | /** Профиль /user недоступен по полученному токену. */ 'profile_failed'
+    | /** Вход отменён пользователем или размонтированием страницы. */ 'cancelled';
   message: string;
 }
 

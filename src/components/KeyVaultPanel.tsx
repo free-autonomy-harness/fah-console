@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Session } from '../auth/types';
-import { OPERATOR_OAUTH_SCOPE, startLogin } from '../auth/oauth';
 import { loadOAuthConfig } from '../auth/appConfig';
 import { KEY_AUDIT_ISSUE_NUMBER, KEY_VAULT_REPO } from '../config';
 import {
@@ -28,6 +27,8 @@ import { repositoryUrl } from '../dashboard';
 
 interface KeyVaultPanelProps {
   session: Session;
+  /** Запускает повторный вход с операторским scope (Device Flow на уровне App). */
+  onOperatorReauth: () => void;
 }
 
 type LoadView =
@@ -56,7 +57,7 @@ const dateFormatter = new Intl.DateTimeFormat('ru-RU', {
   timeStyle: 'short',
 });
 
-export function KeyVaultPanel({ session }: KeyVaultPanelProps) {
+export function KeyVaultPanel({ session, onOperatorReauth }: KeyVaultPanelProps) {
   const [load, setLoad] = useState<LoadView>({ phase: 'loading' });
   const [nonce, setNonce] = useState(0);
   const [pending, setPending] = useState<PendingAction | null>(null);
@@ -89,12 +90,13 @@ export function KeyVaultPanel({ session }: KeyVaultPanelProps) {
 
   function handleOperatorReauth(): void {
     const config = loadOAuthConfig();
-    if (config === null) {
-      setReauthError('OAuth-приложение не настроено: укажите client_id и exchange URL на странице входа.');
+    if (config === null || config.clientId.trim() === '') {
+      setReauthError('OAuth-приложение не настроено: укажите client_id на странице входа.');
       return;
     }
-    const { authorizeUrl } = startLogin(config, { scope: OPERATOR_OAUTH_SCOPE });
-    window.location.assign(authorizeUrl);
+    // Повторный вход идёт через тот же Device Flow с расширенным scope
+    // (экран кода устройства открывается на уровне App).
+    onOperatorReauth();
   }
 
   function startAction(next: PendingAction): void {

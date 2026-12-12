@@ -1,24 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
-  base64UrlEncode,
-  buildAuthorizeUrl,
-  consumePendingState,
-  handleCallback,
-  hasCallbackParams,
-  parseCallbackParams,
-  PENDING_STATE_KEY,
-  randomState,
-  savePendingState,
-  startLogin,
+  DEVICE_GRANT_TYPE,
+  DeviceFlowError,
+  GITHUB_DEVICE_CODE_URL,
+  GITHUB_TOKEN_URL,
+  OAUTH_SCOPE,
+  OPERATOR_OAUTH_SCOPE,
+  pollForAccessToken,
+  requestDeviceCode,
+  runDeviceFlow,
 } from './oauth';
-import { memoryStore } from './storage';
+import type { DeviceCodeInfo } from './oauth';
 import type { OAuthAppConfig } from './types';
 
-const config: OAuthAppConfig = {
-  clientId: 'client-123',
-  exchangeUrl: 'https://proxy.example/github/exchange',
-};
-const redirectUri = 'https://free-autonomy-harness.github.io/harness-console/';
+const config: OAuthAppConfig = { clientId: 'client-123' };
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -31,299 +26,389 @@ function urlOf(input: string | URL | Request): string {
   return typeof input === 'string' ? input : String(input);
 }
 
-describe('randomState', () => {
-  it('возвращает непредсказуемые значения без padding', () => {
-    const first = randomState();
-    const second = randomState();
-    expect(first).not.toBe(second);
-    expect(first).toMatch(/^[A-Za-z0-9_-]{22}$/);
+/** fetch-мок, вызывающий обработчик по URL и накапливающий запросы. */
+interface RecordedRequest {
+  url: string;
+  method: string;
+  body: string;
+}
+
+function recordingFetch(
+  handle: (url: string, request: RecordedRequest) => Response | Promise<Response>,
+): { fetchImpl: typeof fetch; requests: RecordedRequest[] } {
+  const requests: RecordedRequest[] = [];
+  const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = urlOf(input);
+    const rawBody: unknown = init?.body;
+    const request: RecordedRequest = {
+      url,
+      method: init?.method ?? 'GET',
+      // Тело запроса — URLSearchParams (form-encoded, как в приложении).
+      body: rawBody instanceof URLSearchParams ? rawBody.toString() : '',
+    };
+    requests.push(request);
+    return handle(url, request);
+  }) as typeof fetch;
+  return { fetchImpl, requests };
+}
+
+const device: DeviceCodeInfo = {
+  deviceCode: 'device-code-1',
+  userCode: 'ABCD-1234',
+  verificationUri: 'https://github.com/login/device',
+  verificationUriComplete: null,
+  expiresInSeconds: 900,
+  intervalSeconds: 5,
+};
+
+describe('константы Device Flow', () => {
+  it('эндпоинты и grant type соответствуют GitHub docs', () => {
+    expect(GITHUB_DEVICE_CODE_URL).toBe('https://github.com/login/device/code');
+    expect(GITHUB_TOKEN_URL).toBe('https://github.com/login/oauth/access_token');
+    expect(DEVICE_GRANT_TYPE).toBe('urn:ietf:params:oauth:grant-type:device_code');
+  });
+
+  it('scope обычного входа минимальный, операторский добавляет repo', () => {
+    expect(OAUTH_SCOPE).toBe('read:user public_repo');
+    expect(OPERATOR_OAUTH_SCOPE).toBe('read:user public_repo repo');
   });
 });
 
-describe('base64UrlEncode', () => {
-  it('кодирует известные векторы', () => {
-    expect(base64UrlEncode(new TextEncoder().encode('hello'))).toBe('aGVsbG8');
-    expect(base64UrlEncode(new Uint8Array([0, 0, 0]))).toBe('AAAA');
-  });
-});
-
-describe('buildAuthorizeUrl', () => {
-  it('содержит client_id, redirect_uri, state и scope, но не секреты', () => {
-    const url = new URL(buildAuthorizeUrl(config, 'state-xyz', redirectUri));
-    expect(`${url.origin}${url.pathname}`).toBe('https://github.com/login/oauth/authorize');
-    expect(url.searchParams.get('client_id')).toBe('client-123');
-    expect(url.searchParams.get('redirect_uri')).toBe(redirectUri);
-    expect(url.searchParams.get('state')).toBe('state-xyz');
-    expect(url.searchParams.get('scope')).toBe('read:user public_repo');
-    expect(buildAuthorizeUrl(config, 's', redirectUri).toLowerCase()).not.toContain('secret');
-  });
-});
-
-describe('pending state', () => {
-  it('state одноразовый: повторное потребление возвращает null', () => {
-    const store = memoryStore();
-    savePendingState(store, 's1');
-    expect(consumePendingState(store)).toEqual({
-      state: 's1',
-      createdAt: expect.any(String),
-    });
-    expect(consumePendingState(store)).toBeNull();
-  });
-
-  it('битый JSON не ломает consume', () => {
-    const store = memoryStore();
-    store.set(PENDING_STATE_KEY, '{broken');
-    expect(consumePendingState(store)).toBeNull();
-  });
-});
-
-describe('startLogin', () => {
-  it('сохраняет state и ведёт на authorize с redirect_uri на base path', () => {
-    const store = memoryStore();
-    const { authorizeUrl, redirectUri: back, state } = startLogin(config, {
-      store,
-      redirectUri,
-    });
-    expect(back).toBe(redirectUri);
-    expect(consumePendingState(store)?.state).toBe(state);
-    const url = new URL(authorizeUrl);
-    expect(url.searchParams.get('client_id')).toBe('client-123');
-    expect(url.searchParams.get('state')).toBe(state);
-    expect(url.searchParams.get('redirect_uri')).toBe(redirectUri);
-    expect(url.searchParams.get('scope')).toBe('read:user public_repo');
-  });
-});
-
-describe('parseCallbackParams', () => {
-  it('читает code и state', () => {
-    expect(parseCallbackParams('?code=c1&state=s1')).toEqual({ code: 'c1', state: 's1' });
-  });
-
-  it('читает error и описание', () => {
-    const params = parseCallbackParams(
-      '?error=access_denied&error_description=%D0%BE%D1%82%D0%BA%D0%B0%D0%B7',
+describe('requestDeviceCode', () => {
+  it('шлёт form-encoded client_id и scope без секретов, разбирает ответ', async () => {
+    const { fetchImpl, requests } = recordingFetch(() =>
+      jsonResponse({
+        device_code: 'dc-1',
+        user_code: 'USR-CODE',
+        verification_uri: 'https://github.com/login/device',
+        verification_uri_complete: 'https://github.com/login/device?user_code=USR-CODE',
+        expires_in: 600,
+        interval: 3,
+      }),
     );
-    expect(params.error).toBe('access_denied');
-    expect(params.errorDescription).toBe('отказ');
+
+    const info = await requestDeviceCode(config, OAUTH_SCOPE, fetchImpl);
+
+    expect(info).toEqual({
+      deviceCode: 'dc-1',
+      userCode: 'USR-CODE',
+      verificationUri: 'https://github.com/login/device',
+      verificationUriComplete: 'https://github.com/login/device?user_code=USR-CODE',
+      expiresInSeconds: 600,
+      intervalSeconds: 3,
+    });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.url).toBe(GITHUB_DEVICE_CODE_URL);
+    expect(requests[0]?.method).toBe('POST');
+    const params = new URLSearchParams(requests[0]?.body ?? '');
+    expect(params.get('client_id')).toBe('client-123');
+    expect(params.get('scope')).toBe(OAUTH_SCOPE);
+    expect(requests[0]?.body.toLowerCase()).not.toContain('secret');
   });
 
-  it('пустой поиск даёт пустой результат', () => {
-    expect(parseCallbackParams('')).toEqual({});
+  it('без verification_uri_complete и числовых полей подставляет значения по умолчанию', async () => {
+    const { fetchImpl } = recordingFetch(() =>
+      jsonResponse({ device_code: 'dc-2', user_code: 'CODE-2', verification_uri: 'https://g/d' }),
+    );
+
+    const info = await requestDeviceCode(config, OAUTH_SCOPE, fetchImpl);
+
+    expect(info.verificationUriComplete).toBeNull();
+    expect(info.expiresInSeconds).toBe(900);
+    expect(info.intervalSeconds).toBe(5);
   });
 
-  it('hasCallbackParams требует code+state или error', () => {
-    expect(hasCallbackParams('?code=c&state=s')).toBe(true);
-    expect(hasCallbackParams('?error=access_denied')).toBe(true);
-    expect(hasCallbackParams('?code=c')).toBe(false);
-    expect(hasCallbackParams('')).toBe(false);
+  it('ошибочный payload от GitHub даёт DeviceFlowError с текстом описания', async () => {
+    const { fetchImpl } = recordingFetch(() =>
+      jsonResponse({
+        error: 'incorrect_client_credentials',
+        error_description: 'The client_id is not valid.',
+      }),
+    );
+
+    await expect(requestDeviceCode(config, OAUTH_SCOPE, fetchImpl)).rejects.toMatchObject({
+      oauthCode: 'device_flow_failed',
+      message: expect.stringContaining('The client_id is not valid.'),
+    });
+  });
+
+  it('не-JSON и неполный ответ дают DeviceFlowError, а не исключение разбора', async () => {
+    const broken = recordingFetch(() => new Response('<html>boom</html>', { status: 200 }));
+    await expect(requestDeviceCode(config, OAUTH_SCOPE, broken.fetchImpl)).rejects.toMatchObject({
+      oauthCode: 'device_flow_failed',
+    });
+
+    const incomplete = recordingFetch(() => jsonResponse({ device_code: 'only-one-field' }));
+    await expect(requestDeviceCode(config, OAUTH_SCOPE, incomplete.fetchImpl)).rejects.toBeInstanceOf(
+      DeviceFlowError,
+    );
+  });
+
+  it('сетевой сбой превращается в DeviceFlowError', async () => {
+    const failed = recordingFetch(() => {
+      throw new TypeError('Failed to fetch');
+    });
+    await expect(requestDeviceCode(config, OAUTH_SCOPE, failed.fetchImpl)).rejects.toMatchObject({
+      oauthCode: 'device_flow_failed',
+      message: expect.stringContaining('Failed to fetch'),
+    });
   });
 });
 
-describe('handleCallback', () => {
-  it('успешный вход: state валиден, обмен и профиль ок → сессия с user id', async () => {
-    const store = memoryStore();
-    savePendingState(store, 'st-ok');
-    const calls: string[] = [];
-    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
-      const url = urlOf(input);
-      calls.push(url);
-      if (url === config.exchangeUrl) {
-        expect(init?.method).toBe('POST');
-        return jsonResponse({ access_token: 'tok-ok', scope: 'read:user' });
+describe('pollForAccessToken', () => {
+  it('успех с первой попытки: grant_type/device_code в теле, секретов нет', async () => {
+    const { fetchImpl, requests } = recordingFetch(() =>
+      jsonResponse({ access_token: 'tok-1', token_type: 'bearer', scope: 'read:user' }),
+    );
+
+    const token = await pollForAccessToken(config, device, { fetchImpl });
+
+    expect(token).toEqual({ accessToken: 'tok-1', scopes: 'read:user' });
+    expect(requests).toHaveLength(1);
+    expect(requests[0]?.url).toBe(GITHUB_TOKEN_URL);
+    const params = new URLSearchParams(requests[0]?.body ?? '');
+    expect(params.get('grant_type')).toBe(DEVICE_GRANT_TYPE);
+    expect(params.get('client_id')).toBe('client-123');
+    expect(params.get('device_code')).toBe('device-code-1');
+    expect(requests[0]?.body.toLowerCase()).not.toContain('secret');
+  });
+
+  it('authorization_pending: ждёт interval и опрашивает снова', async () => {
+    const pauses: number[] = [];
+    const responses = [
+      jsonResponse({ error: 'authorization_pending', interval: 5 }),
+      jsonResponse({ access_token: 'tok-2', scope: 'read:user' }),
+    ];
+    const { fetchImpl, requests } = recordingFetch(() => responses.shift() ?? jsonResponse({}));
+
+    const token = await pollForAccessToken(config, device, { fetchImpl, sleep: fakeSleepInto(pauses) });
+
+    expect(token?.accessToken).toBe('tok-2');
+    expect(requests).toHaveLength(2);
+    expect(pauses).toEqual([5000]);
+  });
+
+  it('slow_down увеличивает интервал на 5 секунд', async () => {
+    const pauses: number[] = [];
+    const responses = [
+      jsonResponse({ error: 'slow_down' }),
+      jsonResponse({ error: 'authorization_pending' }),
+      jsonResponse({ access_token: 'tok-3', scope: '' }),
+    ];
+    const { fetchImpl } = recordingFetch(() => responses.shift() ?? jsonResponse({}));
+
+    const token = await pollForAccessToken(config, device, { fetchImpl, sleep: fakeSleepInto(pauses) });
+
+    expect(token?.accessToken).toBe('tok-3');
+    expect(pauses).toEqual([10_000, 10_000]);
+  });
+
+  it('expired_token от GitHub — ошибка device_code_expired', async () => {
+    const { fetchImpl } = recordingFetch(() =>
+      jsonResponse({ error: 'expired_token', error_description: 'The device code has expired.' }),
+    );
+
+    await expect(pollForAccessToken(config, device, { fetchImpl })).rejects.toMatchObject({
+      oauthCode: 'device_code_expired',
+      message: expect.stringContaining('expired'),
+    });
+  });
+
+  it('access_denied — явная ошибка отказа, не «сбой»', async () => {
+    const { fetchImpl } = recordingFetch(() =>
+      jsonResponse({ error: 'access_denied', error_description: 'The user has denied your application access.' }),
+    );
+
+    await expect(pollForAccessToken(config, device, { fetchImpl })).rejects.toMatchObject({
+      oauthCode: 'access_denied',
+      message: expect.stringContaining('denied'),
+    });
+  });
+
+  it('неизвестная ошибка GitHub — device_flow_failed с описанием', async () => {
+    const { fetchImpl } = recordingFetch(() =>
+      jsonResponse({ error: 'device_flow_disabled', error_description: 'Device flow is disabled.' }),
+    );
+
+    await expect(pollForAccessToken(config, device, { fetchImpl })).rejects.toMatchObject({
+      oauthCode: 'device_flow_failed',
+      message: expect.stringContaining('Device flow is disabled.'),
+    });
+  });
+
+  it('истечение по локальному таймеру проверяется до ожидания следующей попытки', async () => {
+    const { fetchImpl } = recordingFetch(() =>
+      jsonResponse({ error: 'authorization_pending' }),
+    );
+    let currentTime = 1000;
+
+    await expect(
+      pollForAccessToken(config, { ...device, expiresInSeconds: 0 }, {
+        fetchImpl,
+        now: () => currentTime,
+      }),
+    ).rejects.toMatchObject({ oauthCode: 'device_code_expired' });
+  });
+
+  it('отмена прекращает опрос без запросов и возвращает null', async () => {
+    const { fetchImpl, requests } = recordingFetch(() => jsonResponse({}));
+
+    const token = await pollForAccessToken(config, device, {
+      fetchImpl,
+      isCancelled: () => true,
+    });
+
+    expect(token).toBeNull();
+    expect(requests).toEqual([]);
+  });
+
+  it('отмена после pending прекращает цикл', async () => {
+    let cancelled = false;
+    const responses = [jsonResponse({ error: 'authorization_pending' })];
+    const { fetchImpl, requests } = recordingFetch(() => responses.shift() ?? jsonResponse({}));
+
+    const token = await pollForAccessToken(config, device, {
+      fetchImpl,
+      sleep: async () => {
+        cancelled = true;
+      },
+      isCancelled: () => cancelled,
+    });
+
+    expect(token).toBeNull();
+    expect(requests).toHaveLength(1);
+  });
+
+  it('не-JSON ответ и не-2xx без error поля дают device_flow_failed', async () => {
+    const html = recordingFetch(() => new Response('nope', { status: 502 }));
+    await expect(pollForAccessToken(config, device, { fetchImpl: html.fetchImpl })).rejects.toMatchObject(
+      { oauthCode: 'device_flow_failed', message: expect.stringContaining('502') },
+    );
+
+    const noToken = recordingFetch(() => jsonResponse({ token_type: 'bearer' }));
+    await expect(pollForAccessToken(config, device, { fetchImpl: noToken.fetchImpl })).rejects.toMatchObject(
+      { oauthCode: 'device_flow_failed' },
+    );
+  });
+});
+
+describe('runDeviceFlow', () => {
+  it('полный успех: device/code → user_code → токен → профиль → сессия', async () => {
+    const profileBody = { id: 42, login: 'octo', name: 'Octo Cat', avatar_url: 'https://example/a.png' };
+    const { fetchImpl, requests } = recordingFetch((url) => {
+      if (url === GITHUB_DEVICE_CODE_URL) {
+        return jsonResponse({
+          device_code: 'dc-full',
+          user_code: 'FULL-CODE',
+          verification_uri: 'https://github.com/login/device',
+          expires_in: 900,
+          interval: 5,
+        });
       }
-      return jsonResponse({
-        id: 42,
-        login: 'octo',
-        name: 'Octo Cat',
-        avatar_url: 'https://example/a.png',
-      });
-    }) as typeof fetch;
+      if (url === GITHUB_TOKEN_URL) {
+        return jsonResponse({ access_token: 'tok-full', scope: 'read:user public_repo' });
+      }
+      return jsonResponse(profileBody);
+    });
+    const seenCodes: DeviceCodeInfo[] = [];
 
-    const result = await handleCallback(
-      { code: 'code-ok', state: 'st-ok' },
-      config,
-      redirectUri,
-      { store, fetchImpl },
-    );
+    const result = await runDeviceFlow(config, {
+      fetchImpl,
+      sleep: async () => undefined,
+      onDeviceCode: (info) => seenCodes.push(info),
+    });
 
     expect(result.ok).toBe(true);
     if (result.ok) {
-      expect(result.session.userId).toBe(42);
-      expect(result.session.login).toBe('octo');
-      expect(result.session.name).toBe('Octo Cat');
-      expect(result.session.accessToken).toBe('tok-ok');
-      expect(result.session.scopes).toBe('read:user');
+      expect(result.session).toMatchObject({
+        userId: 42,
+        login: 'octo',
+        name: 'Octo Cat',
+        accessToken: 'tok-full',
+        scopes: 'read:user public_repo',
+      });
+      expect(typeof result.session.createdAt).toBe('string');
     }
-    expect(calls).toEqual([config.exchangeUrl, 'https://api.github.com/user']);
+    expect(seenCodes).toHaveLength(1);
+    expect(seenCodes[0]?.userCode).toBe('FULL-CODE');
+    expect(requests.map((request) => request.url)).toEqual([
+      GITHUB_DEVICE_CODE_URL,
+      GITHUB_TOKEN_URL,
+      'https://api.github.com/user',
+    ]);
+    const tokenBody = requests[1]?.body ?? '';
+    expect(new URLSearchParams(tokenBody).get('grant_type')).toBe(DEVICE_GRANT_TYPE);
+    expect(tokenBody.toLowerCase()).not.toContain('secret');
+    expect((requests[2]?.body ?? '')).toBe('');
   });
 
-  it('exchange-прокси получает code и redirect_uri, но не секрет', async () => {
-    const store = memoryStore();
-    savePendingState(store, 'st-body');
-    let body = '';
-    const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
-      if (urlOf(input) === config.exchangeUrl) {
-        body = String(init?.body ?? '');
-        return jsonResponse({ access_token: 't', scope: '' });
-      }
-      return jsonResponse({ id: 1, login: 'a' });
-    }) as typeof fetch;
+  it('без конфигурации — config_missing и ни одного сетевого запроса', async () => {
+    const { fetchImpl, requests } = recordingFetch(() => jsonResponse({}));
 
-    await handleCallback({ code: 'code-body', state: 'st-body' }, config, redirectUri, {
-      store,
-      fetchImpl,
+    for (const broken of [null, { clientId: '   ' } as OAuthAppConfig | null]) {
+      const result = await runDeviceFlow(broken, { fetchImpl });
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error.code).toBe('config_missing');
+    }
+    expect(requests).toEqual([]);
+  });
+
+  it('отказ пользователя на github.com доходит до UI как access_denied', async () => {
+    const { fetchImpl } = recordingFetch((url) => {
+      if (url === GITHUB_DEVICE_CODE_URL) {
+        return jsonResponse({ device_code: 'dc', user_code: 'UC', verification_uri: 'https://g/d', interval: 1 });
+      }
+      return jsonResponse({ error: 'access_denied', error_description: 'denied by user' });
     });
 
-    const parsed = JSON.parse(body) as Record<string, unknown>;
-    expect(parsed['code']).toBe('code-body');
-    expect(parsed['redirect_uri']).toBe(redirectUri);
-    expect(body.toLowerCase()).not.toContain('secret');
-  });
-
-  it('поддельный state отклонён, обмен не выполняется, state потрачен', async () => {
-    const store = memoryStore();
-    savePendingState(store, 'real-state');
-    let networkCalls = 0;
-    const fetchImpl = (async () => {
-      networkCalls += 1;
-      return jsonResponse({});
-    }) as typeof fetch;
-
-    const result = await handleCallback(
-      { code: 'code-x', state: 'forged-state' },
-      config,
-      redirectUri,
-      { store, fetchImpl },
-    );
-
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.error.code).toBe('state_mismatch');
-    expect(networkCalls).toBe(0);
-    expect(consumePendingState(store)).toBeNull();
-  });
-
-  it('access_denied от GitHub не создаёт сессию и не ходит в сеть', async () => {
-    const fetchImpl = (async () => {
-      throw new Error('network must not be used');
-    }) as typeof fetch;
-
-    const result = await handleCallback(
-      { error: 'access_denied', errorDescription: 'юзер отменил' },
-      config,
-      redirectUri,
-      { store: memoryStore(), fetchImpl },
-    );
+    const result = await runDeviceFlow(config, { fetchImpl, sleep: async () => undefined });
 
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.error.code).toBe('access_denied');
-      expect(result.error.message).toContain('отменил');
+      expect(result.error.message).toContain('denied by user');
     }
   });
 
-  it('без настроенного OAuth-приложения вход не выполняется', async () => {
-    const fetchImpl = (async () => {
-      throw new Error('network must not be used');
-    }) as typeof fetch;
+  it('отмена поллинга возвращает код cancelled', async () => {
+    const { fetchImpl } = recordingFetch((url) => {
+      if (url === GITHUB_DEVICE_CODE_URL) {
+        return jsonResponse({ device_code: 'dc', user_code: 'UC', verification_uri: 'https://g/d', interval: 1 });
+      }
+      return jsonResponse({ error: 'authorization_pending' });
+    });
 
-    for (const broken of [null, { clientId: '', exchangeUrl: '' }]) {
-      const result = await handleCallback(
-        { code: 'c', state: 's' },
-        broken as OAuthAppConfig | null,
-        redirectUri,
-        { store: memoryStore(), fetchImpl },
-      );
-      expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.error.code).toBe('config_missing');
-    }
-  });
-
-  it('ошибка exchange-прокси не создаёт сессию', async () => {
-    const store = memoryStore();
-    savePendingState(store, 'st-500');
-    const fetchImpl = (async () => jsonResponse({ error: 'bad_code' }, 500)) as typeof fetch;
-
-    const result = await handleCallback({ code: 'code-500', state: 'st-500' }, config, redirectUri, {
-      store,
+    const result = await runDeviceFlow(config, {
       fetchImpl,
+      sleep: async () => undefined,
+      isCancelled: () => true,
     });
 
     expect(result.ok).toBe(false);
-    if (!result.ok) {
-      expect(result.error.code).toBe('exchange_failed');
-      expect(result.error.message).toContain('500');
-    }
+    if (!result.ok) expect(result.error.code).toBe('cancelled');
   });
 
-  it('form-encoded ответ прокси разбирается', async () => {
-    const store = memoryStore();
-    savePendingState(store, 'st-form');
-    const fetchImpl = (async (input: string | URL | Request) => {
-      if (urlOf(input) === config.exchangeUrl) {
-        return new Response('access_token=tok-form&scope=read:user', {
-          status: 200,
-          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-        });
+  it('провал профиля при живом токене — profile_failed', async () => {
+    const { fetchImpl } = recordingFetch((url) => {
+      if (url === GITHUB_DEVICE_CODE_URL) {
+        return jsonResponse({ device_code: 'dc', user_code: 'UC', verification_uri: 'https://g/d', interval: 1 });
       }
-      return jsonResponse({ id: 7, login: 'form-user' });
-    }) as typeof fetch;
-
-    const result = await handleCallback({ code: 'code-form', state: 'st-form' }, config, redirectUri, {
-      store,
-      fetchImpl,
-    });
-
-    expect(result.ok).toBe(true);
-    if (result.ok) expect(result.session.accessToken).toBe('tok-form');
-  });
-
-  it('повторно использовать тот же code нельзя', async () => {
-    const store = memoryStore();
-    const fetchImpl = (async (input: string | URL | Request) => {
-      if (urlOf(input) === config.exchangeUrl) {
-        return jsonResponse({ access_token: 'tok-r', scope: '' });
-      }
-      return jsonResponse({ id: 9, login: 'replay' });
-    }) as typeof fetch;
-
-    savePendingState(store, 'st-replay');
-    const first = await handleCallback(
-      { code: 'code-replay', state: 'st-replay' },
-      config,
-      redirectUri,
-      { store, fetchImpl },
-    );
-    expect(first.ok).toBe(true);
-
-    savePendingState(store, 'st-replay');
-    const second = await handleCallback(
-      { code: 'code-replay', state: 'st-replay' },
-      config,
-      redirectUri,
-      { store, fetchImpl },
-    );
-    expect(second.ok).toBe(false);
-    if (!second.ok) expect(second.error.code).toBe('already_handled');
-  });
-
-  it('провал получения профиля не создаёт сессию', async () => {
-    const store = memoryStore();
-    savePendingState(store, 'st-profile');
-    const fetchImpl = (async (input: string | URL | Request) => {
-      if (urlOf(input) === config.exchangeUrl) {
+      if (url === GITHUB_TOKEN_URL) {
         return jsonResponse({ access_token: 'tok-p', scope: '' });
       }
       return jsonResponse({ message: 'Bad credentials' }, 401);
-    }) as typeof fetch;
+    });
 
-    const result = await handleCallback(
-      { code: 'code-profile', state: 'st-profile' },
-      config,
-      redirectUri,
-      { store, fetchImpl },
-    );
+    const result = await runDeviceFlow(config, { fetchImpl, sleep: async () => undefined });
 
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.code).toBe('profile_failed');
   });
 });
+
+/** sleep-заглушка, накапливающая паузы (порядок вызовов важен в тестах интервалов). */
+function fakeSleepInto(pauses: number[]): (ms: number) => Promise<void> {
+  return async (ms: number) => {
+    pauses.push(ms);
+  };
+}

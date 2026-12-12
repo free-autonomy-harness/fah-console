@@ -5,11 +5,17 @@ import { memoryStore } from './storage';
 describe('oauth app config', () => {
   it('roundtrip с обрезкой пробелов', () => {
     const store = memoryStore();
-    saveOAuthConfig({ clientId: '  id-1  ', exchangeUrl: ' https://proxy.example ' }, store);
-    expect(loadOAuthConfig(store)).toEqual({
-      clientId: 'id-1',
-      exchangeUrl: 'https://proxy.example',
-    });
+    saveOAuthConfig({ clientId: '  id-1  ' }, store);
+    expect(loadOAuthConfig(store)).toEqual({ clientId: 'id-1' });
+  });
+
+  it('legacy-настройки с exchangeUrl читаются: clientId остаётся, прокси игнорируется', () => {
+    const store = memoryStore();
+    store.set(
+      OAUTH_CONFIG_KEY,
+      JSON.stringify({ clientId: 'legacy-id', exchangeUrl: 'https://proxy.example' }),
+    );
+    expect(loadOAuthConfig(store)).toEqual({ clientId: 'legacy-id' });
   });
 
   it('без настроек возвращает null', () => {
@@ -28,7 +34,7 @@ describe('oauth app config', () => {
     expect(loadOAuthConfig(store)).toBeNull();
   });
 
-  it('пустая конфигурация имеет пустые поля', () => {
-    expect(emptyOAuthConfig()).toEqual({ clientId: '', exchangeUrl: '' });
+  it('пустая конфигурация имеет пустой client_id', () => {
+    expect(emptyOAuthConfig()).toEqual({ clientId: '' });
   });
 });

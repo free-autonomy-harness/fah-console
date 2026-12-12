@@ -14,6 +14,8 @@ import { RunbookChecklist } from './RunbookChecklist';
 interface ConsolePageProps {
   session: Session;
   onSignOut: () => void;
+  /** Повторный вход с операторским scope через Device Flow. */
+  onOperatorReauth: () => void;
 }
 
 const dateFormatter = new Intl.DateTimeFormat('ru-RU', {
@@ -21,7 +23,7 @@ const dateFormatter = new Intl.DateTimeFormat('ru-RU', {
   timeStyle: 'short',
 });
 
-export function ConsolePage({ session, onSignOut }: ConsolePageProps) {
+export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePageProps) {
   const { entries, add, remove } = useChronicle(session);
   const [draft, setDraft] = useState('');
   const [dashboard, setDashboard] = useState<DashboardProjectResult[] | null>(null);
@@ -133,7 +135,7 @@ export function ConsolePage({ session, onSignOut }: ConsolePageProps) {
 
         <CreateRepositoryForm accessToken={session.accessToken} />
 
-        <KeyVaultPanel session={session} />
+        <KeyVaultPanel session={session} onOperatorReauth={onOperatorReauth} />
 
         <RunbookChecklist session={session} />
 
