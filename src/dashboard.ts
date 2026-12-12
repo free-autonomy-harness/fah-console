@@ -1,7 +1,16 @@
-export const PROJECT_ALIASES = ['fain', 'console', 'integrations', 'core'] as const;
-export const CHRONICLE_URL = 'https://free-autonomy-harness.github.io/harness-chronicle/';
+/**
+ * Сайт хроники FAH по умолчанию: используется, когда target-манифест не
+ * задаёт собственный `chronicle_url`. Репозиторий хроники переименован в
+ * `fah-chronicle` — старый адрес `harness-chronicle` больше не существует.
+ */
+export const CHRONICLE_URL = 'https://free-autonomy-harness.github.io/fah-chronicle/';
 
-export type ProjectAlias = (typeof PROJECT_ALIASES)[number];
+/**
+ * Список target-алиасов не хардкодится: он читается из листинга каталога
+ * `targets/` в harness-core (contents API), поэтому новые leaf-проекты
+ * появляются в дашборде без правки кода консоли.
+ */
+export type ProjectAlias = string;
 export type TaskState = 'task' | 'active' | 'done' | 'failed' | 'needs-approval';
 
 export interface TargetProject {
