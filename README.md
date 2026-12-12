@@ -187,14 +187,15 @@ GitHub, что у сессии есть admin-доступ к репозитор
   делает вид, что запись удалась. Обычная сессия входа запрашивает только
   `read:user public_repo`, поэтому оператору показывается кнопка повторного
   входа с `repo` («Войти с правами оператора»).
+## Вход через GitHub OAuth (Authorization Code Flow)
 
-## Вход через GitHub OAuth (Device Flow)
-
-Вход без паролей и без Client Secret во frontend: GitHub Device Flow
-(RFC 8628 в реализации GitHub, `src/auth/oauth.ts`), без локальных аккаунтов и
-без redirect/callback. Сессия привязана к неизменяемому GitHub user id; личная
-хроника и права владельца ключуются по нему (логин может смениться — данные не
-теряются).
+Вход без паролей через стандартный GitHub web flow (`src/auth/webFlow.ts`):
+кнопка «Войти через GitHub» редиректит на `github.com/login/oauth/authorize`,
+GitHub возвращает пользователя на адрес приложения с одноразовым
+`?code=…&state=…`, серверный обменный endpoint меняет code на access token
+(client_secret есть только у него), сессия привязывается к неизменяемому
+GitHub user id; личная хроника и права владельца ключуются по нему (логин
+может смениться — данные не теряются).
 
 После входа в шапке консоли виден блок «Ваши права»: привязка данных к GitHub
 user id, выданные сессии OAuth-scopes и доступ к личной хронике (чтение и
@@ -202,132 +203,144 @@ user id, выданные сессии OAuth-scopes и доступ к личн�
 (`src/permissions.ts`), а не из клиентского ввода; при смене аккаунта блок
 показывает user id, scopes и хронику нового пользователя.
 
-Поток (`runDeviceFlow`):
+Поток (`startWebFlowLogin` → `OAuthCallbackPage`):
 
-1. Страница входа отправляет `POST https://github.com/login/device/code` с
-   публичным `client_id` и `scope=read:user public_repo` (`public_repo` нужен
-   для создания issue в публичном harness-core). Тело form-encoded и заголовки
-   CORS-safelisted — запрос не требует preflight с origin GitHub Pages.
-2. Консоль показывает `user_code` (с кнопкой копирования) и ссылку на
-   `verification_uri`; если GitHub прислал `verification_uri_complete`, даёт и
-   прямую ссылку с подставленным кодом.
-3. Поллинг `POST https://github.com/login/oauth/access_token` с
-   `grant_type=urn:ietf:params:oauth:grant-type:device_code`: `authorization_pending`
-   — ждать `interval` и опрашивать снова; `slow_down` — увеличить интервал на
-   5 секунд; `expired_token`/`access_denied` — явные ошибки в UI; локальный
-   дедлайн по `expires_in` дублирует истечение. Поллинг останавливается
-   кнопкой «Отмена» и при размонтировании страницы.
-4. Токеном запрашивается `GET https://api.github.com/user`, создаётся сессия
+1. Страница входа сохраняет в sessionStorage одноразовый state (16 случайных
+   байт через `crypto.getRandomValues`) и делает
+   `window.location.assign` на
+   `https://github.com/login/oauth/authorize?client_id=…&redirect_uri=…&scope=read:user public_repo&state=…&allow_signup=true`.
+   `redirect_uri` — origin страницы плюс base path
+   (`https://free-autonomy-harness.github.io/harness-console/` в проде); он
+   обязан совпадать с Callback URL OAuth-приложения. В authorize-запросе
+   секрета нет и быть не может.
+2. GitHub возвращает пользователя на `redirect_uri` с `code` и `state`, либо
+   с `error=access_denied&error_description=…`, если запрос отклонён.
+3. `OAuthCallbackPage` разбирает параметры, сверяет `state` со значением из
+   sessionStorage (mismatch — явная ошибка, сессии нет и обмен не вызывается),
+   стирает `code` из URL (`history.replaceState`) и отправляет
+   `POST code + redirect_uri` на обменный endpoint (`exchangeUrl` из
+   настроек). Тело form-encoded и заголовки CORS-safelisted — запрос не
+   требует preflight.
+4. Обменный endpoint — единственный держатель client_secret — вызывает
+   `POST https://github.com/login/oauth/access_token` с `client_id`,
+   `client_secret`, `code`, `redirect_uri` и возвращает консоли
+   `{access_token, token_type, scope}`; ошибки GitHub (например,
+   `bad_verification_code`: code истёк или уже использован) отдаются как
+   `{error, error_description}` с HTTP 400.
+5. Токеном запрашивается `GET https://api.github.com/user`, создаётся сессия
    (user id, логин, имя, аватар, scope) и сохраняется в localStorage этого
    браузера. Выход удаляет сессию.
 
-В UI нет ни client_secret, ни exchange-прокси: конфигурация консоли — только
-публичный `client_id`. Если он не задан, страница входа показывает понятную
-инструкцию (где взять client_id приложения `fah-console`), а не молчаливую
-ошибку. Повторный вход оператора блока ключей («Войти с правами оператора»)
-идёт через тот же Device Flow с scope `read:user public_repo repo`.
+В UI нет client_secret и он не может там появиться: клиентская сборка не
+содержит секрета (guard `no-client-secrets` в CI харнеса), обмен выполняется
+только через настроенный серверный endpoint. Если client_id или адрес
+обменного endpoint не заданы, кнопка входа неактивна и на странице входа
+показана понятная инструкция. Повторный вход оператора блока ключей («Войти
+с правами оператора») идёт через Device Flow с scope
+`read:user public_repo repo` (`runDeviceFlow`, экран `DeviceCodePage`) —
+Device Flow секретов не требует и остаётся только для этого сценария.
+
+### Обменный endpoint: референсная реализация
+
+`oauth_exchange_server.py` — минимальный HTTP-сервис (только stdlib,
+Python 3.10+), который хранит client_secret и делает обмен:
+
+```bash
+GITHUB_CLIENT_ID=Ov23li… GITHUB_CLIENT_SECRET=*** \
+EXCHANGE_ALLOWED_ORIGINS=https://free-autonomy-harness.github.io \
+PORT=8787 python3 oauth_exchange_server.py
+```
+
+- принимает только `POST /token` (form-encoded `code` и `redirect_uri`,
+  JSON-ответы, `Cache-Control: no-store`) и `GET /healthz` для проверки;
+- CORS-allowlist по Origin (`EXCHANGE_ALLOWED_ORIGINS`), чужой Origin — 403;
+- пересылает в GitHub `grant_type=authorization_code` с `client_id` и
+  `client_secret`, отдаёт клиенту токен либо ошибку GitHub как есть;
+- секрет и выданные токены не пишутся в логи; конфигурация только через
+  переменные окружения, при отсутствии секрета сервис не стартует.
+  (`GITHUB_TOKEN_URL` переопределяется только для отладки/интеграционной
+  проверки против стаба GitHub.)
+
+В проде сервис ставится за TLS-терминирующим прокси (nginx/caddy/LB) на любом
+доступном HTTPS-хостинге; секрет — в env/secret-manager хостинга, не в
+репозитории и не в клиентском бандле. Контракт зафиксирован тестами:
+клиентская сторона — `src/auth/webFlow.test.ts`, серверная — интеграционная
+проверка против стаба GitHub (обмен, ошибки, CORS, отсутствие секрета в логах).
 
 ### Настройка (один раз, оператором)
 
-1. OAuth App `fah-console` уже создан (Settings → Developer settings →
-   OAuth Apps → fah-console); Client ID есть у оператора.
-2. В настройках приложения включите Device Flow (галочка «Enable Device Flow»).
-3. Callback URL для Device Flow не вызывается: можно оставить уже
-   зарегистрированный `https://free-autonomy-harness.github.io/harness-console/`,
-   вход через код устройства его не использует.
-4. Client Secret в консоли не вводится, не хранится и никуда не отправляется:
-   держите его только в настройках приложения на GitHub (для возможного
-   будущего серверного fallback, см. ниже). Если раньше в этом браузере был
-   сохранён адрес exchange-прокси — он больше не используется, на странице
-   входа достаточно `client_id`.
-
-### CORS GitHub Device Flow на Pages
-
-Браузер на `https://free-autonomy-harness.github.io` выполняет POST-запросы к
-`github.com/login/device/code` и `github.com/login/oauth/access_token`
-напрямую. Запросы сделаны CORS-simple (form-encoded тело, только safelisted
-заголовки), поэтому preflight не выполняется; читаемость ответа зависит от
-`Access-Control-Allow-Origin` на стороне GitHub. Песочница харнеса не имеет
-сетевого доступа к github.com, поэтому live-проверка — шаг оператора /
-external verifier после merge+deploy:
-
-```bash
-# Ответ должен содержать access-control-allow-origin, разрешающий origin Pages:
-curl -s -i -X POST https://github.com/login/device/code \
-  -H 'Origin: https://free-autonomy-harness.github.io' \
-  -H 'Accept: application/json' \
-  --data 'client_id=<CLIENT_ID>&scope=read%3Auser'
-```
-
-и живой вход в деплой консоли: user_code отображается, после ввода его на
-github.com/login/device консоль попадает в dashboard без ручного exchange.
-Если GitHub не отдаст CORS-заголовки (запрос уйдёт, но ответ будет непрочитаем
-— в консоли браузера `TypeError: Failed to fetch`), fallback — минимальный
-serverless `exchange` endpoint на любом доступном HTTPS-хостинге (не
-Cloudflare Worker: он недоступен), который единственный держит Client Secret
-и проксирует `login/oauth/access_token`; контракт и пример прокси сохранены в
-истории репозитория (README до перевода на Device Flow). Client Secret при
-этом возвращается только на сервер, во frontend и localStorage его по-прежнему
-нет.
+1. OAuth App `fah-console` (Settings → Developer settings → OAuth Apps →
+   fah-console): Callback URL = `https://free-autonomy-harness.github.io/harness-console/`
+   — совпадает с `redirect_uri`, который шлёт консоль. Device Flow оставьте
+   включённым: он нужен повторному входу оператора.
+2. Развернуть обменный endpoint (см. выше) с `GITHUB_CLIENT_ID` /
+   `GITHUB_CLIENT_SECRET` и allowlist origin Pages.
+3. На странице входа консоли ввести client_id и адрес обменного endpoint —
+   оба значения публичные, сохраняются в localStorage этого браузера.
 
 ### Безопасность
 
 - Запрашиваются минимальные scope `read:user public_repo`: профиль плюс
-  создание issue в публичном harness-core; доступ к приватным репозиториям не
-  запрашивается (операторский повторный вход дополнительно запрашивает `repo`
-  осознанно).
-- `client_secret` и другие секреты в клиентский бандл не встраиваются
-  (проверка `no-client-secrets` в CI харнеса); в Device Flow они не нужны вовсе.
+  создание issue в публичном harness-core; доступ к приватным репозиториям
+  не запрашивается (операторский повторный вход дополнительно запрашивает
+  `repo` осознанно).
+- `state` — 16 случайных байт в sessionStorage, сверяется при callback и
+  используется один раз: подмена callback (`state` не совпал), отказ
+  (`access_denied`) и ошибки обмена показываются как явные ошибки без
+  создания сессии и без запроса на обмен.
+- `client_secret` не встраивается в клиентский бандл и не хранится в
+  браузере (проверка `no-client-secrets` в CI харнеса): секрет вводится
+  только в настройках обменного endpoint на сервере.
 - Access token сессии хранится в localStorage — компромисс полностью
   статического приложения (Pages без бэкенда). Для чувствительных данных
   сервер должен сам выполнять OAuth-обмен и выпускать HttpOnly session
   cookie; модули `src/auth/` изолируют логику и рассчитаны на такую замену.
-- Device Flow-запросы не содержат state/redirect: защита пользователя —
-  одноразовый user_code, который он вводит сам на github.com; отказ
-  (`access_denied`) и истечение (`expired_token`) показываются как явные ошибки.
+
+### Live-проверка (оператор / external verifier после merge+deploy)
+
+Песочница харнеса не имеет сетевого доступа к github.com и к обменному
+endpoint, поэтому живой вход проверяется против деплоя: настроить OAuth App
+и endpoint по шагам выше, в консоли нажать «Войти через GitHub» — редирект на
+github.com, после подтверждения возврат на
+`/harness-console/` и дашборд под своим аккаунтом (user id в блоке «Ваши
+права» соответствует аккаунту GitHub). Отказ на github.com и истёкший code
+показывают явную ошибку без сессии.
 
 ### Проверки
 
-Юнит-тесты Vitest покрывают: формирование `POST device/code` (client_id+scope
-form-encoded, без секретов), разбор ответа (device_code, user_code,
-verification_uri, defaults), машину поллинга (`authorization_pending` → пауза
-`interval`, `slow_down` → +5 c, `expired_token`, `access_denied`, неизвестные
-ошибки), локальное истечение по `expires_in`, отмену опроса (null без
-запросов), полный `runDeviceFlow` (device/code → user_code → токен → профиль
-→ сессия; config_missing без сети; отказ/отмена/провал профиля как AuthResult),
-legacy-конфигурацию с exchangeUrl (clientId сохраняется), а также
-создание create_repo-задачи:
-валидацию имени/template/описания, детерминированный текст issue без labels,
-ошибки GitHub (403/422/duplicate/HARNESS_AUTOCREATE_REPOS/clarify) без ложного
-success, malformed 2xx и сетевые сбои. Отдельно покрыт опрос цепочки
-create_repo (`createRepoStatus`): pending/active/done/failed/needs-approval,
-причина из state-комментария, подтверждённая и вычисленная ссылки на
-репозиторий, ошибки 401/403/404/500/сети без ложного success. Операторский блок ключей покрыт тестами:
-состояния слотов (задан/нет), маскирование, sealed-box roundtrip,
-add/rotate/rename/delete/HARNESS_KEY_SLOTS, 403 без ложного успеха и audit,
-частичный rename, audit-комментарий без значений. Сквозной браузерный сценарий
-(логин → панель → полный цикл оператора: add/rotate/rename/delete/слоты с
-перечитыванием статуса «задан/не задан», sealed-box запись без утечки значения
-в DOM/localStorage/audit; 403 без ложного успеха) покрыт `npm run test:e2e`
-с замоканным GitHub API. E2E также проверяет вход через Device Flow: понятную
-инструкцию при отсутствии client_id (приложение `fah-console`, секрет не
-нужен), запрос `device/code` (публичный client_id + scope), показ user_code,
-поллинг `authorization_pending` → `access_token` (grant_type Device Flow,
-device_code, без client_secret), отмену без сессии, смену аккаунта (вход A →
-запись в личной хронике → выход → вход B (запись A не видна, права и scopes
-соответствуют B) → возврат к A; каждый вход — новый код устройства) и отказ
-`access_denied` — явная ошибка без сессии и токена.
-Браузерный сценарий цепочки create_repo (форма → issue → статусы харнеса:
-`done` со ссылкой на репозиторий, `harness:blocked` с причиной
-HARNESS_AUTOCREATE_REPOS, 422 при создании issue) также покрыт `npm run test:e2e`.
-Блоки шины покрыты unit-тестами (`src/eventBus.test.ts`: JSONL — валидные строки,
-пустой файл, BOM/CRLF, malformed-строки, не-https url; реестр — не-массив, записи
-без имени, disabled-модули; fetch-обёртка — 403/500/404, сетевой сбой, перебор
-кандидатов адреса, format-ошибка, AbortError) и `npm run test:e2e`: лента и реестр
-видны (включая отключённый модуль), кнопка «Обновить» перечитывает хранилище,
-периодическое обновление по 60-секундному интервалу (ускорено `page.clock`),
-403/malformed дают ошибки внутри блоков без падения страницы, пустое хранилище
-(404) — пустые состояния без ошибок, чтение идёт без `Authorization`.
-Сетевые вызовы в тестах замоканы:
-живой round-trip требует включённого Device Flow в OAuth App `fah-console` и
-live-проверки CORS на Pages (см. выше).
+Юнит-тесты Vitest (`src/auth/webFlow.test.ts`) покрывают: формирование
+authorize-URL (client_id, redirect_uri, scope, state, allow_signup, без
+секретов), старт входа (state 32 hex из crypto, сохранение в sessionStorage,
+вызов редиректа, config_missing без client_id и без адреса endpoint, разные
+state на два старта), разбор callback (`code`+`state`, `access_denied` с
+описанием, неполный callback, посторонние параметры, пустой search), обмен
+code на токен (form-encoded `code`+`redirect_uri` без client_secret, разбор
+access_token/scope, ошибки endpoint — 4xx с error, не-JSON, сетевой сбой,
+2xx без access_token, пустой/некорректный/не-http адрес — config_missing без
+сети) и полный `runWebFlowCallback` (state сверён → обмен → профиль → сессия
+с GitHub user id и scopes из ответа endpoint; mismatch/отсутствие state —
+без сети; access_denied; сбой обмена; сбой профиля; config_missing).
+Конфигурация (`src/auth/appConfig.test.ts`): roundtrip client_id +
+exchangeUrl с обрезкой пробелов, чтение legacy-настроек эпохи Device Flow
+(без exchangeUrl), null/битый JSON/объект не той формы. Device Flow
+(`src/auth/oauth.test.ts`) остаётся покрытым — он обслуживает повторный вход
+оператора, а также создание create_repo-задач, опрос цепочки, операторский
+блок ключей и блоки шины (см. соответствующие разделы выше).
+
+Сквозной браузерный сценарий `npm run test:e2e` (замоканные GitHub API,
+authorize и обменный endpoint): понятная инструкция при отсутствии client_id
+и адреса endpoint (секрет в браузер не вводится), клик по кнопке — редирект
+на `github.com/login/oauth/authorize` с корректными client_id/redirect_uri/
+scope и непредсказуемым state без client_secret, callback с code запускает
+ровно один обмен (form-encoded code + redirect_uri), сессия создаётся с
+user id из GitHub-профиля, URL очищается от code/state; смена аккаунта
+(вход A → запись в личной хронике → выход → вход B: запись A не видна, права
+и scopes соответствуют B → возврат к A; каждый вход — новый state и свой
+code, обмен по code как на настоящем endpoint); отказ `access_denied` и
+подменённый `state` — явная ошибка без сессии и без единого запроса на
+обмен. Повторный вход оператора покрыт end-to-end: Device Flow с операторским
+scope (`read:user public_repo repo`), показ user_code, поллинг
+`authorization_pending` → токен, сессия заменяется, блок ключей разблокируется;
+в запросах Device Flow нет client_secret. Все остальные сценарии
+(операторский блок ключей, create_repo, шина) не изменились; реальный вход в
+живом деплое — шаг оператора / external verifier (см. выше).
