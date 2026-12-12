@@ -391,6 +391,22 @@ textarea {
   opacity: 0.75;
 }
 
+.repository-status-track {
+  margin-top: 0.85rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid rgba(127, 127, 127, 0.3);
+  display: grid;
+  gap: 0.4rem;
+}
+
+.repository-status-track-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+}
+
 .key-vault {
   border: 1px solid rgba(127, 127, 127, 0.35);
   border-radius: 0.75rem;

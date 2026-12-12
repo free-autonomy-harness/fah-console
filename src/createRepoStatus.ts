@@ -1,0 +1,240 @@
+import { extractTaskDetails } from './dashboard';
+
+const GITHUB_API_URL = 'https://api.github.com';
+const CORE_REPO = 'free-autonomy-harness/harness-core';
+const CORE_HTML_URL = `https://github.com/${CORE_REPO}`;
+const REPO_OWNER = 'free-autonomy-harness';
+const MAX_PAGES = 10;
+const PAGE_SIZE = 100;
+
+export type CreateRepoPhase = 'pending' | 'active' | 'done' | 'failed' | 'needs-approval';
+
+export interface CreateRepoStatus {
+  phase: CreateRepoPhase;
+  /** Текст из state-комментария харнеса («Сделано: …» / summary), если есть. */
+  reason: string | null;
+  /** Ссылка на репозиторий: найденная в комментариях харнеса либо вычисленная по имени. */
+  repositoryUrl: string | null;
+  /** true — ссылка найдена в ответе харнеса; false — вычислена по имени и ещё не подтверждена. */
+  repositoryUrlConfirmed: boolean;
+  issueUrl: string;
+}
+
+export type CreateRepoStatusResult =
+  | { ok: true; status: CreateRepoStatus }
+  | { ok: false; kind: 'github' | 'network' | 'response'; message: string; status?: number };
+
+export interface CreateRepoStatusOptions {
+  fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
+}
+
+/**
+ * Читает состояние цепочки issue → triage → manage/repo-new по labels и
+ * state-комментариям харнеса. Только GET: ничего не создаёт и не меняет.
+ * Ложный success невозможен: «готово» возвращается только по harness:done /
+ * закрытому issue, причина отказа — дословный текст ответа харнеса.
+ */
+export async function fetchCreateRepoStatus(
+  accessToken: string,
+  issueNumber: number,
+  repositoryName: string,
+  options: CreateRepoStatusOptions = {},
+): Promise<CreateRepoStatusResult> {
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const signal = options.signal;
+
+  const issueResult = await requestJson(
+    `${GITHUB_API_URL}/repos/${CORE_REPO}/issues/${issueNumber}`,
+    accessToken,
+    fetchImpl,
+    signal,
+  );
+  if (!issueResult.ok) return issueResult;
+
+  const issue = issueResult.payload;
+  if (!isRecord(issue) || 'pull_request' in issue) {
+    return malformed('GitHub вернул неожиданный payload issue (ожидался объект issue).');
+  }
+  const labels = labelNames(issue.labels);
+  const issueState = issue.state === 'closed' ? 'closed' : issue.state === 'open' ? 'open' : null;
+  if (issueState === null) {
+    return malformed('GitHub issue без корректного state (open/closed).');
+  }
+  const issueUrl =
+    typeof issue.html_url === 'string' && issue.html_url !== ''
+      ? issue.html_url
+      : `${CORE_HTML_URL}/issues/${issueNumber}`;
+
+  const commentsResult = await requestAllPages(
+    `${GITHUB_API_URL}/repos/${CORE_REPO}/issues/${issueNumber}/comments`,
+    accessToken,
+    fetchImpl,
+    signal,
+  );
+  if (!commentsResult.ok) return commentsResult;
+
+  const details = extractTaskDetails(commentsResult.items);
+  const confirmedUrl = findRepositoryUrl(commentsResult.items, repositoryName);
+  const phase = phaseFrom(labels, issueState);
+  const expectedUrl = `https://github.com/${REPO_OWNER}/${repositoryName}`;
+
+  return {
+    ok: true,
+    status: {
+      phase,
+      reason: details.summary,
+      repositoryUrl:
+        confirmedUrl ?? (phase === 'done' ? expectedUrl : null),
+      repositoryUrlConfirmed: confirmedUrl !== null,
+      issueUrl,
+    },
+  };
+}
+
+function phaseFrom(labels: ReadonlySet<string>, issueState: 'open' | 'closed'): CreateRepoPhase {
+  if (labels.has('harness:done') || issueState === 'closed') return 'done';
+  if (labels.has('harness:failed') || labels.has('harness:blocked')) return 'failed';
+  if (labels.has('harness:needs-approval')) return 'needs-approval';
+  if (labels.has('harness:active') || labels.has('harness:continue')) return 'active';
+  return 'pending';
+}
+
+function labelNames(payload: unknown): Set<string> {
+  const labels = new Set<string>();
+  if (!Array.isArray(payload)) return labels;
+  for (const label of payload) {
+    if (typeof label === 'string') {
+      labels.add(label.toLowerCase());
+    } else if (isRecord(label) && typeof label.name === 'string') {
+      labels.add(label.name.toLowerCase());
+    }
+  }
+  return labels;
+}
+
+/**
+ * Ищет в комментариях харнеса упоминание созданного репозитория — полной ссылкой
+ * (github.com/owner/name) или голым `owner/name`. Возвращает канонический URL;
+ * совпадение внутри issue/pull-ссылок (…/issues/N) исключено границей.
+ */
+function findRepositoryUrl(comments: readonly unknown[], repositoryName: string): string | null {
+  const escaped = repositoryName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(
+    `(?:https://github\\.com/)?${REPO_OWNER}/${escaped}(?=$|[\\s)\\]}>,.;\`])`,
+  );
+  const canonical = `https://github.com/${REPO_OWNER}/${repositoryName}`;
+  for (const comment of comments) {
+    if (!isRecord(comment) || typeof comment.body !== 'string') continue;
+    if (pattern.test(comment.body)) return canonical;
+  }
+  return null;
+}
+
+type JsonOutcome =
+  | { ok: true; payload: unknown }
+  | { ok: false; kind: 'github' | 'network' | 'response'; message: string; status?: number };
+
+type PagesOutcome =
+  | { ok: true; items: unknown[] }
+  | { ok: false; kind: 'github' | 'network' | 'response'; message: string; status?: number };
+
+async function requestAllPages(
+  url: string,
+  accessToken: string,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal | undefined,
+): Promise<PagesOutcome> {
+  const items: unknown[] = [];
+  for (let page = 1; page <= MAX_PAGES; page += 1) {
+    const query = new URLSearchParams({
+      per_page: String(PAGE_SIZE),
+      page: String(page),
+    });
+    const result = await requestJson(`${url}?${query.toString()}`, accessToken, fetchImpl, signal);
+    if (!result.ok) return result;
+    if (!Array.isArray(result.payload)) {
+      return {
+        ok: false,
+        kind: 'response',
+        message: 'GitHub вернул неожиданный payload комментариев (ожидался массив).',
+      };
+    }
+    items.push(...result.payload);
+    if (result.payload.length < PAGE_SIZE) return { ok: true, items };
+  }
+  return { ok: true, items };
+}
+
+async function requestJson(
+  url: string,
+  accessToken: string,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal | undefined,
+): Promise<JsonOutcome> {
+  signal?.throwIfAborted();
+  let response: Response;
+  try {
+    response = await fetchImpl(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+      },
+      signal,
+    });
+  } catch (cause) {
+    if (signal?.aborted || (cause instanceof Error && cause.name === 'AbortError')) {
+      throw cause;
+    }
+    const detail = cause instanceof Error && cause.message !== '' ? ` ${cause.message}` : '';
+    return {
+      ok: false,
+      kind: 'network',
+      message: `GitHub API недоступен, статус create_repo не получен.${detail}`,
+    };
+  }
+
+  const text = await readText(response);
+  if (!response.ok) {
+    return { ok: false, kind: 'github', status: response.status, message: statusMessage(response.status, text) };
+  }
+  try {
+    return { ok: true, payload: JSON.parse(text) as unknown };
+  } catch {
+    return { ok: false, kind: 'response', message: 'GitHub вернул некорректный JSON.' };
+  }
+}
+
+async function readText(response: Response): Promise<string> {
+  try {
+    return await response.text();
+  } catch {
+    return '';
+  }
+}
+
+function statusMessage(status: number, body: string): string {
+  if (status === 401) {
+    return 'GitHub не принял OAuth-сессию (401). Выйдите и войдите снова.';
+  }
+  if (status === 403) {
+    return 'GitHub ограничил доступ (403): нет прав на чтение harness-core или исчерпан лимит API.';
+  }
+  if (status === 404) {
+    return 'Issue не найдена (404): она могла быть удалена; проверьте harness-core вручную.';
+  }
+  const detail = body.trim();
+  return detail === ''
+    ? `GitHub API вернул ошибку ${status}.`
+    : `GitHub API вернул ошибку ${status}: ${detail.slice(0, 200)}`;
+}
+
+function malformed(message: string): CreateRepoStatusResult {
+  return { ok: false, kind: 'response', message };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}

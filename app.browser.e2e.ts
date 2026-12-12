@@ -101,6 +101,20 @@ interface MockState {
   auditBodies: string[];
   /** Все не-GET запросы (для проверки read-only режима чек-листа P6.5). */
   nonGetRequests: string[];
+  /** Тела POST /issues (create_repo-заявки). */
+  issuePosts: Array<Record<string, unknown>>;
+}
+
+/** Ответы мока на цепочку create_repo: создание issue и чтение её статуса. */
+interface CreateRepoMock {
+  /** POST /issues: 201 (по умолчанию) либо статус отказа, например 422. */
+  postStatus?: number;
+  postBody?: Record<string, unknown>;
+  /** GET /issues/<n>: labels и state, которые видит консоль при опросе статуса. */
+  labels?: string[];
+  issueState?: 'open' | 'closed';
+  /** GET /issues/<n>/comments: комментарии харнеса (state-комментарии и т.п.). */
+  comments?: Array<Record<string, unknown>>;
 }
 
 function fulfillJson(route: Route, status: number, body: unknown): Promise<void> {
@@ -118,9 +132,11 @@ async function mockGithub(
     failWritesWith403?: boolean;
     /** Профиль /user на каждый access token (для сценария OAuth-входа). */
     profiles?: Record<string, MockAccount['profile']>;
+    /** Мок цепочки create_repo (форма → issue → статус харнеса). */
+    createRepo?: CreateRepoMock;
   },
 ): Promise<MockState> {
-  const state: MockState = { puts: [], deletes: [], variableWrites: [], auditBodies: [], nonGetRequests: [] };
+  const state: MockState = { puts: [], deletes: [], variableWrites: [], auditBodies: [], nonGetRequests: [], issuePosts: [] };
   // Мок повторяет семантику GitHub: значения секретов не отдаёт никогда,
   // только имена и время обновления; PUT существующего секрета = 204, нового = 201.
   const existingSecrets = new Set<string>([SLOT_NAME_1]);
@@ -205,6 +221,38 @@ async function mockGithub(
       return fulfillJson(route, 201, {
         html_url: `https://github.com/${REPO}/issues/15#issuecomment-e2e`,
       });
+    }
+    // create_repo: POST /issues — создание заявки (номер фиксирован для детерминизма).
+    if (pathname === `${PATH}/issues` && method === 'POST') {
+      const body = JSON.parse(request.postData() ?? '{}') as Record<string, unknown>;
+      state.issuePosts.push(body);
+      const createRepo = options.createRepo ?? {};
+      if (createRepo.postStatus !== undefined && createRepo.postStatus !== 201) {
+        return fulfillJson(
+          route,
+          createRepo.postStatus,
+          createRepo.postBody ?? { message: 'Validation Failed' },
+        );
+      }
+      return fulfillJson(route, 201, {
+        number: 777,
+        html_url: `https://github.com/${REPO}/issues/777`,
+      });
+    }
+    // create_repo: GET статуса созданной заявки (issue + комментарии харнеса).
+    if (pathname === `${PATH}/issues/777` && method === 'GET') {
+      const createRepo = options.createRepo ?? {};
+      return fulfillJson(route, 200, {
+        number: 777,
+        state: createRepo.issueState ?? 'open',
+        title: 'create_repo: harness-console-e2e',
+        labels: (createRepo.labels ?? []).map((name) => ({ name })),
+        html_url: `https://github.com/${REPO}/issues/777`,
+      });
+    }
+    if (pathname === `${PATH}/issues/777/comments` && method === 'GET') {
+      const createRepo = options.createRepo ?? {};
+      return fulfillJson(route, 200, createRepo.comments ?? []);
     }
     // Runbook P6.5: первый кандидат пути — 404, второй отдаёт fixture.
     if (pathname.startsWith(`${PATH}/contents/`) && pathname.endsWith('operator-runbook.md')) {
@@ -705,4 +753,101 @@ test('вход и смена аккаунта: хроника и права сл
   expect(gateway.exchangeBodies[0]).toContain(ACCOUNT_A.code);
   expect(gateway.exchangeBodies[1]).toContain(ACCOUNT_B.code);
   expect(gateway.exchangeBodies[2]).toContain(ACCOUNT_A.code);
+});
+
+const STATE_COMMENT_DONE =
+  '<!-- harness-state v1 -->\n```json\n' +
+  JSON.stringify({
+    iteration: 3,
+    finished: true,
+    summary: 'Репозиторий free-autonomy-harness/harness-console-e2e создан из template leaf',
+    next: '',
+  }) +
+  '\n```';
+
+test('create_repo: цепочка issue → харнес → ссылка на созданный репозиторий', async ({ page }) => {
+  const mock = await mockGithub(page, {
+    admin: true,
+    createRepo: {
+      labels: ['harness:done'],
+      issueState: 'closed',
+      comments: [{ body: STATE_COMMENT_DONE }],
+    },
+  });
+  await seedSession(page);
+
+  await page.goto('/');
+  await page.locator('#repository-name').fill('harness-console-e2e');
+  await page.locator('#repository-template').selectOption('leaf');
+  await page.locator('#repository-description').fill('Тестовое репо для P6.2');
+  await page.getByRole('button', { name: 'Создать репозиторий' }).click();
+
+  const track = page.locator('.repository-status-track');
+  await expect(track).toBeVisible();
+  await expect(track).toContainText('Репозиторий создан харнесом');
+  await expect(
+    track.locator('a[href="https://github.com/free-autonomy-harness/harness-console-e2e"]'),
+  ).toBeVisible();
+
+  // Заявка ушла без labels, с детерминированным текстом create_repo.
+  expect(mock.issuePosts).toHaveLength(1);
+  expect(mock.issuePosts[0]?.labels).toBeUndefined();
+  expect(String(mock.issuePosts[0]?.body)).toContain('создай репо `harness-console-e2e`');
+  expect(String(mock.issuePosts[0]?.body)).toContain('template: leaf');
+});
+
+test('create_repo: блокировка харнесом показывается с причиной, не как success', async ({ page }) => {
+  const blockedComment =
+    '<!-- harness-state v1 -->\n```json\n' +
+    JSON.stringify({
+      iteration: 1,
+      finished: false,
+      summary: 'HARNESS_AUTOCREATE_REPOS выключен, репозиторий не создан',
+      next: 'включите autocreate или создайте репо вручную',
+    }) +
+    '\n```';
+  await mockGithub(page, {
+    admin: true,
+    createRepo: {
+      labels: ['harness:blocked'],
+      comments: [{ body: blockedComment }],
+    },
+  });
+  await seedSession(page);
+
+  await page.goto('/');
+  await page.locator('#repository-name').fill('harness-console-e2e');
+  await page.locator('#repository-template').selectOption('leaf');
+  await page.locator('#repository-description').fill('Тестовое репо для P6.2');
+  await page.getByRole('button', { name: 'Создать репозиторий' }).click();
+
+  const track = page.locator('.repository-status-track');
+  await expect(track).toBeVisible();
+  const failure = track.locator('.repository-error');
+  await expect(failure).toContainText('Харнес остановился с ошибкой');
+  await expect(failure).toContainText('HARNESS_AUTOCREATE_REPOS');
+  await expect(track.locator('a[href="https://github.com/free-autonomy-harness/harness-console-e2e"]')).toHaveCount(0);
+});
+
+test('create_repo: 422 от GitHub при создании issue — честная ошибка без ложного успеха', async ({ page }) => {
+  await mockGithub(page, {
+    admin: true,
+    createRepo: {
+      postStatus: 422,
+      postBody: {
+        message: 'Validation Failed',
+        errors: [{ message: 'name already exists on this account' }],
+      },
+    },
+  });
+  await seedSession(page);
+
+  await page.goto('/');
+  await page.locator('#repository-name').fill('harness-console-e2e');
+  await page.locator('#repository-template').selectOption('leaf');
+  await page.locator('#repository-description').fill('Тестовое репо для P6.2');
+  await page.getByRole('button', { name: 'Создать репозиторий' }).click();
+
+  await expect(page.locator('.repository-error')).toContainText('name already exists');
+  await expect(page.locator('.repository-status-track')).toHaveCount(0);
 });
