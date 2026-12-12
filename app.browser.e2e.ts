@@ -26,6 +26,45 @@ const E2E_SECRET_VALUE = 'e2e-secret-value-12345';
 const E2E_ROTATE_VALUE = 'e2e-rotate-value-67890';
 const E2E_RENAME_VALUE = 'e2e-rename-value-abcde';
 
+// Хранилище шины (P8.1): публичные файлы events.jsonl / modules.json читаются
+// консолью без токена. Приложение пробует оба кандидата из src/config.ts
+// (raw main-ветки, затем Pages), поэтому в e2e мокаются оба хоста.
+const BUS_RAW_BASE = 'https://raw.githubusercontent.com/free-autonomy-harness/harness-core/main/data/';
+const BUS_PAGES_BASE = 'https://free-autonomy-harness.github.io/harness-core/data/';
+
+function busEventLine(overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    type: 'task.done',
+    title: 'console: лента событий из шины',
+    detail: 'Итог задачи опубликован в state-комментарии',
+    url: 'https://github.com/free-autonomy-harness/harness-core/issues/77',
+    received_at: '2026-12-11T10:00:00Z',
+    source: 'harness-core',
+    ...overrides,
+  });
+}
+
+function busModulesBody(overrides: Record<string, unknown> = {}): string {
+  return JSON.stringify([
+    {
+      name: 'harness-console',
+      kind: 'console',
+      enabled: true,
+      healthcheck: 'https://free-autonomy-harness.github.io/harness-console/',
+      repo: 'free-autonomy-harness/harness-console',
+      readme: 'README.md',
+      entrypoint: 'src/main.tsx',
+      ...overrides,
+    },
+    {
+      name: 'harness-fain',
+      kind: 'app',
+      enabled: false,
+      repo: 'free-autonomy-harness/harness-fain',
+    },
+  ]);
+}
+
 // Мини-runbook для чек-листа P6.5: та же форма таблицы P4.3, что и в
 // настоящем operator-runbook (имена секретов — runtime-подстановка из
 // частей, guard no-client-secrets не видит канонический литерал).
@@ -103,6 +142,11 @@ interface MockState {
   nonGetRequests: string[];
   /** Тела POST /issues (create_repo-заявки). */
   issuePosts: Array<Record<string, unknown>>;
+  /** Тело запросов к хранилищу шины и изменяемые ответы (events/modules). */
+  busRequests: string[];
+  /** Запросы к хранилищу шины, ушедшие с Authorization (должно быть пусто). */
+  busAuthRequests: string[];
+  bus: { eventsText: string; eventsStatus: number; modulesBody: string; modulesStatus: number };
 }
 
 /** Ответы мока на цепочку create_repo: создание issue и чтение её статуса. */
@@ -134,14 +178,65 @@ async function mockGithub(
     profiles?: Record<string, MockAccount['profile']>;
     /** Мок цепочки create_repo (форма → issue → статус харнеса). */
     createRepo?: CreateRepoMock;
+    /** Хранилище шины: тексты/статусы events.jsonl и modules.json. */
+    bus?: { eventsText?: string; eventsStatus?: number; modulesBody?: string; modulesStatus?: number };
   },
 ): Promise<MockState> {
-  const state: MockState = { puts: [], deletes: [], variableWrites: [], auditBodies: [], nonGetRequests: [], issuePosts: [] };
+  const state: MockState = {
+    puts: [],
+    deletes: [],
+    variableWrites: [],
+    auditBodies: [],
+    nonGetRequests: [],
+    issuePosts: [],
+    busRequests: [],
+    busAuthRequests: [],
+    bus: {
+      eventsText: options.bus?.eventsText ?? [busEventLine(), busEventLine({
+        type: 'publish.daily',
+        title: 'Ежедневный прогон шины',
+        detail: 'publish завершён без ошибок',
+        url: 'https://github.com/free-autonomy-harness/harness-core/actions/runs/123',
+        received_at: '2026-12-12T06:00:00Z',
+        source: 'harness-core',
+      })].join('\n'),
+      eventsStatus: options.bus?.eventsStatus ?? 200,
+      modulesBody: options.bus?.modulesBody ?? busModulesBody(),
+      modulesStatus: options.bus?.modulesStatus ?? 200,
+    },
+  };
   // Мок повторяет семантику GitHub: значения секретов не отдаёт никогда,
   // только имена и время обновления; PUT существующего секрета = 204, нового = 201.
   const existingSecrets = new Set<string>([SLOT_NAME_1]);
   let slotsValue = '2';
   const fail = options.failWritesWith403 === true;
+  // Хранилище шины: публичное чтение events.jsonl/modules.json без токена.
+  // Тексты читаются из state.bus при каждом запросе, поэтому тест может
+  // менять их между refresh-ами. Оба кандидата адреса отвечают одинаково.
+  const fulfillBusStorage = async (route: Route): Promise<void> => {
+    const { pathname } = new URL(route.request().url());
+    state.busRequests.push(pathname);
+    if (route.request().headers()['authorization'] !== undefined) state.busAuthRequests.push(pathname);
+    if (pathname.endsWith('/events.jsonl')) {
+      const { eventsStatus, eventsText } = state.bus;
+      return route.fulfill({
+        status: eventsStatus,
+        contentType: 'text/plain; charset=utf-8',
+        body: eventsStatus === 200 ? eventsText : 'storage error',
+      });
+    }
+    if (pathname.endsWith('/modules.json')) {
+      const { modulesStatus, modulesBody } = state.bus;
+      return route.fulfill({
+        status: modulesStatus,
+        contentType: 'application/json',
+        body: modulesStatus === 200 ? modulesBody : 'storage error',
+      });
+    }
+    return route.fulfill({ status: 404, body: 'unmocked' });
+  };
+  await page.route(`${BUS_RAW_BASE}**`, fulfillBusStorage);
+  await page.route(`${BUS_PAGES_BASE}**`, fulfillBusStorage);
   await page.route('https://api.github.com/**', async (route) => {
     const request = route.request();
     const { pathname } = new URL(request.url());
@@ -403,6 +498,27 @@ async function localStorageText(page: Page): Promise<string> {
 
 function slotRow(page: Page, secretName: string): Locator {
   return page.getByRole('row', { name: new RegExp(secretName) });
+}
+
+/**
+ * Ошибки страницы, относящиеся к блокам шины: uncaught-исключения (pageerror)
+ * плюс console.error от адресов хранилища шины. Сетевые логи
+ * «Failed to load resource … status» отфильтрованы: тесты намеренно отдают
+ * 403/404 от хранилища, а приложение обязано их переваривать (это и есть
+ * предмет проверки — белый экран и падения ловятся pageerror).
+ */
+function collectBusErrors(page: Page): string[] {
+  const errors: string[] = [];
+  page.on('console', (message) => {
+    const url = message.location()?.url ?? '';
+    if (message.type() !== 'error' || (!url.startsWith(BUS_RAW_BASE) && !url.startsWith(BUS_PAGES_BASE))) {
+      return;
+    }
+    if (/^Failed to load resource/.test(message.text())) return;
+    errors.push(message.text());
+  });
+  page.on('pageerror', (error) => errors.push(String(error)));
+  return errors;
 }
 
 function statusOf(row: Locator): Locator {
@@ -850,4 +966,140 @@ test('create_repo: 422 от GitHub при создании issue — честн�
 
   await expect(page.locator('.repository-error')).toContainText('name already exists');
   await expect(page.locator('.repository-status-track')).toHaveCount(0);
+});
+
+test('шина: лента событий и реестр модулей видны, disabled-модуль не ломает страницу', async ({ page }) => {
+  const busErrors = collectBusErrors(page);
+  const mock = await mockGithub(page, { admin: true });
+  await seedSession(page);
+
+  await page.goto('/');
+  const bus = page.locator('section.event-bus');
+  await expect(bus.getByRole('heading', { name: 'События и модули FAH' })).toBeVisible();
+
+  // Лента: последние события, новые сверху; тип, ссылка issue/run и источник.
+  const events = bus.locator('.event-list .event-item');
+  await expect(events).toHaveCount(2);
+  await expect(events.first()).toContainText('publish.daily');
+  await expect(events.first()).toContainText('Ежедневный прогон шины');
+  await expect(
+    events.first().locator('a[href="https://github.com/free-autonomy-harness/harness-core/actions/runs/123"]'),
+  ).toBeVisible();
+  await expect(events.nth(1)).toContainText('harness-core');
+
+  // Реестр: включённый модуль со ссылками README/entrypoint/healthcheck…
+  const modules = bus.locator('.module-list .module-item');
+  await expect(modules).toHaveCount(2);
+  await expect(modules.nth(0)).toContainText('harness-console');
+  await expect(modules.nth(0).locator('.bus-status')).toHaveText('включён');
+  await expect(
+    modules.nth(0).locator('a[href="https://github.com/free-autonomy-harness/harness-console/blob/HEAD/README.md"]'),
+  ).toContainText('README');
+  await expect(
+    modules
+      .nth(0)
+      .locator('a[href="https://github.com/free-autonomy-harness/harness-console/blob/HEAD/src/main.tsx"]'),
+  ).toContainText('entrypoint');
+  await expect(
+    modules.nth(0).locator('a[href^="https://free-autonomy-harness.github.io/harness-console/"]'),
+  ).toContainText('healthcheck');
+
+  // …и отключённый модуль отображается со статусом, страница не падает.
+  await expect(modules.nth(1)).toContainText('harness-fain');
+  await expect(modules.nth(1).locator('.bus-status')).toHaveText('отключён');
+  await expect(modules.nth(1)).toHaveAttribute('data-enabled', 'false');
+  expect(busErrors).toEqual([]);
+  // Хранилище читается без Authorization-заголовка (публичные данные).
+  expect(mock.busRequests).toHaveLength(2);
+  expect(mock.busAuthRequests).toEqual([]);
+});
+
+test('шина: кнопка «Обновить» перечитывает хранилище', async ({ page }) => {
+  const mock = await mockGithub(page, { admin: true });
+  await seedSession(page);
+
+  await page.goto('/');
+  const bus = page.locator('section.event-bus');
+  await expect(bus.locator('.event-list .event-item')).toHaveCount(2);
+
+  mock.bus.eventsText = [busEventLine({ title: 'Свежее событие после refresh' })].join('\n');
+  await bus.getByRole('button', { name: 'Обновить' }).click();
+
+  const events = bus.locator('.event-list .event-item');
+  await expect(events).toHaveCount(1);
+  await expect(events.first()).toContainText('Свежее событие после refresh');
+  // Повторное чтение: по файлу на каждый блок (2 → 4).
+  expect(mock.busRequests).toHaveLength(4);
+});
+
+test('шина: 403 и malformed-реестр — явные ошибки внутри блоков, страница жива', async ({ page }) => {
+  const busErrors = collectBusErrors(page);
+  await mockGithub(page, {
+    admin: true,
+    bus: { eventsStatus: 403, modulesBody: '{not an array' },
+  });
+  await seedSession(page);
+
+  await page.goto('/');
+  const bus = page.locator('section.event-bus');
+  await expect(bus.getByRole('heading', { name: 'События и модули FAH' })).toBeVisible();
+
+  const cards = bus.locator('.event-bus-card');
+  await expect(cards.nth(0).locator('.bus-error')).toContainText('403');
+  await expect(cards.nth(1).locator('.bus-error')).toContainText('JSON');
+  await expect(cards.locator('.event-list')).toHaveCount(0);
+  await expect(cards.locator('.module-list')).toHaveCount(0);
+
+  // Остальная консоль продолжает работать: дашборд и хроника на месте.
+  await expect(page.getByRole('heading', { name: 'Проекты и задачи FAH' })).toBeVisible();
+  await expect(bus.getByRole('button', { name: 'Обновить' })).toBeEnabled();
+  expect(busErrors).toEqual([]);
+});
+
+test('шина: пустое хранилище (404) — пустые состояния без ошибок', async ({ page }) => {
+  const busErrors = collectBusErrors(page);
+  await mockGithub(page, { admin: true, bus: { eventsStatus: 404, modulesStatus: 404 } });
+  await seedSession(page);
+
+  await page.goto('/');
+  const bus = page.locator('section.event-bus');
+  await expect(bus.locator('.event-bus-card').nth(0).locator('.empty-state')).toContainText(
+    'Шина пока не публиковала событий',
+  );
+  await expect(bus.locator('.event-bus-card').nth(1).locator('.empty-state')).toContainText(
+    'Реестр модулей пуст',
+  );
+  await expect(bus.locator('.bus-error')).toHaveCount(0);
+  expect(busErrors).toEqual([]);
+});
+
+test('шина: частично битый JSONL — валидные строки показаны с оговоркой', async ({ page }) => {
+  await mockGithub(page, {
+    admin: true,
+    bus: { eventsText: ['broken line', busEventLine({ title: 'Уцелевшее событие' })].join('\n') },
+  });
+  await seedSession(page);
+
+  await page.goto('/');
+  const bus = page.locator('section.event-bus');
+  await expect(bus.locator('.event-list .event-item')).toHaveCount(1);
+  await expect(bus.locator('.event-list .event-item').first()).toContainText('Уцелевшее событие');
+  await expect(bus.locator('.bus-note').first()).toContainText('некорректных строк ленты: 1');
+});
+
+test('шина: периодическое обновление по интервалу (60 c, ускорено clock)', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-12T12:00:00') });
+  const mock = await mockGithub(page, { admin: true });
+  await seedSession(page);
+
+  await page.goto('/');
+  const events = page.locator('section.event-bus .event-list .event-item');
+  await expect(events).toHaveCount(2);
+  const requestsAfterLoad = mock.busRequests.length;
+
+  mock.bus.eventsText = [busEventLine({ title: 'Событие по интервалу' })].join('\n');
+  await page.clock.fastForward(60_000);
+
+  await expect(events.first()).toContainText('Событие по интервалу');
+  expect(mock.busRequests.length).toBeGreaterThan(requestsAfterLoad);
 });
