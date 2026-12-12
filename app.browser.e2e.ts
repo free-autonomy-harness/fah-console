@@ -2,15 +2,19 @@ import { expect, test, type Locator, type Page, type Route } from '@playwright/t
 
 /**
  * Дымовой браузерный тест console поверх `vite preview` (base /harness-console/).
- * GitHub API подменяется маршрутами Playwright: реальные записи в секреты
- * не выполняются, токен — фиктивный. Мок состояния (какие секреты существуют,
- * значение переменной слотов) ведётся внутри теста, поэтому перечитывание
- * статуса «задан/не задан» после каждой операции проверяется по-настоящему.
+ * GitHub API и OAuth-сторона Device Flow подменяются маршрутами Playwright:
+ * реальные записи в секреты не выполняются, токен — фиктивный. Мок состояния
+ * (какие секреты существуют, значение переменной слотов) ведётся внутри теста,
+ * поэтому перечитывание статуса «задан/не задан» после каждой операции
+ * проверяется по-настоящему.
  *
  * Проверяется: панель оператора отрисовывается; полный цикл оператора —
  * ротация, переименование (PUT нового + DELETE старого), удаление и изменение
  * количества слотов; значение ключа не попадает в DOM/localStorage/запросы
- * audit; отказ GitHub (403) не выдаётся за успех.
+ * audit; отказ GitHub (403) не выдаётся за успех. Вход через Device Flow:
+ * инструкция при отсутствии client_id, код устройства, поллинг
+ * authorization_pending → access_token, смена аккаунта, отказ (access_denied) —
+ * без client_secret в запросах, DOM и localStorage.
  *
  * Имена секретов собираются из частей, как в src/keyVault.ts, чтобы статический
  * guard no-client-secrets не видел канонический литерал в исходнике.
@@ -95,36 +99,30 @@ const SESSION = {
   createdAt: '2026-12-11T00:00:00.000Z',
 };
 
-// Публичная OAuth-конфигурация (client_id и адрес exchange-прокси; секретов нет).
+// Публичная OAuth-конфигурация: только client_id — Device Flow секретов не требует.
 const OAUTH_CONFIG = {
   clientId: 'e2e-client-id',
-  exchangeUrl: 'https://exchange.e2e.test/github/oauth/exchange',
 };
 // Тот же ключ, что OAUTH_CONFIG_KEY + STORE_PREFIX в src/auth (литерал здесь,
 // чтобы тест не зависел от сборки приложения).
 const OAUTH_CONFIG_STORAGE_KEY = 'harness-console:oauth:app-config';
-const PENDING_STATE_STORAGE_KEY = 'harness-console:oauth:pending-state';
 const SESSION_STORAGE_KEY = 'harness-console:session';
-// Origin задаётся в playwright.config.ts (baseURL); относительный redirect Location.
-const CALLBACK_ORIGIN = 'http://localhost:4173';
 
 // Два «живых» GitHub-аккаунта для сценария смены аккаунта: разные user id,
 // логины, токены и выданные scopes (у B дополнительно запрошен repo).
+// Device Flow привязывает аккаунт к коду устройства, выданному моком.
 interface MockAccount {
-  code: string;
   token: string;
   scopes: string;
   profile: { userId: number; login: string; name: string | null; avatarUrl: string | null };
 }
 
 const ACCOUNT_A: MockAccount = {
-  code: 'e2e-code-a',
   token: 'e2e-token-a',
   scopes: 'read:user,public_repo',
   profile: { userId: 101, login: 'e2e-user-a', name: 'User A', avatarUrl: null },
 };
 const ACCOUNT_B: MockAccount = {
-  code: 'e2e-code-b',
   token: 'e2e-token-b',
   scopes: 'read:user,public_repo,repo',
   profile: { userId: 202, login: 'e2e-user-b', name: 'User B', avatarUrl: null },
@@ -393,95 +391,88 @@ async function seedOAuthConfig(page: Page): Promise<void> {
   );
 }
 
-interface AuthorizeRequest {
-  clientId: string;
-  redirectUri: string;
-  scope: string;
-  state: string;
-}
-
-interface OAuthGateway {
-  /** Перехваченные запросы к github.com/login/oauth/authorize. */
-  authorizeRequests: AuthorizeRequest[];
-  /** Тела POST-запросов клиента к exchange-прокси (для проверки отсутствия секретов). */
-  exchangeBodies: string[];
-  /** Какой аккаунт GitHub «вернёт» в следующем callback (по умолчанию A). */
+interface DeviceFlowGateway {
+  /** Тела POST github.com/login/device/code (form-encoded client_id+scope). */
+  deviceCodeRequests: string[];
+  /** Тела POST github.com/login/oauth/access_token (поллинг Device Flow). */
+  tokenRequests: string[];
+  /** Какой аккаунт GitHub «вернёт» для следующего кода устройства (по умолчанию A). */
   nextAccount: 'a' | 'b';
+  /** Сколько опросов подряд отвечать authorization_pending перед выдачей токена. */
+  pendingRounds: number;
+  /** Если задано, access_token всегда отвечает этой ошибкой вместо токена. */
+  denyError?: string;
 }
 
 /**
- * Мок OAuth-сторон: github.com/login/oauth/authorize и exchange-прокси.
- * В режиме 'stop' авторизация останавливается на GitHub (проверка старта входа);
- * в режиме 'redirect' GitHub возвращает браузер на callback с code+state,
- * и консоль завершает вход через замоканный обмен.
+ * Мок OAuth-стороны GitHub Device Flow: github.com/login/device/code и
+ * github.com/login/oauth/access_token. Как на GitHub, ошибки поллинга
+ * приходят с HTTP 200 в теле (authorization_pending и т.д.), токен выдаётся
+ * по device_code, а успешный ответ содержит access_token и scope.
  */
-async function mockOAuthGateway(
-  page: Page,
-  mode: 'stop' | 'redirect',
-): Promise<OAuthGateway> {
-  const gateway: OAuthGateway = { authorizeRequests: [], exchangeBodies: [], nextAccount: 'a' };
-  const accountByCode = new Map<string, MockAccount>([
-    [ACCOUNT_A.code, ACCOUNT_A],
-    [ACCOUNT_B.code, ACCOUNT_B],
-  ]);
-  await page.route('https://github.com/login/oauth/authorize**', async (route) => {
-    const url = new URL(route.request().url());
-    const state = url.searchParams.get('state') ?? '';
-    gateway.authorizeRequests.push({
-      clientId: url.searchParams.get('client_id') ?? '',
-      redirectUri: url.searchParams.get('redirect_uri') ?? '',
-      scope: url.searchParams.get('scope') ?? '',
-      state,
-    });
-    if (mode === 'stop') {
-      // GitHub-страница согласия: навигация останавливается здесь.
-      await route.fulfill({
-        status: 200,
-        contentType: 'text/html; charset=utf-8',
-        body: '<!doctype html><html><body>mock github authorize page</body></html>',
-      });
-      return;
-    }
-    const account = gateway.nextAccount === 'a' ? ACCOUNT_A : ACCOUNT_B;
-    await route.fulfill({
-      status: 302,
-      headers: {
-        location: `${url.searchParams.get('redirect_uri')}?code=${account.code}&state=${encodeURIComponent(state)}`,
-      },
-    });
-  });
-  await page.route(OAUTH_CONFIG.exchangeUrl, async (route) => {
+async function mockDeviceFlowGateway(page: Page): Promise<DeviceFlowGateway> {
+  const gateway: DeviceFlowGateway = {
+    deviceCodeRequests: [],
+    tokenRequests: [],
+    nextAccount: 'a',
+    pendingRounds: 1,
+  };
+  const accountByDevice = new Map<string, MockAccount>();
+  const pollsByDevice = new Map<string, number>();
+  let deviceCounter = 0;
+
+  await page.route('https://github.com/login/device/code', async (route) => {
     const request = route.request();
     if (request.method() !== 'POST') {
       return fulfillJson(route, 405, { error: 'method_not_allowed' });
     }
     const body = request.postData() ?? '';
-    gateway.exchangeBodies.push(body);
-    let code = '';
-    try {
-      code = (JSON.parse(body) as { code?: unknown }).code as string;
-    } catch {
-      code = '';
+    gateway.deviceCodeRequests.push(body);
+    const account = gateway.nextAccount === 'a' ? ACCOUNT_A : ACCOUNT_B;
+    const deviceCode = `e2e-device-${deviceCounter}`;
+    deviceCounter += 1;
+    accountByDevice.set(deviceCode, account);
+    pollsByDevice.set(deviceCode, 0);
+    return fulfillJson(route, 200, {
+      device_code: deviceCode,
+      user_code: `USR-${deviceCounter}-CODE`,
+      verification_uri: 'https://github.com/login/device',
+      expires_in: 900,
+      interval: 1,
+    });
+  });
+
+  await page.route('https://github.com/login/oauth/access_token', async (route) => {
+    const request = route.request();
+    if (request.method() !== 'POST') {
+      return fulfillJson(route, 405, { error: 'method_not_allowed' });
     }
-    const account = typeof code === 'string' ? accountByCode.get(code) : undefined;
+    const body = request.postData() ?? '';
+    gateway.tokenRequests.push(body);
+    const deviceCode = new URLSearchParams(body).get('device_code') ?? '';
+    const account = accountByDevice.get(deviceCode);
     if (account === undefined) {
-      return fulfillJson(route, 400, { error: 'bad_verification_code' });
+      return fulfillJson(route, 200, { error: 'incorrect_device_code' });
+    }
+    if (gateway.denyError !== undefined) {
+      return fulfillJson(route, 200, {
+        error: gateway.denyError,
+        error_description: 'e2e: доступ отклонён моком GitHub',
+      });
+    }
+    const polls = (pollsByDevice.get(deviceCode) ?? 0) + 1;
+    pollsByDevice.set(deviceCode, polls);
+    if (polls <= gateway.pendingRounds) {
+      return fulfillJson(route, 200, { error: 'authorization_pending' });
     }
     return fulfillJson(route, 200, {
       access_token: account.token,
+      token_type: 'bearer',
       scope: account.scopes,
     });
   });
-  return gateway;
-}
 
-async function pendingOAuthState(page: Page): Promise<{ state: string } | null> {
-  const raw = await page.evaluate(
-    (key) => window.sessionStorage.getItem(key),
-    PENDING_STATE_STORAGE_KEY,
-  );
-  if (raw === null) return null;
-  return JSON.parse(raw) as { state: string };
+  return gateway;
 }
 
 /** Полный localStorage одной строкой: проверяем утечку значений, а не пустоту. */
@@ -739,53 +730,63 @@ test('read-only пользователь видит чек-лист только
   expect(mock.nonGetRequests).toEqual([]);
 });
 
-test('неавторизованный пользователь может начать вход через GitHub', async ({ page }) => {
+test('неавторизованный пользователь начинает вход через Device Flow', async ({ page }) => {
   const consoleErrors: string[] = [];
   page.on('console', (message) => {
     if (message.type() === 'error') consoleErrors.push(message.text());
   });
   page.on('pageerror', (error) => consoleErrors.push(String(error)));
-  const gateway = await mockOAuthGateway(page, 'stop');
+  const gateway = await mockDeviceFlowGateway(page);
 
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Вход в консоль' })).toBeVisible();
-  // Без настроенного OAuth-приложения кнопка входа не активна, но вход можно начать:
-  // публичные client_id и адрес прокси вводятся на самой странице.
+  // Без настроенного OAuth-приложения кнопка входа не активна, но видна понятная
+  // инструкция: нужен только client_id, без exchange-прокси и client_secret.
   const loginButton = page.getByRole('button', { name: 'Войти через GitHub' });
   await expect(loginButton).toBeDisabled();
+  await expect(page.getByRole('heading', { name: 'Настройка OAuth-приложения' })).toBeVisible();
+  const pageText = (await page.locator('body').innerText()).toLowerCase();
+  expect(pageText).toContain('fah-console');
+  expect(pageText).toContain('client_id');
+  // Инструкция явно говорит, что секрет нужен только в настройках приложения.
+  expect(pageText).toContain('client_secret никуда не нужно');
+
   await page.getByLabel('GitHub client_id').fill(OAUTH_CONFIG.clientId);
-  await page.getByLabel('URL exchange-прокси').fill(OAUTH_CONFIG.exchangeUrl);
   await page.getByRole('button', { name: 'Сохранить' }).click();
   await expect(loginButton).toBeEnabled();
 
   await loginButton.click();
-  await page.waitForURL('https://github.com/login/oauth/authorize**');
-  expect(page.url()).toContain('github.com/login/oauth/authorize');
+  // Экран кода устройства: user_code показан, поллинг уже идёт (первый ответ pending).
+  await expect(page.locator('.device-user-code')).toHaveText(/USR-1-CODE/);
+  await expect(page.locator('.device-status')).toContainText('Ожидаем подтверждение');
 
-  // Авторизационный запрос: публичный client_id, callback на этот деплой,
-  // минимальный scope; секретов в стартовом переходе быть не может.
-  expect(gateway.authorizeRequests).toHaveLength(1);
-  const authorize = gateway.authorizeRequests[0]!;
-  expect(authorize.clientId).toBe(OAUTH_CONFIG.clientId);
-  expect(authorize.redirectUri).toBe(`${CALLBACK_ORIGIN}/harness-console/`);
-  expect(authorize.scope).toBe('read:user public_repo');
-  expect(authorize.state).not.toBe('');
-  expect(authorize.state).toMatch(/^[A-Za-z0-9-_]{16,}$/);
+  // Шаг 1 Device Flow: публичный client_id и scope, никаких секретов.
+  expect(gateway.deviceCodeRequests).toHaveLength(1);
+  const deviceParams = new URLSearchParams(gateway.deviceCodeRequests[0] ?? '');
+  expect(deviceParams.get('client_id')).toBe(OAUTH_CONFIG.clientId);
+  expect(deviceParams.get('scope')).toBe('read:user public_repo');
+  expect((gateway.deviceCodeRequests[0] ?? '').toLowerCase()).not.toContain('secret');
 
-  // Одноразовый state сохранён в sessionStorage вкладки и совпадает
-  // с отправленным в authorize (проверяем, вернувшись на origin приложения).
-  await page.goto('/');
-  const pending = await pendingOAuthState(page);
-  expect(pending).not.toBeNull();
-  expect(pending?.state).toBe(authorize.state);
-  // Сессии ещё нет: пользователь неавторизован.
+  // Шаг 3: поллинг access_token с grant_type Device Flow и device_code из шага 1.
+  expect(gateway.tokenRequests.length).toBeGreaterThanOrEqual(1);
+  const tokenParams = new URLSearchParams(gateway.tokenRequests[0] ?? '');
+  expect(tokenParams.get('grant_type')).toBe('urn:ietf:params:oauth:grant-type:device_code');
+  expect(tokenParams.get('client_id')).toBe(OAUTH_CONFIG.clientId);
+  expect(tokenParams.get('device_code')).toBe('e2e-device-0');
+  expect((gateway.tokenRequests[0] ?? '').toLowerCase()).not.toContain('secret');
+
+  // Отмена возвращает на страницу входа; сессии нет, токен не получен.
+  await page.getByRole('button', { name: 'Отмена' }).click();
+  await expect(page.getByRole('heading', { name: 'Вход в консоль' })).toBeVisible();
   const session = await page.evaluate((key) => window.localStorage.getItem(key), SESSION_STORAGE_KEY);
   expect(session).toBeNull();
   expect(consoleErrors).toEqual([]);
 });
 
-test('вход и смена аккаунта: хроника и права следуют за пользователем', async ({ page }) => {
-  const gateway = await mockOAuthGateway(page, 'redirect');
+test('вход и смена аккаунта через Device Flow: хроника и права следуют за пользователем', async ({
+  page,
+}) => {
+  const gateway = await mockDeviceFlowGateway(page);
   await mockGithub(page, {
     admin: false,
     profiles: {
@@ -800,13 +801,15 @@ test('вход и смена аккаунта: хроника и права сл
   const permissionsSection = page.locator('section.permissions');
   const loginButton = page.getByRole('button', { name: 'Войти через GitHub' });
 
-  // Вход под аккаунтом A.
+  // Вход под аккаунтом A: pending → токен → профиль.
   gateway.nextAccount = 'a';
   await loginButton.click();
   await expect(page.locator('.user-login')).toHaveText('@e2e-user-a');
-  // code/state стёрты из URL, одноразовый state потрачен.
-  expect(page.url()).not.toContain('code=');
-  expect(await pendingOAuthState(page)).toBeNull();
+  // Экран кода устройства заменён дашбордом, сессия сохранена.
+  const sessionA = JSON.parse(
+    (await page.evaluate((key) => window.localStorage.getItem(key), SESSION_STORAGE_KEY)) ?? '{}',
+  ) as { login?: string };
+  expect(sessionA.login).toBe('e2e-user-a');
 
   // Права: user id, логин и scopes именно аккаунта A.
   // data-user-id берётся из permissionsFor(session) — блок прав проверяем
@@ -828,7 +831,7 @@ test('вход и смена аккаунта: хроника и права сл
   );
   expect(chronicleA).toContain('запись пользователя A');
 
-  // Выход и вход под аккаунтом B.
+  // Выход и вход под аккаунтом B (новый код устройства).
   await page.getByRole('button', { name: 'Выйти' }).click();
   await expect(page.getByRole('heading', { name: 'Вход в консоль' })).toBeVisible();
   gateway.nextAccount = 'b';
@@ -857,18 +860,50 @@ test('вход и смена аккаунта: хроника и права сл
   await expect(permissionsSection).toContainText('101');
   await expect(page.locator('.chronicle-list')).toContainText('запись пользователя A');
 
-  // Каждый вход: одноразовый state, обмен без client_secret, профиль по токену.
-  expect(gateway.authorizeRequests).toHaveLength(3);
-  const states = gateway.authorizeRequests.map((request) => request.state);
-  expect(new Set(states).size).toBe(states.length);
-  expect(gateway.exchangeBodies).toHaveLength(3);
-  for (const body of gateway.exchangeBodies) {
+  // Каждый вход: свой код устройства (client_id+scope без секретов), поллинг
+  // grant_type Device Flow — в запросах нет client_secret и никогда нет токенов.
+  expect(gateway.deviceCodeRequests).toHaveLength(3);
+  const clientIds = gateway.deviceCodeRequests.map(
+    (body) => new URLSearchParams(body).get('client_id'),
+  );
+  expect(new Set(clientIds)).toEqual(new Set([OAUTH_CONFIG.clientId]));
+  for (const body of gateway.deviceCodeRequests) {
+    expect(body.toLowerCase()).not.toContain('secret');
+  }
+  expect(gateway.tokenRequests.length).toBeGreaterThanOrEqual(3);
+  for (const body of gateway.tokenRequests) {
+    expect(new URLSearchParams(body).get('grant_type')).toBe(
+      'urn:ietf:params:oauth:grant-type:device_code',
+    );
     expect(body).not.toContain('client_secret');
     expect(body).not.toContain('e2e-token-');
   }
-  expect(gateway.exchangeBodies[0]).toContain(ACCOUNT_A.code);
-  expect(gateway.exchangeBodies[1]).toContain(ACCOUNT_B.code);
-  expect(gateway.exchangeBodies[2]).toContain(ACCOUNT_A.code);
+  // Токен текущего аккаунта живёт только в localStorage сессии.
+  const storedA = await localStorageText(page);
+  expect(storedA).toContain('e2e-token-a');
+  expect(storedA).not.toContain('e2e-token-b');
+});
+
+test('Device Flow: отказ на github.com — явная ошибка без сессии и токена', async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on('pageerror', (error) => consoleErrors.push(String(error)));
+  const gateway = await mockDeviceFlowGateway(page);
+  gateway.denyError = 'access_denied';
+  await mockGithub(page, { admin: false });
+  await seedOAuthConfig(page);
+
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Войти через GitHub' }).click();
+  await expect(page.getByRole('heading', { name: 'Вход не выполнен' })).toBeVisible();
+  await expect(page.locator('.error-text')).toContainText('access_denied');
+  expect(
+    await page.evaluate((key) => window.localStorage.getItem(key), SESSION_STORAGE_KEY),
+  ).toBeNull();
+
+  // Возврат к входу доступен, страница не падает.
+  await page.getByRole('button', { name: 'Вернуться к входу' }).click();
+  await expect(page.getByRole('heading', { name: 'Вход в консоль' })).toBeVisible();
+  expect(consoleErrors).toEqual([]);
 });
 
 const STATE_COMMENT_DONE =
