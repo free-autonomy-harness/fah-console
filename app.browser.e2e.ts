@@ -26,6 +26,24 @@ const E2E_SECRET_VALUE = 'e2e-secret-value-12345';
 const E2E_ROTATE_VALUE = 'e2e-rotate-value-67890';
 const E2E_RENAME_VALUE = 'e2e-rename-value-abcde';
 
+// Мини-runbook для чек-листа P6.5: та же форма таблицы P4.3, что и в
+// настоящем operator-runbook (имена секретов — runtime-подстановка из
+// частей, guard no-client-secrets не видит канонический литерал).
+const RUNBOOK_FIXTURE = [
+  '# Ранбук оператора',
+  '',
+  '# Что остаётся руками (инвентарь P4.3)',
+  '',
+  '## Инвентарь',
+  '',
+  '| Действие | Когда | Почему руками (API-невозможно / не автоматизировано) | Инструкция | Статус |',
+  '|---|---|---|---|---|',
+  `| Секрет \`${SLOT_NAME_1}\` для core | первичная установка | **API-невозможно** — ключ выдаёт провайдер | Settings → Secrets → \`${SLOT_NAME_1}\` | **core — не сделано** (владелец добавит) |`,
+  '| Запуск мета-редактора `core / harness-edit` | по новому уроку | **не автоматизировано** | Actions → Run workflow | **не автоматизировано** |',
+  '| Kill switch `HARNESS_META_EDIT_PAUSE` | вето на merge | **ручное действие** | Variables → `HARNESS_META_EDIT_PAUSE` = `true` | **сделано** |',
+  '',
+].join('\n');
+
 // Одноразовый публичный ключ для sealed box (сгенерирован локально, не секрет).
 const E2E_PUBLIC_KEY = 'tGOEtFLIoVyCOtd6JPvrEk07/3y2hgYQqrBkRMR3V2Q=';
 
@@ -46,6 +64,8 @@ interface MockState {
   /** Записи переменной количества слотов: метод + тело. */
   variableWrites: Array<{ method: string; body: Record<string, unknown> }>;
   auditBodies: string[];
+  /** Все не-GET запросы (для проверки read-only режима чек-листа P6.5). */
+  nonGetRequests: string[];
 }
 
 function fulfillJson(route: Route, status: number, body: unknown): Promise<void> {
@@ -60,7 +80,7 @@ async function mockGithub(
   page: Page,
   options: { admin: boolean; failWritesWith403?: boolean },
 ): Promise<MockState> {
-  const state: MockState = { puts: [], deletes: [], variableWrites: [], auditBodies: [] };
+  const state: MockState = { puts: [], deletes: [], variableWrites: [], auditBodies: [], nonGetRequests: [] };
   // Мок повторяет семантику GitHub: значения секретов не отдаёт никогда,
   // только имена и время обновления; PUT существующего секрета = 204, нового = 201.
   const existingSecrets = new Set<string>([SLOT_NAME_1]);
@@ -70,6 +90,7 @@ async function mockGithub(
     const request = route.request();
     const { pathname } = new URL(request.url());
     const method = request.method();
+    if (method !== 'GET') state.nonGetRequests.push(`${method} ${pathname}`);
 
     if (pathname === `${PATH}` && method === 'GET') {
       return fulfillJson(route, 200, {
@@ -127,6 +148,17 @@ async function mockGithub(
       state.auditBodies.push(request.postData() ?? '');
       return fulfillJson(route, 201, {
         html_url: `https://github.com/${REPO}/issues/15#issuecomment-e2e`,
+      });
+    }
+    // Runbook P6.5: первый кандидат пути — 404, второй отдаёт fixture.
+    if (pathname.startsWith(`${PATH}/contents/`) && pathname.endsWith('operator-runbook.md')) {
+      if (pathname.endsWith('/core/docs/operator-runbook.md')) {
+        return fulfillJson(route, 404, { message: 'Not Found' });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/plain; charset=utf-8',
+        body: RUNBOOK_FIXTURE,
       });
     }
     // Дашборд: манифесты недоступны, задачи пустые — панели это не мешает.
@@ -312,4 +344,71 @@ test('не-оператор не видит блок ключей', async ({ pag
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Проекты и задачи FAH' })).toBeVisible();
   await expect(page.getByText('Ключи провайдера')).toHaveCount(0);
+});
+
+test('чек-лист «Что остаётся руками»: живой runbook, актуальные сверху, отметки локальны', async ({
+  page,
+}) => {
+  const mock = await mockGithub(page, { admin: true });
+  await seedSession(page);
+
+  await page.goto('/');
+  const section = page.locator('section.runbook');
+  await expect(section.getByRole('heading', { name: 'Что остаётся руками' })).toBeVisible();
+
+  // Все 3 строки таблицы P4.3 на месте: 2 актуальных сверху, 1 свёрнут.
+  await expect(section.locator('.runbook-source')).toContainText('актуальных пунктов: 2 из 3');
+  const openList = section.locator('.runbook-body > .runbook-list');
+  await expect(openList.locator('.runbook-item')).toHaveCount(2);
+  await expect(openList.locator('.runbook-item').first()).toContainText(SLOT_NAME_1);
+  await expect(section.locator('.runbook-done > summary')).toHaveText('Выполненные (1)');
+  await expect(section.locator('.runbook-done .runbook-item')).toHaveCount(1);
+
+  // Admin видит живой статус секрета и бейдж «нужен вам»; ссылка — на точную строку.
+  await expect(openList.locator('.runbook-item').first().locator('.runbook-secret')).toContainText(
+    'задан в репозитории',
+  );
+  await expect(openList.locator('.runbook-item').first()).toContainText('нужен вам (оператор)');
+  const blobLink = openList.locator('.runbook-item').first().locator('.runbook-links a').first();
+  await expect(blobLink).toHaveAttribute(
+    'href',
+    new RegExp(`github\\.com/${REPO.replace('/', '\\/')}\\/blob\\/main\\/docs\\/operator-runbook\\.md#L\\d+`),
+  );
+
+  // Локальная отметка: чекбокс переводит пункт в свёрнутые и пишется per-user.
+  await openList
+    .locator('.runbook-item', { hasText: SLOT_NAME_1 })
+    .getByRole('checkbox')
+    .click();
+  await expect(section.locator('.runbook-source')).toContainText('актуальных пунктов: 1 из 3');
+  await expect(section.locator('.runbook-done > summary')).toHaveText('Выполненные (2)');
+  const marks = await page.evaluate(() => window.localStorage.getItem('harness-console:runbook-marks:42'));
+  expect(marks).not.toBeNull();
+  expect(Object.values(JSON.parse(marks ?? '{}') as Record<string, string>)).toContain('done');
+
+  // Блок чек-листа — read-only: никаких не-GET запросов к GitHub.
+  expect(mock.nonGetRequests).toEqual([]);
+});
+
+test('read-only пользователь видит чек-лист только на чтение', async ({ page }) => {
+  const mock = await mockGithub(page, { admin: false });
+  await seedSession(page);
+
+  await page.goto('/');
+  const section = page.locator('section.runbook');
+  await expect(section.getByRole('heading', { name: 'Что остаётся руками' })).toBeVisible();
+  await expect(section.locator('.runbook-source')).toContainText('актуальных пунктов: 2 из 3');
+  await expect(section.locator('.runbook-source')).toContainText('только чтение');
+
+  // Без admin статусы секретов неизвестны, шаг помечен как операторский.
+  const first = section
+    .locator('.runbook-body > .runbook-list .runbook-item', { hasText: SLOT_NAME_1 });
+  await expect(first.locator('.runbook-secret')).toContainText('статус неизвестен');
+  await expect(first).toContainText('шаг оператора');
+  await expect(first).not.toContainText('нужен вам');
+
+  // Отметки и сейчас локальные, но в GitHub уходят только GET.
+  await first.getByRole('checkbox').click();
+  await expect(section.locator('.runbook-done > summary')).toHaveText('Выполненные (2)');
+  expect(mock.nonGetRequests).toEqual([]);
 });

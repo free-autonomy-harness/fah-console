@@ -7,6 +7,7 @@ import { CHRONICLE_URL, latestCompletedTasks, repositoryUrl } from '../dashboard
 import { loadDashboard } from '../githubDashboard';
 import { CreateRepositoryForm } from './CreateRepositoryForm';
 import { KeyVaultPanel } from './KeyVaultPanel';
+import { RunbookChecklist } from './RunbookChecklist';
 
 interface ConsolePageProps {
   session: Session;
@@ -93,6 +94,8 @@ export function ConsolePage({ session, onSignOut }: ConsolePageProps) {
         <CreateRepositoryForm accessToken={session.accessToken} />
 
         <KeyVaultPanel session={session} />
+
+        <RunbookChecklist session={session} />
 
         {loadError !== null && <p className="dashboard-error" role="alert">{loadError}</p>}
         {dashboard === null ? (
