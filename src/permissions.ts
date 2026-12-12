@@ -20,3 +20,14 @@ export function permissionsFor(session: Session | null): Permissions {
 export function ownsEntry(session: Session | null, userId: number): boolean {
   return session !== null && session.userId === userId;
 }
+
+/**
+ * Разбивает строку scope из OAuth-ответа GitHub (через пробел и/или запятую)
+ * на список; пустые элементы отбрасываются.
+ */
+export function scopeList(scopes: string): string[] {
+  return scopes
+    .split(/[\s,]+/)
+    .map((scope) => scope.trim())
+    .filter((scope) => scope !== '');
+}

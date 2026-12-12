@@ -56,6 +56,41 @@ const SESSION = {
   createdAt: '2026-12-11T00:00:00.000Z',
 };
 
+// Публичная OAuth-конфигурация (client_id и адрес exchange-прокси; секретов нет).
+const OAUTH_CONFIG = {
+  clientId: 'e2e-client-id',
+  exchangeUrl: 'https://exchange.e2e.test/github/oauth/exchange',
+};
+// Тот же ключ, что OAUTH_CONFIG_KEY + STORE_PREFIX в src/auth (литерал здесь,
+// чтобы тест не зависел от сборки приложения).
+const OAUTH_CONFIG_STORAGE_KEY = 'harness-console:oauth:app-config';
+const PENDING_STATE_STORAGE_KEY = 'harness-console:oauth:pending-state';
+const SESSION_STORAGE_KEY = 'harness-console:session';
+// Origin задаётся в playwright.config.ts (baseURL); относительный redirect Location.
+const CALLBACK_ORIGIN = 'http://localhost:4173';
+
+// Два «живых» GitHub-аккаунта для сценария смены аккаунта: разные user id,
+// логины, токены и выданные scopes (у B дополнительно запрошен repo).
+interface MockAccount {
+  code: string;
+  token: string;
+  scopes: string;
+  profile: { userId: number; login: string; name: string | null; avatarUrl: string | null };
+}
+
+const ACCOUNT_A: MockAccount = {
+  code: 'e2e-code-a',
+  token: 'e2e-token-a',
+  scopes: 'read:user,public_repo',
+  profile: { userId: 101, login: 'e2e-user-a', name: 'User A', avatarUrl: null },
+};
+const ACCOUNT_B: MockAccount = {
+  code: 'e2e-code-b',
+  token: 'e2e-token-b',
+  scopes: 'read:user,public_repo,repo',
+  profile: { userId: 202, login: 'e2e-user-b', name: 'User B', avatarUrl: null },
+};
+
 interface MockState {
   /** PUT секретов: имя + тело запроса (шифротекст, без открытого значения). */
   puts: Array<{ name: string; body: Record<string, unknown> }>;
@@ -78,7 +113,12 @@ function fulfillJson(route: Route, status: number, body: unknown): Promise<void>
 
 async function mockGithub(
   page: Page,
-  options: { admin: boolean; failWritesWith403?: boolean },
+  options: {
+    admin: boolean;
+    failWritesWith403?: boolean;
+    /** Профиль /user на каждый access token (для сценария OAuth-входа). */
+    profiles?: Record<string, MockAccount['profile']>;
+  },
 ): Promise<MockState> {
   const state: MockState = { puts: [], deletes: [], variableWrites: [], auditBodies: [], nonGetRequests: [] };
   // Мок повторяет семантику GitHub: значения секретов не отдаёт никогда,
@@ -91,6 +131,22 @@ async function mockGithub(
     const { pathname } = new URL(request.url());
     const method = request.method();
     if (method !== 'GET') state.nonGetRequests.push(`${method} ${pathname}`);
+
+    // Профиль текущего OAuth-токена: как на GitHub, токен определяет аккаунт.
+    if (pathname === '/user' && method === 'GET') {
+      const authorization = request.headers()['authorization'] ?? '';
+      const token = authorization.replace(/^Bearer\s+/i, '');
+      const profile = options.profiles?.[token];
+      if (profile === undefined) {
+        return fulfillJson(route, 401, { message: 'Bad credentials' });
+      }
+      return fulfillJson(route, 200, {
+        id: profile.userId,
+        login: profile.login,
+        name: profile.name,
+        avatar_url: profile.avatarUrl,
+      });
+    }
 
     if (pathname === `${PATH}` && method === 'GET') {
       return fulfillJson(route, 200, {
@@ -173,10 +229,116 @@ async function mockGithub(
   return state;
 }
 
+// Ключи передаются в init script аргументом: тело функции исполняется в
+// браузере, где модульные константы теста не видны (ReferenceError → данные
+// не попадают в localStorage).
 async function seedSession(page: Page): Promise<void> {
-  await page.addInitScript((session) => {
-    window.localStorage.setItem('harness-console:session', JSON.stringify(session));
-  }, SESSION);
+  await page.addInitScript(
+    ({ key, session }) => {
+      window.localStorage.setItem(key, JSON.stringify(session));
+    },
+    { key: SESSION_STORAGE_KEY, session: SESSION },
+  );
+}
+
+async function seedOAuthConfig(page: Page): Promise<void> {
+  await page.addInitScript(
+    ({ key, config }) => {
+      window.localStorage.setItem(key, JSON.stringify(config));
+    },
+    { key: OAUTH_CONFIG_STORAGE_KEY, config: OAUTH_CONFIG },
+  );
+}
+
+interface AuthorizeRequest {
+  clientId: string;
+  redirectUri: string;
+  scope: string;
+  state: string;
+}
+
+interface OAuthGateway {
+  /** Перехваченные запросы к github.com/login/oauth/authorize. */
+  authorizeRequests: AuthorizeRequest[];
+  /** Тела POST-запросов клиента к exchange-прокси (для проверки отсутствия секретов). */
+  exchangeBodies: string[];
+  /** Какой аккаунт GitHub «вернёт» в следующем callback (по умолчанию A). */
+  nextAccount: 'a' | 'b';
+}
+
+/**
+ * Мок OAuth-сторон: github.com/login/oauth/authorize и exchange-прокси.
+ * В режиме 'stop' авторизация останавливается на GitHub (проверка старта входа);
+ * в режиме 'redirect' GitHub возвращает браузер на callback с code+state,
+ * и консоль завершает вход через замоканный обмен.
+ */
+async function mockOAuthGateway(
+  page: Page,
+  mode: 'stop' | 'redirect',
+): Promise<OAuthGateway> {
+  const gateway: OAuthGateway = { authorizeRequests: [], exchangeBodies: [], nextAccount: 'a' };
+  const accountByCode = new Map<string, MockAccount>([
+    [ACCOUNT_A.code, ACCOUNT_A],
+    [ACCOUNT_B.code, ACCOUNT_B],
+  ]);
+  await page.route('https://github.com/login/oauth/authorize**', async (route) => {
+    const url = new URL(route.request().url());
+    const state = url.searchParams.get('state') ?? '';
+    gateway.authorizeRequests.push({
+      clientId: url.searchParams.get('client_id') ?? '',
+      redirectUri: url.searchParams.get('redirect_uri') ?? '',
+      scope: url.searchParams.get('scope') ?? '',
+      state,
+    });
+    if (mode === 'stop') {
+      // GitHub-страница согласия: навигация останавливается здесь.
+      await route.fulfill({
+        status: 200,
+        contentType: 'text/html; charset=utf-8',
+        body: '<!doctype html><html><body>mock github authorize page</body></html>',
+      });
+      return;
+    }
+    const account = gateway.nextAccount === 'a' ? ACCOUNT_A : ACCOUNT_B;
+    await route.fulfill({
+      status: 302,
+      headers: {
+        location: `${url.searchParams.get('redirect_uri')}?code=${account.code}&state=${encodeURIComponent(state)}`,
+      },
+    });
+  });
+  await page.route(OAUTH_CONFIG.exchangeUrl, async (route) => {
+    const request = route.request();
+    if (request.method() !== 'POST') {
+      return fulfillJson(route, 405, { error: 'method_not_allowed' });
+    }
+    const body = request.postData() ?? '';
+    gateway.exchangeBodies.push(body);
+    let code = '';
+    try {
+      code = (JSON.parse(body) as { code?: unknown }).code as string;
+    } catch {
+      code = '';
+    }
+    const account = typeof code === 'string' ? accountByCode.get(code) : undefined;
+    if (account === undefined) {
+      return fulfillJson(route, 400, { error: 'bad_verification_code' });
+    }
+    return fulfillJson(route, 200, {
+      access_token: account.token,
+      scope: account.scopes,
+    });
+  });
+  return gateway;
+}
+
+async function pendingOAuthState(page: Page): Promise<{ state: string } | null> {
+  const raw = await page.evaluate(
+    (key) => window.sessionStorage.getItem(key),
+    PENDING_STATE_STORAGE_KEY,
+  );
+  if (raw === null) return null;
+  return JSON.parse(raw) as { state: string };
 }
 
 /** Полный localStorage одной строкой: проверяем утечку значений, а не пустоту. */
@@ -411,4 +573,136 @@ test('read-only пользователь видит чек-лист только
   await first.getByRole('checkbox').click();
   await expect(section.locator('.runbook-done > summary')).toHaveText('Выполненные (2)');
   expect(mock.nonGetRequests).toEqual([]);
+});
+
+test('неавторизованный пользователь может начать вход через GitHub', async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on('console', (message) => {
+    if (message.type() === 'error') consoleErrors.push(message.text());
+  });
+  page.on('pageerror', (error) => consoleErrors.push(String(error)));
+  const gateway = await mockOAuthGateway(page, 'stop');
+
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Вход в консоль' })).toBeVisible();
+  // Без настроенного OAuth-приложения кнопка входа не активна, но вход можно начать:
+  // публичные client_id и адрес прокси вводятся на самой странице.
+  const loginButton = page.getByRole('button', { name: 'Войти через GitHub' });
+  await expect(loginButton).toBeDisabled();
+  await page.getByLabel('GitHub client_id').fill(OAUTH_CONFIG.clientId);
+  await page.getByLabel('URL exchange-прокси').fill(OAUTH_CONFIG.exchangeUrl);
+  await page.getByRole('button', { name: 'Сохранить' }).click();
+  await expect(loginButton).toBeEnabled();
+
+  await loginButton.click();
+  await page.waitForURL('https://github.com/login/oauth/authorize**');
+  expect(page.url()).toContain('github.com/login/oauth/authorize');
+
+  // Авторизационный запрос: публичный client_id, callback на этот деплой,
+  // минимальный scope; секретов в стартовом переходе быть не может.
+  expect(gateway.authorizeRequests).toHaveLength(1);
+  const authorize = gateway.authorizeRequests[0]!;
+  expect(authorize.clientId).toBe(OAUTH_CONFIG.clientId);
+  expect(authorize.redirectUri).toBe(`${CALLBACK_ORIGIN}/harness-console/`);
+  expect(authorize.scope).toBe('read:user public_repo');
+  expect(authorize.state).not.toBe('');
+  expect(authorize.state).toMatch(/^[A-Za-z0-9-_]{16,}$/);
+
+  // Одноразовый state сохранён в sessionStorage вкладки и совпадает
+  // с отправленным в authorize (проверяем, вернувшись на origin приложения).
+  await page.goto('/');
+  const pending = await pendingOAuthState(page);
+  expect(pending).not.toBeNull();
+  expect(pending?.state).toBe(authorize.state);
+  // Сессии ещё нет: пользователь неавторизован.
+  const session = await page.evaluate((key) => window.localStorage.getItem(key), SESSION_STORAGE_KEY);
+  expect(session).toBeNull();
+  expect(consoleErrors).toEqual([]);
+});
+
+test('вход и смена аккаунта: хроника и права следуют за пользователем', async ({ page }) => {
+  const gateway = await mockOAuthGateway(page, 'redirect');
+  await mockGithub(page, {
+    admin: false,
+    profiles: {
+      [ACCOUNT_A.token]: ACCOUNT_A.profile,
+      [ACCOUNT_B.token]: ACCOUNT_B.profile,
+    },
+  });
+  await seedOAuthConfig(page);
+
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Вход в консоль' })).toBeVisible();
+  const permissionsSection = page.locator('section.permissions');
+  const loginButton = page.getByRole('button', { name: 'Войти через GitHub' });
+
+  // Вход под аккаунтом A.
+  gateway.nextAccount = 'a';
+  await loginButton.click();
+  await expect(page.locator('.user-login')).toHaveText('@e2e-user-a');
+  // code/state стёрты из URL, одноразовый state потрачен.
+  expect(page.url()).not.toContain('code=');
+  expect(await pendingOAuthState(page)).toBeNull();
+
+  // Права: user id, логин и scopes именно аккаунта A.
+  // data-user-id берётся из permissionsFor(session) — блок прав проверяем
+  // по вычисленным правам, а не по тексту сессии.
+  const scopeChips = permissionsSection.locator('.permission-scope');
+  await expect(permissionsSection).toHaveAttribute('data-user-id', '101');
+  await expect(permissionsSection).toContainText('101');
+  await expect(permissionsSection).toContainText('@e2e-user-a');
+  await expect(scopeChips.filter({ hasText: /^public_repo$/ })).toHaveCount(1);
+  await expect(scopeChips.filter({ hasText: /^repo$/ })).toHaveCount(0);
+  await expect(permissionsSection).toContainText('чтение и запись');
+
+  // Личная хроника A: запись видна и сохранена под user id 101.
+  await page.locator('.chronicle-form textarea').fill('запись пользователя A');
+  await page.getByRole('button', { name: 'Добавить запись' }).click();
+  await expect(page.locator('.chronicle-list')).toContainText('запись пользователя A');
+  const chronicleA = await page.evaluate(() =>
+    window.localStorage.getItem('harness-console:chronicle:101'),
+  );
+  expect(chronicleA).toContain('запись пользователя A');
+
+  // Выход и вход под аккаунтом B.
+  await page.getByRole('button', { name: 'Выйти' }).click();
+  await expect(page.getByRole('heading', { name: 'Вход в консоль' })).toBeVisible();
+  gateway.nextAccount = 'b';
+  await loginButton.click();
+  await expect(page.locator('.user-login')).toHaveText('@e2e-user-b');
+
+  // Права сменились вместе с аккаунтом: user id 202, у B есть scope repo.
+  await expect(permissionsSection).toHaveAttribute('data-user-id', '202');
+  await expect(permissionsSection).toContainText('202');
+  await expect(permissionsSection).toContainText('@e2e-user-b');
+  await expect(scopeChips.filter({ hasText: /^repo$/ })).toHaveCount(1);
+  // Хроника B пуста: запись A не видна (изоляция по user id).
+  await expect(page.locator('.chronicle-list')).toHaveCount(0);
+  await expect(page.locator('.chronicle-empty')).toContainText('user id 202');
+  await expect(page.locator('body')).not.toContainText('запись пользователя A');
+  const storedB = await localStorageText(page);
+  expect(storedB).toContain('e2e-token-b');
+  expect(storedB).not.toContain('e2e-token-a');
+
+  // Обратная смена на A: та же личная хроника возвращается владельцу.
+  await page.getByRole('button', { name: 'Выйти' }).click();
+  await expect(page.getByRole('heading', { name: 'Вход в консоль' })).toBeVisible();
+  gateway.nextAccount = 'a';
+  await loginButton.click();
+  await expect(page.locator('.user-login')).toHaveText('@e2e-user-a');
+  await expect(permissionsSection).toContainText('101');
+  await expect(page.locator('.chronicle-list')).toContainText('запись пользователя A');
+
+  // Каждый вход: одноразовый state, обмен без client_secret, профиль по токену.
+  expect(gateway.authorizeRequests).toHaveLength(3);
+  const states = gateway.authorizeRequests.map((request) => request.state);
+  expect(new Set(states).size).toBe(states.length);
+  expect(gateway.exchangeBodies).toHaveLength(3);
+  for (const body of gateway.exchangeBodies) {
+    expect(body).not.toContain('client_secret');
+    expect(body).not.toContain('e2e-token-');
+  }
+  expect(gateway.exchangeBodies[0]).toContain(ACCOUNT_A.code);
+  expect(gateway.exchangeBodies[1]).toContain(ACCOUNT_B.code);
+  expect(gateway.exchangeBodies[2]).toContain(ACCOUNT_A.code);
 });

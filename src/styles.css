@@ -242,6 +242,22 @@ textarea {
   background: rgba(127, 127, 127, 0.055);
 }
 
+.permissions {
+  margin: 0 0 1rem;
+  padding: 1rem 1.2rem;
+  border: 1px solid rgba(127, 127, 127, 0.35);
+  border-radius: 0.75rem;
+  background: rgba(127, 127, 127, 0.055);
+}
+
+.permissions h2 {
+  margin-top: 0;
+}
+
+.permission-scope {
+  margin-right: 0.35rem;
+}
+
 .dashboard-intro {
   display: flex;
   align-items: center;
