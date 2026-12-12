@@ -7,6 +7,7 @@ import { CHRONICLE_URL, latestCompletedTasks, repositoryUrl } from '../dashboard
 import { loadDashboard } from '../githubDashboard';
 import { permissionsFor, scopeList } from '../permissions';
 import { CreateRepositoryForm } from './CreateRepositoryForm';
+import { EventBusPanels } from './EventBusPanels';
 import { KeyVaultPanel } from './KeyVaultPanel';
 import { RunbookChecklist } from './RunbookChecklist';
 
@@ -187,6 +188,8 @@ export function ConsolePage({ session, onSignOut }: ConsolePageProps) {
           </>
         )}
       </section>
+
+      <EventBusPanels />
 
       <section className="chronicle local-chronicle">
         <p className="eyebrow">Дополнительный локальный блок</p>

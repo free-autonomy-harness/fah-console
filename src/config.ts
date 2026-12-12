@@ -40,3 +40,33 @@ export const RUNBOOK_PATH_CANDIDATES = [
 
 /** Заголовок секции runbook с инвентарём ручных касаний P4.3. */
 export const RUNBOOK_SECTION_TITLE = 'Что остаётся руками';
+
+/**
+ * Репозиторий-хранилище шины событий (P8.1): harness публикует туда
+ * `data/events.jsonl` (лента) и `data/modules.json` (реестр модулей).
+ * Консоль только читает эти публичные файлы, без токенов.
+ */
+export const EVENT_BUS_REPO = KEY_VAULT_REPO;
+
+/**
+ * Кандидаты базового URL публичного хранилища шины: сначала raw main-ветки,
+ * затем GitHub Pages репозитория. Первое успешное чтение выигрывает — UI не
+ * должен зависеть от того, как именно опубликовано хранилище (как в
+ * RUNBOOK_PATH_CANDIDATES).
+ */
+export const EVENT_BUS_BASE_URL_CANDIDATES = [
+  `https://raw.githubusercontent.com/${EVENT_BUS_REPO}/main/data/`,
+  `https://free-autonomy-harness.github.io/harness-core/data/`,
+] as const;
+
+/** Имя файла ленты событий внутри хранилища шины. */
+export const EVENT_FEED_FILE = 'events.jsonl';
+
+/** Имя файла реестра модулей внутри хранилища шины. */
+export const MODULE_REGISTRY_FILE = 'modules.json';
+
+/** Сколько последних событий ленты показывает консоль. */
+export const EVENT_FEED_LIMIT = 20;
+
+/** Интервал автообновления блоков шины, мс. */
+export const EVENT_BUS_REFRESH_INTERVAL_MS = 60_000;
