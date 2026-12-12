@@ -29,21 +29,27 @@ function issue(
   };
 }
 
+describe('default chronicle URL', () => {
+  it('ведёт на переименованный репозиторий fah-chronicle, а не на 404-адрес harness-chronicle', () => {
+    expect(CHRONICLE_URL).toBe('https://free-autonomy-harness.github.io/fah-chronicle/');
+  });
+});
+
 describe('target manifest mapping', () => {
   it('читает фактическую схему targets с nested deployment.url', () => {
     const project = parseTargetManifest(
-      `# comment\nalias: fain\nrepo: free-autonomy-harness/harness-fain\nname: "Fain # live"\ndeployment:\n  kind: github-pages\n  url: https://free-autonomy-harness.github.io/harness-fain/\n  workflow_names:\n    - Deploy\n`,
+      `# comment\nalias: fain\nrepo: free-autonomy-harness/fain\nname: "Fain # live"\ndeployment:\n  kind: github-pages\n  url: https://free-autonomy-harness.github.io/fain/\n  workflow_names:\n    - Deploy\n`,
       'fain',
     );
     expect(project).toEqual({
       alias: 'fain',
       name: 'Fain # live',
-      repo: 'free-autonomy-harness/harness-fain',
-      liveUrl: 'https://free-autonomy-harness.github.io/harness-fain/',
+      repo: 'free-autonomy-harness/fain',
+      liveUrl: 'https://free-autonomy-harness.github.io/fain/',
       chronicleUrl: CHRONICLE_URL,
     });
     expect(repositoryUrl(project.repo)).toBe(
-      'https://github.com/free-autonomy-harness/harness-fain',
+      'https://github.com/free-autonomy-harness/fain',
     );
   });
 

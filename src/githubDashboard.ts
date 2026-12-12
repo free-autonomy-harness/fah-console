@@ -1,16 +1,19 @@
-import type { DashboardProjectResult, DashboardTask, ProjectAlias } from './dashboard';
+import type { DashboardProjectResult, DashboardTask } from './dashboard';
 import {
   extractTaskDetails,
   issueCommentCount,
   mapIssuesForProject,
   parseTargetManifest,
-  PROJECT_ALIASES,
 } from './dashboard';
 
 const GITHUB_API_URL = 'https://api.github.com';
 const CORE_REPO = 'free-autonomy-harness/harness-core';
+const TARGETS_DIR = 'targets';
 const PAGE_SIZE = 100;
 const MAX_PAGES = 10;
+
+/** Имя файла target-манифеста: `fain.yml` → алиас `fain`. */
+const TARGET_FILE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*\.yml$/;
 
 export interface LoadDashboardOptions {
   fetchImpl?: typeof fetch;
@@ -24,14 +27,35 @@ class DashboardRequestError extends Error {
   }
 }
 
+/**
+ * Разбирает листинг каталога targets (contents API) в список алиасов:
+ * только файлы `*.yml`, алиас — имя файла без расширения, стабильная
+ * сортировка. Посторонние записи (каталоги, README, `.yaml`) пропускаются.
+ */
+export function parseTargetAliases(payload: unknown): string[] {
+  if (!Array.isArray(payload)) throw new Error('GitHub contents response must be an array');
+  const aliases = new Set<string>();
+  for (const entry of payload) {
+    if (!isRecord(entry) || entry.type !== 'file' || typeof entry.name !== 'string') continue;
+    if (!TARGET_FILE_PATTERN.test(entry.name)) continue;
+    aliases.add(entry.name.slice(0, -'.yml'.length));
+  }
+  return [...aliases].sort((left, right) => left.localeCompare(right));
+}
+
 /** Только GET: токен существующей OAuth-сессии уходит лишь в Authorization header. */
 export async function loadDashboard(
   accessToken: string,
   options: LoadDashboardOptions = {},
 ): Promise<DashboardProjectResult[]> {
   const fetchImpl = options.fetchImpl ?? fetch;
+  // Список проектов читается из листинга каталога targets, а не из хардкода:
+  // новый leaf-проект появляется в дашборде сам, без правки кода консоли.
+  // Сбой листинга — ошибка всего дашборда (без списка нечего показывать);
+  // локальная хроника и остальные блоки продолжают работать.
+  const aliases = await listTargetAliases(accessToken, fetchImpl, options.signal);
   return Promise.all(
-    PROJECT_ALIASES.map(async (alias): Promise<DashboardProjectResult> => {
+    aliases.map(async (alias): Promise<DashboardProjectResult> => {
       const [manifest, issues] = await Promise.all([
         loadManifest(alias, accessToken, fetchImpl, options.signal)
           .then((project) => ({ project, error: null }))
@@ -57,8 +81,23 @@ export async function loadDashboard(
   );
 }
 
+/** Листинг каталога targets в harness-core: единственный источник алиасов. */
+async function listTargetAliases(
+  accessToken: string,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal | undefined,
+): Promise<string[]> {
+  const payload = await requestJson(
+    `${GITHUB_API_URL}/repos/${CORE_REPO}/contents/${TARGETS_DIR}`,
+    accessToken,
+    fetchImpl,
+    signal,
+  );
+  return parseTargetAliases(payload);
+}
+
 async function loadManifest(
-  alias: ProjectAlias,
+  alias: string,
   accessToken: string,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
@@ -74,7 +113,7 @@ async function loadManifest(
 }
 
 async function loadTasks(
-  alias: ProjectAlias,
+  alias: string,
   accessToken: string,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
@@ -213,13 +252,18 @@ function statusMessage(status: number): string {
   return `GitHub API вернул ошибку ${status}. Остальные проекты загружаются независимо.`;
 }
 
-function dashboardErrorMessage(cause: unknown): string {
+/** Текст ошибки дашборда для UI: сбой листинга целиком или одной карточки. */
+export function dashboardErrorMessage(cause: unknown): string {
   if (cause instanceof DashboardRequestError) return cause.message;
-  return 'GitHub вернул неожиданные данные. Остальные проекты загружаются независимо.';
+  return 'GitHub вернул неожиданные данные.';
 }
 
 function throwIfAborted(signal: AbortSignal | undefined, cause: unknown): void {
   if (signal?.aborted || (cause instanceof Error && cause.name === 'AbortError')) {
     throw cause instanceof Error ? cause : new DOMException('Aborted', 'AbortError');
   }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

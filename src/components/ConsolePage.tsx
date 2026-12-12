@@ -4,7 +4,7 @@ import type { Session } from '../auth/types';
 import { useChronicle } from '../chronicle/useChronicle';
 import type { DashboardProjectResult, DashboardTask } from '../dashboard';
 import { CHRONICLE_URL, latestCompletedTasks, repositoryUrl } from '../dashboard';
-import { loadDashboard } from '../githubDashboard';
+import { dashboardErrorMessage, loadDashboard } from '../githubDashboard';
 import { permissionsFor, scopeList } from '../permissions';
 import { CreateRepositoryForm } from './CreateRepositoryForm';
 import { EventBusPanels } from './EventBusPanels';
@@ -41,7 +41,12 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
       .catch((cause: unknown) => {
         if (!active || (cause instanceof Error && cause.name === 'AbortError')) return;
         setDashboard([]);
-        setLoadError('Не удалось загрузить дашборд. Локальная хроника по-прежнему доступна.');
+        // Сюда попадает и сбой листинга targets: без списка проектов дашборд
+        // не загружается вовсе, причина (401/403/404/сеть) показывается явно.
+        setLoadError(
+          `Не удалось загрузить дашборд: ${dashboardErrorMessage(cause)} ` +
+            'Локальная хроника по-прежнему доступна.',
+        );
       });
     return () => {
       active = false;

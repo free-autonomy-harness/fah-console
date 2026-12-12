@@ -38,9 +38,15 @@ npm run test:e2e        # Playwright-smoke против vite preview (base /harn
 access token текущей сессии в `Authorization` header (отдельный операторский
 блок ключей описан ниже и использует запись):
 
+- `GET /repos/free-autonomy-harness/harness-core/contents/targets` — листинг
+  каталога targets (contents API), единственный источник списка проектов:
+  алиас — имя файла `*.yml` без расширения, посторонние записи (каталоги,
+  README, `.yaml`) пропускаются, список сортируется. Новый leaf-проект
+  появляется в дашборде сам, без правки кода консоли; сбой листинга — явная
+  ошибка всего дашборда (остальные блоки работают);
 - `GET /repos/free-autonomy-harness/harness-core/contents/targets/<alias>.yml`
-  для `fain`, `console`, `integrations`, `core`; из манифеста читаются `alias`,
-  `repo`, опциональные `name`, `deployment.url` и `chronicle_url`;
+  для каждого алиаса из листинга; из манифеста читаются `alias`, `repo`,
+  опциональные `name`, `deployment.url` и `chronicle_url`;
 - `GET /repos/free-autonomy-harness/harness-core/issues?state=all&labels=target:<alias>`
   с пагинацией; pull request'ы из смешанного issues API отфильтровываются;
 - `GET /repos/free-autonomy-harness/harness-core/issues/<number>/comments` для
@@ -51,8 +57,10 @@ access token текущей сессии в `Authorization` header (отдель
 Состояния выводятся из `harness:task`, `harness:active`/`harness:continue`,
 `harness:done`, `harness:failed`/`harness:blocked` и
 `harness:needs-approval`. Верхняя карточка объединяет последние `done` между
-проектами. Отдельная ссылка ведёт на
-https://free-autonomy-harness.github.io/harness-chronicle/.
+проектами. Отдельная ссылка ведёт на сайт хроники
+https://free-autonomy-harness.github.io/fah-chronicle/ (репозиторий
+`fah-chronicle`; в target-манифесте можно переопределить её полем
+`chronicle_url`).
 
 Ошибка манифеста, issues или comments изолируется в соответствующей карточке:
 остальные проекты и локальная хроника продолжают работать. Ответы 401/403/404,

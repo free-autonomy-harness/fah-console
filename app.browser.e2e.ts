@@ -64,10 +64,10 @@ function busModulesBody(overrides: Record<string, unknown> = {}): string {
       ...overrides,
     },
     {
-      name: 'harness-fain',
+      name: 'fain',
       kind: 'app',
       enabled: false,
-      repo: 'free-autonomy-harness/harness-fain',
+      repo: 'free-autonomy-harness/fain',
     },
   ]);
 }
@@ -89,6 +89,28 @@ const RUNBOOK_FIXTURE = [
   '| Kill switch `HARNESS_META_EDIT_PAUSE` | вето на merge | **ручное действие** | Variables → `HARNESS_META_EDIT_PAUSE` = `true` | **сделано** |',
   '',
 ].join('\n');
+
+// Дашборд: алиасы проектов читаются из листинга каталога targets (contents
+// API), а не из хардкода в коде консоли. Порядок в фикстуре перемешан — как
+// у GitHub; приложение обязано отсортировать самостоятельно.
+const TARGET_ALIASES = ['fain', 'console', 'integrations', 'core'];
+
+function targetListingBody(aliases: string[]): Array<Record<string, unknown>> {
+  return aliases.map((alias) => ({
+    name: `${alias}.yml`,
+    path: `targets/${alias}.yml`,
+    type: 'file',
+  }));
+}
+
+function targetManifestBody(alias: string): string {
+  const repo = alias === 'fain' ? 'fain' : `harness-${alias}`;
+  const live =
+    alias === 'fain' || alias === 'console'
+      ? `deployment:\n  url: https://free-autonomy-harness.github.io/${repo}/\n`
+      : '';
+  return `alias: ${alias}\nrepo: free-autonomy-harness/${repo}\n${live}`;
+}
 
 // Одноразовый публичный ключ для sealed box (сгенерирован локально, не секрет).
 const E2E_PUBLIC_KEY = 'tGOEtFLIoVyCOtd6JPvrEk07/3y2hgYQqrBkRMR3V2Q=';
@@ -187,6 +209,13 @@ async function mockGithub(
     createRepo?: CreateRepoMock;
     /** Хранилище шины: тексты/статусы events.jsonl и modules.json. */
     bus?: { eventsText?: string; eventsStatus?: number; modulesBody?: string; modulesStatus?: number };
+    /**
+     * Дашборд: переопределение листинга каталога targets (источник алиасов)
+     * и валидные манифесты вместо 404. По умолчанию листинг отвечает 200
+     * четырьмя известными алиасами — без него дашборд не показал бы ни
+     * одного проекта.
+     */
+    dashboard?: { aliases?: string[]; listingStatus?: number; manifests?: boolean };
   },
 ): Promise<MockState> {
   const state: MockState = {
@@ -355,6 +384,30 @@ async function mockGithub(
     if (pathname === `${PATH}/issues/777/comments` && method === 'GET') {
       const createRepo = options.createRepo ?? {};
       return fulfillJson(route, 200, createRepo.comments ?? []);
+    }
+    // Дашборд: листинг каталога targets — единственный источник алиасов
+    // (contents API). Отличать от GET конкретного манифеста targets/<alias>.yml.
+    if (pathname === `${PATH}/contents/targets` && method === 'GET') {
+      const dashboard = options.dashboard ?? {};
+      if (dashboard.listingStatus !== undefined && dashboard.listingStatus !== 200) {
+        return fulfillJson(route, dashboard.listingStatus, { message: 'Not Found' });
+      }
+      return fulfillJson(route, 200, targetListingBody(dashboard.aliases ?? TARGET_ALIASES));
+    }
+    // Дашборд: манифесты targets/<alias>.yml. По умолчанию 404 (карточки с
+    // явной ошибкой); с dashboard.manifests — валидные манифесты.
+    const manifestMatch = new RegExp(
+      `^${PATH.replace('/', '\\/')}/contents/targets/([A-Za-z0-9_-]+)\\.yml$`,
+    ).exec(pathname);
+    if (manifestMatch !== null && method === 'GET') {
+      if (options.dashboard?.manifests !== true) {
+        return fulfillJson(route, 404, { message: 'Not Found' });
+      }
+      return route.fulfill({
+        status: 200,
+        contentType: 'text/plain; charset=utf-8',
+        body: targetManifestBody(manifestMatch[1]),
+      });
     }
     // Runbook P6.5: первый кандидат пути — 404, второй отдаёт fixture.
     if (pathname.startsWith(`${PATH}/contents/`) && pathname.endsWith('operator-runbook.md')) {
@@ -1209,7 +1262,7 @@ test('шина: лента событий и реестр модулей вид�
   ).toContainText('healthcheck');
 
   // …и отключённый модуль отображается со статусом, страница не падает.
-  await expect(modules.nth(1)).toContainText('harness-fain');
+  await expect(modules.nth(1)).toContainText('fain');
   await expect(modules.nth(1).locator('.bus-status')).toHaveText('отключён');
   await expect(modules.nth(1)).toHaveAttribute('data-enabled', 'false');
   expect(busErrors).toEqual([]);
@@ -1306,4 +1359,56 @@ test('шина: периодическое обновление по интер�
 
   await expect(events.first()).toContainText('Событие по интервалу');
   expect(mock.busRequests.length).toBeGreaterThan(requestsAfterLoad);
+});
+
+test('дашборд: алиасы читаются листингом targets, новый проект появляется без правки кода', async ({
+  page,
+}) => {
+  await mockGithub(page, {
+    admin: true,
+    dashboard: { aliases: [...TARGET_ALIASES, 'influencer'], manifests: true },
+  });
+  await seedSession(page);
+
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Проекты и задачи FAH' })).toBeVisible();
+  const cards = page.locator('.projects-grid .project-card');
+  // Порядок в фикстуре листинга перемешан: консоль сортирует сама. Пятый
+  // листинговый проект виден так же, как «старые» — без правки кода и релиза.
+  await expect(cards).toHaveCount(5);
+  await expect(cards.nth(0)).toContainText('target:console');
+  await expect(cards.nth(1)).toContainText('target:core');
+  await expect(cards.nth(2)).toContainText('target:fain');
+  await expect(cards.nth(3)).toContainText('target:influencer');
+  await expect(cards.nth(4)).toContainText('target:integrations');
+  // Манифест fain — переименованный репозиторий и живой сайт.
+  await expect(
+    cards.nth(2).locator('a[href="https://github.com/free-autonomy-harness/fain"]'),
+  ).toBeVisible();
+  await expect(
+    cards.nth(2).locator('a[href="https://free-autonomy-harness.github.io/fain/"]'),
+  ).toContainText('Live');
+  // Ссылка на хронику ведёт на переименованный репозиторий fah-chronicle.
+  await expect(page.locator('a.chronicle-site-link')).toHaveAttribute(
+    'href',
+    'https://free-autonomy-harness.github.io/fah-chronicle/',
+  );
+  await expect(
+    cards
+      .nth(2)
+      .locator('a[href="https://free-autonomy-harness.github.io/fah-chronicle/"]'),
+  ).toContainText('Хроника');
+});
+
+test('дашборд: сбой листинга targets — явная ошибка, остальная консоль жива', async ({ page }) => {
+  const busErrors = collectBusErrors(page);
+  await mockGithub(page, { admin: true, dashboard: { listingStatus: 404 } });
+  await seedSession(page);
+
+  await page.goto('/');
+  await expect(page.locator('.dashboard-error')).toContainText('404');
+  await expect(page.locator('.dashboard-error')).toContainText('хроника по-прежнему доступна');
+  await expect(page.locator('.projects-grid .project-card')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Локальная демо-хроника' })).toBeVisible();
+  expect(busErrors).toEqual([]);
 });
