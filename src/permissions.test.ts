@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ownsEntry, permissionsFor } from './permissions';
+import { ownsEntry, permissionsFor, scopeList } from './permissions';
 import type { Session } from './auth/types';
 
 const session: Session = {
@@ -35,5 +35,28 @@ describe('ownsEntry', () => {
     expect(ownsEntry(session, 42)).toBe(true);
     expect(ownsEntry(session, 43)).toBe(false);
     expect(ownsEntry(null, 42)).toBe(false);
+  });
+});
+
+describe('scopeList', () => {
+  it('разбивает scope по запятым как в ответе access_token', () => {
+    expect(scopeList('read:user,public_repo')).toEqual(['read:user', 'public_repo']);
+  });
+
+  it('разбивает scope по пробелам как в authorize-запросе', () => {
+    expect(scopeList('read:user public_repo')).toEqual(['read:user', 'public_repo']);
+  });
+
+  it('переносит смешанные разделители и отбрасывает пустые элементы', () => {
+    expect(scopeList(' read:user , , public_repo repo ')).toEqual([
+      'read:user',
+      'public_repo',
+      'repo',
+    ]);
+  });
+
+  it('пустая строка даёт пустой список', () => {
+    expect(scopeList('')).toEqual([]);
+    expect(scopeList('  ,  ')).toEqual([]);
   });
 });

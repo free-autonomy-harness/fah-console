@@ -5,6 +5,7 @@ import { useChronicle } from '../chronicle/useChronicle';
 import type { DashboardProjectResult, DashboardTask } from '../dashboard';
 import { CHRONICLE_URL, latestCompletedTasks, repositoryUrl } from '../dashboard';
 import { loadDashboard } from '../githubDashboard';
+import { permissionsFor, scopeList } from '../permissions';
 import { CreateRepositoryForm } from './CreateRepositoryForm';
 import { KeyVaultPanel } from './KeyVaultPanel';
 import { RunbookChecklist } from './RunbookChecklist';
@@ -50,6 +51,8 @@ export function ConsolePage({ session, onSignOut }: ConsolePageProps) {
   };
 
   const completed = latestCompletedTasks(dashboard ?? [], 6);
+  const permissions = permissionsFor(session);
+  const scopes = scopeList(session.scopes);
 
   return (
     <main className="console">
@@ -78,6 +81,42 @@ export function ConsolePage({ session, onSignOut }: ConsolePageProps) {
           </button>
         </div>
       </header>
+
+      <section
+        className="permissions"
+        aria-labelledby="permissions-title"
+        data-user-id={permissions.userId}
+      >
+        <h2 id="permissions-title">Ваши права</h2>
+        <ul>
+          <li>
+            Данные привязаны к GitHub user id: <code>{session.userId}</code> (логин{' '}
+            <code>@{session.login}</code> может смениться — записи останутся вашими).
+          </li>
+          <li>
+            OAuth-scopes сессии:{' '}
+            {scopes.length === 0 ? (
+              <span className="permissions-none">GitHub не выдал ни одного scope</span>
+            ) : (
+              scopes.map((scope) => (
+                <code key={scope} className="permission-scope">
+                  {scope}
+                </code>
+              ))
+            )}
+          </li>
+          <li>
+            Личная хроника:{' '}
+            {permissions.canReadChronicle && permissions.canEditChronicle ? (
+              'доступна — чтение и запись'
+            ) : permissions.canReadChronicle ? (
+              'только чтение'
+            ) : (
+              'нет доступа'
+            )}
+          </li>
+        </ul>
+      </section>
 
       <section className="dashboard" aria-labelledby="dashboard-title" aria-busy={dashboard === null}>
         <div className="dashboard-intro">
