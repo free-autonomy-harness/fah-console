@@ -301,6 +301,14 @@ textarea {
   opacity: 0.75;
 }
 
+.dashboard-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
 .chronicle-site-link {
   white-space: nowrap;
   font-weight: 600;
@@ -331,6 +339,17 @@ textarea {
 .repository-card h3 {
   margin: 0;
   font-size: 1.05rem;
+}
+
+.repository-card-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.repository-source {
+  margin: 0.5rem 0 0;
 }
 
 .repository-intro {
@@ -735,6 +754,14 @@ textarea {
 
 .task-meta {
   justify-content: space-between;
+}
+
+.task-actions {
+  margin-top: 0.65rem;
+}
+
+.task-create-repository {
+  font-size: 0.82rem;
 }
 
 .project-error,

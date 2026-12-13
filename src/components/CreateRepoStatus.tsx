@@ -11,6 +11,7 @@ interface CreateRepoStatusPanelProps {
   issueNumber: number;
   issueUrl: string;
   repositoryName: string;
+  onRepositoryCreated?: () => void;
 }
 
 interface PanelState {
@@ -29,10 +30,12 @@ export function CreateRepoStatusPanel({
   issueNumber,
   issueUrl,
   repositoryName,
+  onRepositoryCreated,
 }: CreateRepoStatusPanelProps) {
   const [state, setState] = useState<PanelState>({ status: null, error: null, loading: true });
   const inFlight = useRef(false);
   const mounted = useRef(true);
+  const completionNotified = useRef(false);
 
   const refresh = useCallback(async () => {
     if (inFlight.current) return;
@@ -51,6 +54,21 @@ export function CreateRepoStatusPanel({
 
   const phase = state.status?.phase ?? null;
   const terminal = phase === 'done' || phase === 'failed' || phase === 'needs-approval';
+
+  useEffect(() => {
+    completionNotified.current = false;
+  }, [issueNumber, repositoryName]);
+
+  useEffect(() => {
+    if (
+      phase === 'done' &&
+      onRepositoryCreated !== undefined &&
+      !completionNotified.current
+    ) {
+      completionNotified.current = true;
+      onRepositoryCreated();
+    }
+  }, [onRepositoryCreated, phase]);
 
   useEffect(() => {
     mounted.current = true;
@@ -104,6 +122,11 @@ export function CreateRepoStatusPanel({
             <a href={status.repositoryUrl} target="_blank" rel="noreferrer">
               {status.repositoryUrlConfirmed ? 'Открыть созданный репозиторий' : 'Ожидаемый адрес репозитория (имя подтверждено задачей, не ответом харнеса)'} ↗
             </a>
+          )}
+          {onRepositoryCreated !== undefined && (
+            <button type="button" className="btn" onClick={onRepositoryCreated}>
+              Обновить список проектов
+            </button>
           )}
         </div>
       )}

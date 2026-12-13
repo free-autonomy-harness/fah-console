@@ -188,6 +188,8 @@ interface CreateRepoMock {
   issueState?: 'open' | 'closed';
   /** GET /issues/<n>/comments: комментарии харнеса (state-комментарии и т.п.). */
   comments?: Array<Record<string, unknown>>;
+  /** Target-манифест, который repo-new публикует к моменту harness:done. */
+  createdTargetAlias?: string;
 }
 
 function fulfillJson(route: Route, status: number, body: unknown): Promise<void> {
@@ -215,7 +217,12 @@ async function mockGithub(
      * четырьмя известными алиасами — без него дашборд не показал бы ни
      * одного проекта.
      */
-    dashboard?: { aliases?: string[]; listingStatus?: number; manifests?: boolean };
+    dashboard?: {
+      aliases?: string[];
+      listingStatus?: number;
+      manifests?: boolean;
+      issues?: Array<Record<string, unknown>>;
+    };
   },
 ): Promise<MockState> {
   const state: MockState = {
@@ -245,6 +252,7 @@ async function mockGithub(
   // только имена и время обновления; PUT существующего секрета = 204, нового = 201.
   const existingSecrets = new Set<string>([SLOT_NAME_1]);
   let slotsValue = '2';
+  let createdTargetAlias: string | undefined;
   const fail = options.failWritesWith403 === true;
   // Хранилище шины: публичное чтение events.jsonl/modules.json без токена.
   // Тексты читаются из state.bus при каждом запросе, поэтому тест может
@@ -373,6 +381,13 @@ async function mockGithub(
     // create_repo: GET статуса созданной заявки (issue + комментарии харнеса).
     if (pathname === `${PATH}/issues/777` && method === 'GET') {
       const createRepo = options.createRepo ?? {};
+      if (
+        createRepo.issueState === 'closed' ||
+        (createRepo.labels ?? []).includes('harness:done')
+      ) {
+        // К моменту done manage/repo-new уже опубликовал targets/<alias>.yml.
+        createdTargetAlias = createRepo.createdTargetAlias;
+      }
       return fulfillJson(route, 200, {
         number: 777,
         state: createRepo.issueState ?? 'open',
@@ -392,7 +407,11 @@ async function mockGithub(
       if (dashboard.listingStatus !== undefined && dashboard.listingStatus !== 200) {
         return fulfillJson(route, dashboard.listingStatus, { message: 'Not Found' });
       }
-      return fulfillJson(route, 200, targetListingBody(dashboard.aliases ?? TARGET_ALIASES));
+      const aliases = [
+        ...(dashboard.aliases ?? TARGET_ALIASES),
+        ...(createdTargetAlias === undefined ? [] : [createdTargetAlias]),
+      ];
+      return fulfillJson(route, 200, targetListingBody([...new Set(aliases)]));
     }
     // Дашборд: манифесты targets/<alias>.yml. По умолчанию 404 (карточки с
     // явной ошибкой); с dashboard.manifests — валидные манифесты.
@@ -425,7 +444,7 @@ async function mockGithub(
       return fulfillJson(route, 404, { message: 'Not Found' });
     }
     if (pathname.endsWith('/issues')) {
-      return fulfillJson(route, 200, []);
+      return fulfillJson(route, 200, options.dashboard?.issues ?? []);
     }
     return fulfillJson(route, 404, { message: 'unmocked' });
   });
@@ -451,6 +470,11 @@ async function seedOAuthConfig(page: Page): Promise<void> {
     },
     { key: OAUTH_CONFIG_STORAGE_KEY, config: OAUTH_CONFIG },
   );
+}
+
+async function openCreateRepositoryForm(page: Page): Promise<void> {
+  await page.getByRole('button', { name: 'Создать репозиторий', exact: true }).click();
+  await expect(page.locator('.repository-card')).toBeVisible();
 }
 
 interface DeviceFlowGateway {
@@ -1150,6 +1174,7 @@ test('create_repo: цепочка issue → харнес → ссылка на �
   await seedSession(page);
 
   await page.goto('/');
+  await openCreateRepositoryForm(page);
   await page.locator('#repository-name').fill('harness-console-e2e');
   await page.locator('#repository-template').selectOption('leaf');
   await page.locator('#repository-description').fill('Тестовое репо для P6.2');
@@ -1167,6 +1192,73 @@ test('create_repo: цепочка issue → харнес → ссылка на �
   expect(mock.issuePosts[0]?.labels).toBeUndefined();
   expect(String(mock.issuePosts[0]?.body)).toContain('создай репо `harness-console-e2e`');
   expect(String(mock.issuePosts[0]?.body)).toContain('template: leaf');
+});
+
+test('create_repo: кнопка на карточке issue создаёт репозиторий и обновляет список targets', async ({
+  page,
+}) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (error) => pageErrors.push(String(error)));
+  const mock = await mockGithub(page, {
+    admin: true,
+    createRepo: {
+      labels: ['harness:done'],
+      issueState: 'closed',
+      comments: [{ body: STATE_COMMENT_DONE }],
+      createdTargetAlias: 'console-e2e',
+    },
+    dashboard: {
+      manifests: true,
+      issues: [
+        {
+          number: 180,
+          title: 'Добавить создание репозитория с карточки issue',
+          state: 'open',
+          labels: [{ name: 'target:console' }, { name: 'harness:task' }],
+          updated_at: '2026-12-12T12:00:00Z',
+          closed_at: null,
+          comments: 0,
+          html_url: `https://github.com/${REPO}/issues/180`,
+        },
+      ],
+    },
+  });
+  await seedSession(page);
+
+  await page.goto('/');
+  const cards = page.locator('.projects-grid .project-card');
+  await expect(cards).toHaveCount(4);
+  const issueCard = page.locator('.task-item').filter({ hasText: '#180' });
+  await expect(issueCard).toBeVisible();
+  await issueCard
+    .getByRole('button', { name: 'Создать репозиторий по задаче #180', exact: true })
+    .click();
+
+  const form = page.locator('.repository-card');
+  await expect(form).toBeVisible();
+  await expect(form).toContainText('target:console');
+  await expect(form).toContainText('#180');
+  await page.locator('#repository-name').fill('harness-console-e2e');
+  await page.locator('#repository-template').selectOption('leaf');
+  await page.locator('#repository-description').fill('Тестовое репо с карточки issue #180');
+  await form.getByRole('button', { name: 'Создать репозиторий', exact: true }).click();
+
+  const track = page.locator('.repository-status-track');
+  await expect(track).toContainText('Репозиторий создан харнесом');
+  await expect(track.getByRole('button', { name: 'Обновить список проектов' })).toBeVisible();
+
+  // После done консоль повторно читает contents/targets. Карточка появляется
+  // только из нового манифеста repo-new, а не оптимистично после POST issue.
+  await expect(cards).toHaveCount(5);
+  const newProject = cards.filter({ hasText: 'target:console-e2e' });
+  await expect(newProject).toHaveCount(1);
+  await expect(
+    newProject.locator('a[href="https://github.com/free-autonomy-harness/harness-console-e2e"]'),
+  ).toBeVisible();
+  expect(mock.issuePosts).toHaveLength(1);
+  expect(String(mock.issuePosts[0]?.body)).toContain('создай репо `harness-console-e2e`');
+  expect(String(mock.issuePosts[0]?.body)).toContain('template: leaf');
+  expect(pageErrors).toEqual([]);
 });
 
 test('create_repo: блокировка харнесом показывается с причиной, не как success', async ({ page }) => {
@@ -1189,6 +1281,7 @@ test('create_repo: блокировка харнесом показываетс�
   await seedSession(page);
 
   await page.goto('/');
+  await openCreateRepositoryForm(page);
   await page.locator('#repository-name').fill('harness-console-e2e');
   await page.locator('#repository-template').selectOption('leaf');
   await page.locator('#repository-description').fill('Тестовое репо для P6.2');
@@ -1216,6 +1309,7 @@ test('create_repo: 422 от GitHub при создании issue — честн�
   await seedSession(page);
 
   await page.goto('/');
+  await openCreateRepositoryForm(page);
   await page.locator('#repository-name').fill('harness-console-e2e');
   await page.locator('#repository-template').selectOption('leaf');
   await page.locator('#repository-description').fill('Тестовое репо для P6.2');
