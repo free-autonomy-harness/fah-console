@@ -10,6 +10,7 @@ import { CreateRepositoryForm } from './CreateRepositoryForm';
 import { EventBusPanels } from './EventBusPanels';
 import { KeyVaultPanel } from './KeyVaultPanel';
 import { RunbookChecklist } from './RunbookChecklist';
+import { RunsSection } from './RunsSection';
 
 interface ConsolePageProps {
   session: Session;
@@ -143,6 +144,8 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
         <KeyVaultPanel session={session} onOperatorReauth={onOperatorReauth} />
 
         <RunbookChecklist session={session} />
+
+        <RunsSection session={session} />
 
         {loadError !== null && <p className="dashboard-error" role="alert">{loadError}</p>}
         {dashboard === null ? (
