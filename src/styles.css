@@ -205,6 +205,13 @@ textarea {
   opacity: 0.75;
 }
 
+.chronicle-error {
+  color: var(--danger, #ff9b9b);
+  border: 1px solid currentcolor;
+  border-radius: 0.5rem;
+  padding: 0.5rem 0.75rem;
+}
+
 .chronicle-list {
   list-style: none;
   margin: 0;
