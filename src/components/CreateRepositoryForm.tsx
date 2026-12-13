@@ -9,10 +9,14 @@ import type {
   RepositoryTaskValidationErrors,
   RepositoryTemplate,
 } from '../repositoryTasks';
+import type { DashboardTask } from '../dashboard';
 import { CreateRepoStatusPanel } from './CreateRepoStatus';
 
 interface CreateRepositoryFormProps {
   accessToken: string;
+  sourceTask?: DashboardTask | null;
+  onClose?: () => void;
+  onRepositoryCreated?: () => void;
 }
 
 type SubmissionState =
@@ -27,7 +31,12 @@ type SubmissionState =
       repositoryUrl: string;
     };
 
-export function CreateRepositoryForm({ accessToken }: CreateRepositoryFormProps) {
+export function CreateRepositoryForm({
+  accessToken,
+  sourceTask = null,
+  onClose,
+  onRepositoryCreated,
+}: CreateRepositoryFormProps) {
   const [name, setName] = useState('harness-');
   const [template, setTemplate] = useState<RepositoryTemplate>('vite');
   const [description, setDescription] = useState('');
@@ -53,8 +62,25 @@ export function CreateRepositoryForm({ accessToken }: CreateRepositoryFormProps)
 
   return (
     <section className="repository-card" aria-labelledby="create-repository-title">
-      <p className="eyebrow">Новая задача харнесу</p>
-      <h3 id="create-repository-title">Создать репозиторий</h3>
+      <div className="repository-card-heading">
+        <div>
+          <p className="eyebrow">Новая задача харнесу</p>
+          <h3 id="create-repository-title">Создать репозиторий</h3>
+        </div>
+        {onClose !== undefined && (
+          <button type="button" className="btn" onClick={onClose}>
+            Закрыть
+          </button>
+        )}
+      </div>
+      {sourceTask !== null && (
+        <p className="repository-source">
+          По задаче <a href={sourceTask.issueUrl} target="_blank" rel="noreferrer">
+            #{sourceTask.number}
+          </a>{' '}
+          · <code>target:{sourceTask.projectAlias}</code>
+        </p>
+      )}
       <p className="repository-intro">
         Консоль создаст issue в <code>free-autonomy-harness/harness-core</code>.
         Харнес запустится по тексту <code>create_repo</code>, а не по labels;
@@ -75,6 +101,7 @@ export function CreateRepositoryForm({ accessToken }: CreateRepositoryFormProps)
               }}
               placeholder="harness-my-project"
               autoComplete="off"
+              autoFocus
               spellCheck={false}
               maxLength={100}
               aria-invalid={fieldErrors.name !== undefined}
@@ -89,7 +116,7 @@ export function CreateRepositoryForm({ accessToken }: CreateRepositoryFormProps)
             )}
           </label>
           <label htmlFor="repository-template">
-            Target / template
+            Target
             <select
               id="repository-template"
               name="template"
@@ -170,6 +197,7 @@ export function CreateRepositoryForm({ accessToken }: CreateRepositoryFormProps)
             issueNumber={submission.issueNumber}
             issueUrl={submission.issueUrl}
             repositoryName={submission.repositoryName}
+            onRepositoryCreated={onRepositoryCreated}
           />
         </div>
       )}

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { APP_NAME, BASE_PATH, LIVE_URL } from '../config';
 import type { Session } from '../auth/types';
 import { useChronicle } from '../chronicle/useChronicle';
@@ -29,34 +29,47 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
   const [draft, setDraft] = useState('');
   const [dashboard, setDashboard] = useState<DashboardProjectResult[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [repositoryFormOpen, setRepositoryFormOpen] = useState(false);
+  const [repositorySource, setRepositorySource] = useState<DashboardTask | null>(null);
+  const dashboardController = useRef<AbortController | null>(null);
 
-  useEffect(() => {
+  const refreshDashboard = useCallback(async (): Promise<void> => {
+    dashboardController.current?.abort();
     const controller = new AbortController();
-    let active = true;
+    dashboardController.current = controller;
     setDashboard(null);
     setLoadError(null);
-    loadDashboard(session.accessToken, { signal: controller.signal })
-      .then((result) => {
-        if (active) setDashboard(result);
-      })
-      .catch((cause: unknown) => {
-        if (!active || (cause instanceof Error && cause.name === 'AbortError')) return;
-        setDashboard([]);
-        // Сюда попадает и сбой листинга targets: без списка проектов дашборд
-        // не загружается вовсе, причина (401/403/404/сеть) показывается явно.
-        setLoadError(
-          `Не удалось загрузить дашборд: ${dashboardErrorMessage(cause)} ` +
-            'Локальная хроника по-прежнему доступна.',
-        );
-      });
-    return () => {
-      active = false;
-      controller.abort();
-    };
+    try {
+      const result = await loadDashboard(session.accessToken, { signal: controller.signal });
+      if (!controller.signal.aborted) setDashboard(result);
+    } catch (cause: unknown) {
+      if (controller.signal.aborted || (cause instanceof Error && cause.name === 'AbortError')) {
+        return;
+      }
+      setDashboard([]);
+      // Сюда попадает и сбой листинга targets: без списка проектов дашборд
+      // не загружается вовсе, причина (401/403/404/сеть) показывается явно.
+      setLoadError(
+        `Не удалось загрузить дашборд: ${dashboardErrorMessage(cause)} ` +
+          'Локальная хроника по-прежнему доступна.',
+      );
+    } finally {
+      if (dashboardController.current === controller) dashboardController.current = null;
+    }
   }, [session.accessToken]);
+
+  useEffect(() => {
+    void refreshDashboard();
+    return () => dashboardController.current?.abort();
+  }, [refreshDashboard]);
 
   const handleAdd = (): void => {
     if (add(draft)) setDraft('');
+  };
+
+  const openRepositoryForm = (task: DashboardTask | null): void => {
+    setRepositorySource(task);
+    setRepositoryFormOpen(true);
   };
 
   const completed = latestCompletedTasks(dashboard ?? [], 6);
@@ -134,12 +147,34 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
             <h2 id="dashboard-title">Проекты и задачи FAH</h2>
             <p>Манифесты targets и задачи harness-core, загруженные через вашу OAuth-сессию.</p>
           </div>
-          <a className="chronicle-site-link" href={CHRONICLE_URL} target="_blank" rel="noreferrer">
-            Сайт хроники ↗
-          </a>
+          <div className="dashboard-actions">
+            {!repositoryFormOpen && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => openRepositoryForm(null)}
+              >
+                Создать репозиторий
+              </button>
+            )}
+            <a className="chronicle-site-link" href={CHRONICLE_URL} target="_blank" rel="noreferrer">
+              Сайт хроники ↗
+            </a>
+          </div>
         </div>
 
-        <CreateRepositoryForm accessToken={session.accessToken} />
+        {repositoryFormOpen && (
+          <CreateRepositoryForm
+            key={repositorySource === null ? 'dashboard' : `${repositorySource.projectAlias}-${repositorySource.number}`}
+            accessToken={session.accessToken}
+            sourceTask={repositorySource}
+            onClose={() => {
+              setRepositoryFormOpen(false);
+              setRepositorySource(null);
+            }}
+            onRepositoryCreated={refreshDashboard}
+          />
+        )}
 
         <KeyVaultPanel session={session} onOperatorReauth={onOperatorReauth} />
 
@@ -192,7 +227,11 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
 
             <div className="projects-grid">
               {dashboard.map((result) => (
-                <ProjectCard key={result.alias} result={result} />
+                <ProjectCard
+                  key={result.alias}
+                  result={result}
+                  onCreateRepository={openRepositoryForm}
+                />
               ))}
             </div>
           </>
@@ -253,7 +292,13 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
   );
 }
 
-function ProjectCard({ result }: { result: DashboardProjectResult }) {
+function ProjectCard({
+  result,
+  onCreateRepository,
+}: {
+  result: DashboardProjectResult;
+  onCreateRepository: (task: DashboardTask) => void;
+}) {
   const { alias, project, manifestError, issuesError, tasks } = result;
   return (
     <section className="project-card" aria-labelledby={`project-${alias}`}>
@@ -291,7 +336,7 @@ function ProjectCard({ result }: { result: DashboardProjectResult }) {
       ) : (
         <ul className="task-list">
           {tasks.map((task) => (
-            <TaskRow key={task.number} task={task} />
+            <TaskRow key={task.number} task={task} onCreateRepository={onCreateRepository} />
           ))}
         </ul>
       )}
@@ -299,7 +344,13 @@ function ProjectCard({ result }: { result: DashboardProjectResult }) {
   );
 }
 
-function TaskRow({ task }: { task: DashboardTask }) {
+function TaskRow({
+  task,
+  onCreateRepository,
+}: {
+  task: DashboardTask;
+  onCreateRepository: (task: DashboardTask) => void;
+}) {
   return (
     <li className="task-item">
       <div className="task-heading">
@@ -316,6 +367,16 @@ function TaskRow({ task }: { task: DashboardTask }) {
       {task.detailsError !== null && (
         <p className="task-detail-error">PR и итог недоступны: {task.detailsError}</p>
       )}
+      <div className="task-actions">
+        <button
+          type="button"
+          className="btn task-create-repository"
+          aria-label={`Создать репозиторий по задаче #${task.number}`}
+          onClick={() => onCreateRepository(task)}
+        >
+          Создать репозиторий
+        </button>
+      </div>
     </li>
   );
 }
