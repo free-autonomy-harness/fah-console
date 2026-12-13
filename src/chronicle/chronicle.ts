@@ -9,6 +9,12 @@ export interface ChronicleEntry {
   createdAt: string;
 }
 
+/** Снимок хроники: данные и явная ошибка чтения (не смешиваются с пустым состоянием). */
+export interface ChronicleSnapshot {
+  entries: ChronicleEntry[];
+  error: string | null;
+}
+
 const MAX_TEXT_LENGTH = 2000;
 
 function chronicleKey(userId: number): string {
@@ -25,10 +31,28 @@ export class ChronicleStore {
 
   /** Записи владельца, от новых к старым. */
   list(userId: number): ChronicleEntry[] {
-    const entries = this.read(userId);
-    return [...entries].sort(
-      (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt),
-    );
+    return this.snapshot(userId).entries;
+  }
+
+  /**
+   * Читает хроники и различает пустое состояние от повреждённого хранилища.
+   * Запись с чужим user id никогда не попадает в снимок владельца.
+   */
+  snapshot(userId: number): ChronicleSnapshot {
+    const raw = this.store.get(chronicleKey(userId));
+    if (raw === null) return { entries: [], error: null };
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!Array.isArray(parsed)) {
+        return { entries: [], error: 'Хроника повреждена: ожидался список записей.' };
+      }
+      const entries = parsed.filter(
+        (entry): entry is ChronicleEntry => isEntry(entry) && entry.userId === userId,
+      );
+      return { entries: sortEntries(entries), error: null };
+    } catch {
+      return { entries: [], error: 'Хроника повреждена: не удалось прочитать сохранённые записи.' };
+    }
   }
 
   /** Добавляет запись владельцу; пустой текст отклоняется. */
@@ -41,35 +65,30 @@ export class ChronicleStore {
       text: trimmed.slice(0, MAX_TEXT_LENGTH),
       createdAt: now.toISOString(),
     };
-    const entries = this.read(userId);
-    entries.push(entry);
-    this.write(userId, entries);
+    const snapshot = this.snapshot(userId);
+    if (snapshot.error !== null) return null;
+    snapshot.entries.push(entry);
+    this.write(userId, snapshot.entries);
     return entry;
   }
 
   /** Удалять можно только записи своего user id; чужой ключ вернёт false. */
   remove(userId: number, entryId: string): boolean {
-    const entries = this.read(userId);
-    const next = entries.filter((entry) => entry.id !== entryId);
-    if (next.length === entries.length) return false;
+    const snapshot = this.snapshot(userId);
+    if (snapshot.error !== null) return false;
+    const next = snapshot.entries.filter((entry) => entry.id !== entryId);
+    if (next.length === snapshot.entries.length) return false;
     this.write(userId, next);
     return true;
-  }
-
-  private read(userId: number): ChronicleEntry[] {
-    const raw = this.store.get(chronicleKey(userId));
-    if (raw === null) return [];
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      return Array.isArray(parsed) ? parsed.filter(isEntry) : [];
-    } catch {
-      return [];
-    }
   }
 
   private write(userId: number, entries: ChronicleEntry[]): void {
     this.store.set(chronicleKey(userId), JSON.stringify(entries));
   }
+}
+
+function sortEntries(entries: ChronicleEntry[]): ChronicleEntry[] {
+  return [...entries].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 }
 
 function isEntry(value: unknown): value is ChronicleEntry {

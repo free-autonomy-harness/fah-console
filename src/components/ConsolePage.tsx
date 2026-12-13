@@ -25,7 +25,7 @@ const dateFormatter = new Intl.DateTimeFormat('ru-RU', {
 });
 
 export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePageProps) {
-  const { entries, add, remove } = useChronicle(session);
+  const { entries, error: chronicleError, add, remove } = useChronicle(session);
   const [draft, setDraft] = useState('');
   const [dashboard, setDashboard] = useState<DashboardProjectResult[] | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -262,6 +262,9 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
             Добавить запись
           </button>
         </div>
+        {chronicleError !== null && (
+          <p className="chronicle-error" role="alert">{chronicleError}</p>
+        )}
         {entries.length === 0 ? (
           <p className="chronicle-empty">
             Пока пусто. Записи привязаны к GitHub user id {session.userId}.
