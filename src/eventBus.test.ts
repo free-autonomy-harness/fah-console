@@ -179,6 +179,38 @@ describe('parseModuleRegistry', () => {
     expect(mod.healthcheckUrl).toBeNull();
   });
 
+  it('читает объектную форму fah-connection {version, modules:[...]}', () => {
+    const parsed = parseModuleRegistry(
+      JSON.stringify({
+        version: 1,
+        modules: [
+          {
+            name: 'console',
+            kind: 'ui',
+            entrypoint: 'fah_connection.console:consume',
+            healthcheck: 'fah_connection.console:healthcheck',
+            repo: 'free-autonomy-harness/fah-connection',
+            enabled: true,
+          },
+          { name: 'telegram', kind: 'connector', enabled: false },
+        ],
+      }),
+    );
+    expect(parsed.malformedCount).toBe(0);
+    expect(parsed.modules.map((mod) => [mod.name, mod.enabled])).toEqual([
+      ['console', true],
+      ['telegram', false],
+    ]);
+    // Python entrypoint/healthcheck из fah-connection не являются путями к файлам.
+    expect(parsed.modules[0]!.entrypointUrl).toBeNull();
+    expect(parsed.modules[0]!.healthcheckUrl).toBeNull();
+  });
+
+  it('объект без modules и объект с modules не-массивом — ошибка формата', () => {
+    expect(() => parseModuleRegistry('{"version":1}')).toThrow(/modules/);
+    expect(() => parseModuleRegistry('{"version":1,"modules":"nope"}')).toThrow(/modules/);
+  });
+
   it('readme/entrypoint https-ссылкой идёт как есть, мусор отбрасывается', () => {
     const parsed = parseModuleRegistry(
       JSON.stringify([

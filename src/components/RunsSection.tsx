@@ -9,13 +9,20 @@ import {
   RUNS_HISTORY_LIMIT,
   WORKFLOW_NAMES,
   buildDispatchPayload,
+  canRetryRun,
   cancelWorkflowRun,
+  dispatchNeedsFallbackConfirmation,
   dispatchWorkflow,
+  effectiveInputValues,
+  fallbackSchemaWarning,
   isActiveRun,
+  isWorkflowDispatchable,
   loadOperatorStatus,
   loadRunsHistory,
   loadWorkflowCatalog,
   loadWorkflowInputsSchema,
+  nextSelectedKey,
+  parseRetryableRunName,
   postIssueComment,
   writeAuditEntry,
 } from '../runs';
@@ -41,6 +48,7 @@ type FormValues = Partial<Record<DispatchableWorkflowKey, Record<string, string>
 interface RunsContext {
   workflows: ResolvedWorkflow[];
   notes: string[];
+  catalogErrors: string[];
   runs: RunRecord[];
   historyErrors: string[];
   operator: OperatorStatus;
@@ -66,6 +74,7 @@ export function RunsSection({ session }: RunsSectionProps) {
   const [actionError, setActionError] = useState<string | null>(null);
   const [formValues, setFormValues] = useState<FormValues>({});
   const [selectedKey, setSelectedKey] = useState<DispatchableWorkflowKey>('dispatch');
+  const [fallbackConfirmed, setFallbackConfirmed] = useState(false);
   const controllerRef = useRef<AbortController | null>(null);
 
   const load = useCallback(
@@ -95,6 +104,7 @@ export function RunsSection({ session }: RunsSectionProps) {
         setContext({
           workflows: catalog.workflows,
           notes: catalog.notes,
+          catalogErrors: catalog.errors,
           runs: history.runs,
           historyErrors: history.errors,
           operator,
@@ -117,14 +127,36 @@ export function RunsSection({ session }: RunsSectionProps) {
     return () => controller.abort();
   }, [load]);
 
+  // Неактивный (disabled) workflow остаётся в истории, но не в форме запуска.
   const dispatchable = DISPATCHABLE_WORKFLOW_KEYS.map((key) => ({
     key,
     workflow: context?.workflows.find((item) => item.key === key) ?? null,
-  })).filter((entry): entry is { key: DispatchableWorkflowKey; workflow: ResolvedWorkflow } => entry.workflow !== null);
+  })).filter(
+    (entry): entry is { key: DispatchableWorkflowKey; workflow: ResolvedWorkflow } =>
+      entry.workflow !== null && isWorkflowDispatchable(entry.workflow),
+  );
+  const dispatchableKeys = dispatchable.map((entry) => entry.key);
+  const dispatchableSignature = dispatchableKeys.join(',');
+
+  // Каталог перезагрузился: сбросить выбор на первый доступный workflow.
+  useEffect(() => {
+    const next = nextSelectedKey(dispatchableKeys, selectedKey);
+    if (next !== null && next !== selectedKey) setSelectedKey(next);
+  }, [dispatchableSignature, selectedKey]);
+
+  useEffect(() => {
+    setFallbackConfirmed(false);
+  }, [selectedKey]);
 
   const schemaResult = context?.schemas[selectedKey] ?? null;
   const schema = schemaResult?.schema ?? FALLBACK_INPUT_SCHEMAS[selectedKey];
   const currentValues = formValues[selectedKey] ?? {};
+  // UI и dispatch payload используют одно effective-значение: введённое или default.
+  const effectiveValues = effectiveInputValues(schema, currentValues);
+  const fallbackWarning = schemaResult === null ? null : fallbackSchemaWarning(selectedKey, schemaResult.source);
+  const fallbackBlocked =
+    schemaResult !== null && dispatchNeedsFallbackConfirmation(schemaResult.source) && !fallbackConfirmed;
+  const selectedEntry = dispatchable.find((entry) => entry.key === selectedKey) ?? null;
 
   const handleRefresh = (): void => {
     if (busy !== null) return;
@@ -134,7 +166,7 @@ export function RunsSection({ session }: RunsSectionProps) {
     void load(controller.signal);
   };
 
-  const setFieldValue = (event: ChangeEvent<HTMLInputElement>): void => {
+  const setFieldValue = (event: ChangeEvent<HTMLInputElement | HTMLSelectElement>): void => {
     const { name, value } = event.target;
     setFormValues((current) => ({
       ...current,
@@ -171,14 +203,17 @@ export function RunsSection({ session }: RunsSectionProps) {
   const handleDispatch = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
     if (busy !== null || context === null) return;
-    const entry = dispatchable.find((item) => item.key === selectedKey);
-    if (entry === undefined) return;
+    const entry = selectedEntry;
+    if (entry === null) {
+      setActionError('Workflow для запуска не найден в каталоге: нажмите «Обновить» и выберите доступный workflow.');
+      return;
+    }
     const busyKey = `dispatch:${selectedKey}`;
     setBusy(busyKey);
     setActionError(null);
     setActionInfo(null);
     setActionWarning(null);
-    const payload = buildDispatchPayload(schema, currentValues);
+    const payload = buildDispatchPayload(schema, effectiveValues);
     if (!payload.ok) {
       failAction(busyKey, payload.errors.join(' '));
       return;
@@ -189,7 +224,7 @@ export function RunsSection({ session }: RunsSectionProps) {
       failAction(busyKey, result.message);
       return;
     }
-    const issueNumber = Number(currentValues.issue ?? Number.NaN);
+    const issueNumber = Number(effectiveValues.issue ?? Number.NaN);
     await auditAndFinish(busyKey, result.detail, {
       actor: session.login,
       action: 'dispatch',
@@ -197,7 +232,7 @@ export function RunsSection({ session }: RunsSectionProps) {
       repo: entry.workflow.repo,
       runId: null,
       issue: Number.isInteger(issueNumber) && issueNumber > 0 ? issueNumber : null,
-      target: currentValues.target ?? null,
+      target: effectiveValues.target ?? null,
       link: result.link,
       at: new Date().toISOString(),
     });
@@ -230,8 +265,11 @@ export function RunsSection({ session }: RunsSectionProps) {
 
   const handleRetry = async (run: RunRecord): Promise<void> => {
     if (busy !== null) return;
-    if (run.issue === null) {
-      setActionError(`У прогона ${run.id} не распознан номер задачи: retry-комментарий некуда писать.`);
+    const retry = parseRetryableRunName(run.displayTitle);
+    if (retry === null) {
+      setActionError(
+        `У прогона ${run.id} нет строгого известного run-name с номером задачи: retry-комментарий некуда писать.`,
+      );
       return;
     }
     const busyKey = `retry:${run.id}`;
@@ -239,19 +277,19 @@ export function RunsSection({ session }: RunsSectionProps) {
     setActionError(null);
     setActionInfo(null);
     setActionWarning(null);
-    const result = await postIssueComment(session.accessToken, run.issue, RETRY_COMMENT_BODY);
+    const result = await postIssueComment(session.accessToken, retry.issue, RETRY_COMMENT_BODY);
     if (!result.ok) {
       failAction(busyKey, result.message);
       return;
     }
-    await auditAndFinish(busyKey, `Retry отправлен: «${RETRY_COMMENT_BODY}» в #${run.issue}.`, {
+    await auditAndFinish(busyKey, `Retry отправлен: «${RETRY_COMMENT_BODY}» в #${retry.issue}.`, {
       actor: session.login,
       action: 'retry',
       workflow: run.workflowName,
       repo: run.repo,
       runId: run.id,
-      issue: run.issue,
-      target: run.target,
+      issue: retry.issue,
+      target: retry.target ?? run.target,
       link: result.link,
       at: new Date().toISOString(),
     });
@@ -293,6 +331,9 @@ export function RunsSection({ session }: RunsSectionProps) {
 
       {context !== null && !loading && (
         <>
+          {context.catalogErrors.map((error) => (
+            <p key={error} className="runs-action-error" role="alert">{error}</p>
+          ))}
           {context.notes.map((note) => (
             <p key={note} className="runs-note">{note}</p>
           ))}
@@ -317,26 +358,70 @@ export function RunsSection({ session }: RunsSectionProps) {
                     ))}
                   </select>
                 </label>
+                {selectedEntry === null && (
+                  <p className="runs-action-error" role="alert">
+                    Workflow «{WORKFLOW_NAMES[selectedKey]}» недоступен: выберите другой workflow или нажмите «Обновить».
+                  </p>
+                )}
                 {schema.map((field) => (
                   <label key={field.name} htmlFor={`runs-input-${field.name}`}>
                     {field.name}
                     {field.required ? ' *' : ''}
-                    <input
-                      id={`runs-input-${field.name}`}
-                      name={field.name}
-                      value={currentValues[field.name] ?? field.defaultValue ?? ''}
-                      onChange={setFieldValue}
-                      placeholder={field.defaultValue ?? undefined}
-                      inputMode={isNumericInput(field) ? 'numeric' : undefined}
-                      autoComplete="off"
-                      spellCheck={false}
-                      disabled={busy !== null}
-                    />
+                    {field.type === 'boolean' ? (
+                      <select
+                        id={`runs-input-${field.name}`}
+                        name={field.name}
+                        value={effectiveValues[field.name] ?? 'false'}
+                        onChange={setFieldValue}
+                        disabled={busy !== null}
+                      >
+                        <option value="false">false</option>
+                        <option value="true">true</option>
+                      </select>
+                    ) : field.type === 'choice' && (field.options?.length ?? 0) > 0 ? (
+                      <select
+                        id={`runs-input-${field.name}`}
+                        name={field.name}
+                        value={effectiveValues[field.name] ?? field.options![0]!}
+                        onChange={setFieldValue}
+                        disabled={busy !== null}
+                      >
+                        {field.options!.map((option) => (
+                          <option key={option} value={option}>{option}</option>
+                        ))}
+                      </select>
+                    ) : (
+                      <input
+                        id={`runs-input-${field.name}`}
+                        name={field.name}
+                        value={effectiveValues[field.name] ?? ''}
+                        onChange={setFieldValue}
+                        placeholder={field.defaultValue ?? undefined}
+                        inputMode={isNumericInput(field) ? 'numeric' : undefined}
+                        autoComplete="off"
+                        spellCheck={false}
+                        disabled={busy !== null}
+                      />
+                    )}
                     {field.required ? <span className="field-hint">обязательный input workflow</span> : <span className="field-hint">необязательный</span>}
                   </label>
                 ))}
               </div>
-              <button type="submit" className="btn btn-primary" disabled={busy !== null}>
+              {fallbackWarning !== null && (
+                <p className="runs-note" role="alert">{fallbackWarning}</p>
+              )}
+              {schemaResult !== null && dispatchNeedsFallbackConfirmation(schemaResult.source) && (
+                <label className="runs-fallback-confirm">
+                  <input
+                    type="checkbox"
+                    checked={fallbackConfirmed}
+                    onChange={(event) => setFallbackConfirmed(event.target.checked)}
+                    disabled={busy !== null}
+                  />
+                  Запустить по fallback-схеме inputs (может быть неполной)
+                </label>
+              )}
+              <button type="submit" className="btn btn-primary" disabled={busy !== null || fallbackBlocked}>
                 {busy === `dispatch:${selectedKey}` ? 'Запускаем…' : 'Запустить прогон'}
               </button>
               {schemaResult?.note !== null && schemaResult?.note !== undefined && (
@@ -387,14 +472,16 @@ export function RunsSection({ session }: RunsSectionProps) {
                           {busy === `cancel:${run.id}` ? 'Отменяем…' : 'Отменить'}
                         </button>
                       )}
-                      {run.issue !== null && (
+                      {canRetryRun(run) && (
                         <button
                           type="button"
                           className="btn"
                           onClick={() => void handleRetry(run)}
                           disabled={busy !== null}
                         >
-                          {busy === `retry:${run.id}` ? 'Отправляем…' : `Retry в #${run.issue}`}
+                          {busy === `retry:${run.id}`
+                            ? 'Отправляем…'
+                            : `Retry в #${parseRetryableRunName(run.displayTitle)?.issue ?? run.issue}`}
                         </button>
                       )}
                     </div>

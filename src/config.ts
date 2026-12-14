@@ -42,21 +42,30 @@ export const RUNBOOK_PATH_CANDIDATES = [
 export const RUNBOOK_SECTION_TITLE = 'Что остаётся руками';
 
 /**
- * Репозиторий-хранилище шины событий (P8.1): harness публикует туда
- * `data/events.jsonl` (лента) и `data/modules.json` (реестр модулей).
+ * Репозиторий-хранилище шины событий (P8.1): fah-connection публикует
+ * `data/events.jsonl` (лента) и `modules.json` в корне (реестр модулей).
  * Консоль только читает эти публичные файлы, без токенов.
  */
-export const EVENT_BUS_REPO = KEY_VAULT_REPO;
+export const EVENT_BUS_REPO = 'free-autonomy-harness/fah-connection';
 
 /**
- * Кандидаты базового URL публичного хранилища шины: сначала raw main-ветки,
- * затем GitHub Pages репозитория. Первое успешное чтение выигрывает — UI не
- * должен зависеть от того, как именно опубликовано хранилище (как в
+ * Кандидаты базового URL ленты событий: сначала raw main-ветки (каталог
+ * data/), затем GitHub Pages репозитория. Первое успешное чтение выигрывает —
+ * UI не должен зависеть от того, как именно опубликовано хранилище (как в
  * RUNBOOK_PATH_CANDIDATES).
  */
 export const EVENT_BUS_BASE_URL_CANDIDATES = [
   `https://raw.githubusercontent.com/${EVENT_BUS_REPO}/main/data/`,
-  `https://free-autonomy-harness.github.io/harness-core/data/`,
+  `https://free-autonomy-harness.github.io/fah-connection/data/`,
+] as const;
+
+/**
+ * Кандидаты базового URL реестра модулей: modules.json лежит в корне
+ * fah-connection, а не в data/ (в отличие от ленты).
+ */
+export const MODULE_REGISTRY_BASE_URL_CANDIDATES = [
+  `https://raw.githubusercontent.com/${EVENT_BUS_REPO}/main/`,
+  `https://free-autonomy-harness.github.io/fah-connection/`,
 ] as const;
 
 /** Имя файла ленты событий внутри хранилища шины. */

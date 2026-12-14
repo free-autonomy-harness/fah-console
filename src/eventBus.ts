@@ -2,6 +2,7 @@ import {
   EVENT_BUS_BASE_URL_CANDIDATES,
   EVENT_FEED_FILE,
   EVENT_FEED_LIMIT,
+  MODULE_REGISTRY_BASE_URL_CANDIDATES,
   MODULE_REGISTRY_FILE,
 } from './config';
 
@@ -14,10 +15,13 @@ import {
  * Контракт ленты (append-only JSONL, новые строки дописываются в конец):
  *   {"type":"task.done","title":"...","detail":"...","url":"https://...",
  *    "received_at":"2026-12-11T10:00:00Z","source":"harness-core"}
- * Контракт реестра — JSON-массив объектов:
- *   {"name":"harness-console","kind":"console","enabled":true,
+ * Контракт реестра (обе формы поддержаны):
+ *   UI-массив: [{"name":"harness-console","kind":"console","enabled":true,
  *    "healthcheck":"https://...","repo":"owner/name",
- *    "readme":"README.md","entrypoint":"src/main.tsx"}
+ *    "readme":"README.md","entrypoint":"src/main.tsx"}]
+ *   fah-connection: {"version":1,"modules":[{"name":"console","kind":"ui",
+ *    "entrypoint":"fah_connection.console:consume",
+ *    "healthcheck":"fah_connection.console:healthcheck","enabled":true}]}
  */
 
 export interface BusEvent {
@@ -128,8 +132,9 @@ export function latestEvents(events: readonly BusEvent[], limit = EVENT_FEED_LIM
 }
 
 /**
- * Разбирает реестр модулей. Не-массив — ошибка формата; отдельные плохие
- * записи (не объект, без name) пропускаются с подсчётом, чтобы один
+ * Разбирает реестр модулей в обеих формах: UI-массив и объект
+ * fah-connection {version, modules:[...]}. Иное — ошибка формата; отдельные
+ * плохие записи (не объект, без name) пропускаются с подсчётом, чтобы один
  * отключённый/битый модуль не ломал всю страницу.
  */
 export function parseModuleRegistry(text: string): ParsedModuleRegistry {
@@ -137,15 +142,20 @@ export function parseModuleRegistry(text: string): ParsedModuleRegistry {
   try {
     payload = JSON.parse(text.replace(/^\uFEFF/, ''));
   } catch {
-    throw new Error('реестр модулей — некорректный JSON (ожидался массив объектов)');
+    throw new Error('реестр модулей — некорректный JSON (ожидался массив или {version, modules})');
   }
-  if (!Array.isArray(payload)) {
-    throw new Error('реестр модулей должен быть JSON-массивом');
+  let entries: unknown[];
+  if (Array.isArray(payload)) {
+    entries = payload;
+  } else if (isRecord(payload) && Array.isArray(payload.modules)) {
+    entries = payload.modules;
+  } else {
+    throw new Error('реестр модулей должен быть JSON-массивом или объектом {version, modules}');
   }
 
   const modules: BusModule[] = [];
   let malformedCount = 0;
-  for (const entry of payload) {
+  for (const entry of entries) {
     if (!isRecord(entry) || optionalNonEmptyString(entry.name) === null) {
       malformedCount += 1;
       continue;
@@ -173,17 +183,26 @@ export function parseModuleRegistry(text: string): ParsedModuleRegistry {
  * HTTP/сетевые ошибки и ошибки формата — { ok: false }.
  */
 export async function fetchEventFeed(options: BusFetchOptions = {}): Promise<BusFetchResult<ParsedEventFeed>> {
-  return fetchBusFile(EVENT_FEED_FILE, options, parseEventFeed, () => ({ events: [], malformedCount: 0 }));
+  return fetchBusFile(
+    EVENT_FEED_FILE,
+    options,
+    parseEventFeed,
+    () => ({ events: [], malformedCount: 0 }),
+    EVENT_BUS_BASE_URL_CANDIDATES,
+  );
 }
 
 /** Читает реестр модулей (семантика ошибок — как у fetchEventFeed). */
 export async function fetchModuleRegistry(
   options: BusFetchOptions = {},
 ): Promise<BusFetchResult<ParsedModuleRegistry>> {
-  return fetchBusFile(MODULE_REGISTRY_FILE, options, parseModuleRegistry, () => ({
-    modules: [],
-    malformedCount: 0,
-  }));
+  return fetchBusFile(
+    MODULE_REGISTRY_FILE,
+    options,
+    parseModuleRegistry,
+    () => ({ modules: [], malformedCount: 0 }),
+    MODULE_REGISTRY_BASE_URL_CANDIDATES,
+  );
 }
 
 async function fetchBusFile<T>(
@@ -191,10 +210,11 @@ async function fetchBusFile<T>(
   options: BusFetchOptions,
   parse: (text: string) => T,
   empty: () => T,
+  defaultCandidates: readonly string[],
 ): Promise<BusFetchResult<T>> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const signal = options.signal;
-  const candidates = options.baseUrlCandidates ?? EVENT_BUS_BASE_URL_CANDIDATES;
+  const candidates = options.baseUrlCandidates ?? defaultCandidates;
 
   let lastError: BusFetchResult<never> | null = null;
   let sawNotFound = false;
@@ -295,7 +315,11 @@ function repoUrl(value: unknown): string | null {
   return `https://github.com/${raw.trim()}`;
 }
 
-/** https-ссылка — как есть; путь в модуле-репозитории — ссылка на blob HEAD. */
+/**
+ * https-ссылка — как есть; путь в модуле-репозитории — ссылка на blob HEAD.
+ * Python-идентификаторы fah-connection (`package.module:function`) файлами не
+ * являются и в URL не превращаются.
+ */
 function fileUrl(value: unknown, repo: unknown): string | null {
   const asHttps = optionalHttpsUrl(value);
   if (asHttps !== null) return asHttps;
@@ -303,11 +327,19 @@ function fileUrl(value: unknown, repo: unknown): string | null {
   const repoSlug = optionalNonEmptyString(repo);
   if (raw === null || repoSlug === null) return null;
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoSlug.trim())) return null;
-  if (raw.includes('://') || raw.startsWith('/')) return null;
+  if (!looksLikeFilePath(raw)) return null;
   return `https://github.com/${repoSlug.trim()}/blob/HEAD/${raw
     .split('/')
     .map(encodeURIComponent)
     .join('/')}`;
+}
+
+/** Отличает путь к файлу от произвольной строки (entrypoint модуля и т.п.). */
+function looksLikeFilePath(value: string): boolean {
+  if (value.includes('://') || value.startsWith('/')) return false;
+  // package.module:function или прочий идентификатор с двоеточием — не файл.
+  if (value.includes(':')) return false;
+  return value.includes('/') || /\.[A-Za-z0-9]+$/.test(value);
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

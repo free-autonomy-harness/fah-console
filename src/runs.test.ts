@@ -8,15 +8,22 @@ import {
   WORKFLOW_NAMES,
   buildAuditComment,
   buildDispatchPayload,
+  canRetryRun,
   cancelWorkflowRun,
+  dispatchNeedsFallbackConfirmation,
   dispatchWorkflow,
+  effectiveInputValues,
+  fallbackSchemaWarning,
   isActiveRun,
+  isWorkflowDispatchable,
   loadOperatorStatus,
   loadRunsHistory,
   loadWorkflowCatalog,
   loadWorkflowInputsSchema,
   mapWorkflowList,
   mapWorkflowRun,
+  nextSelectedKey,
+  parseRetryableRunName,
   parseRunTargetIssue,
   parseWorkflowInputs,
   postIssueComment,
@@ -71,6 +78,8 @@ describe('parseRunTargetIssue', () => {
     ['core / publish: console #66', { target: 'console', issue: 66 }],
     ['#66', { target: null, issue: 66 }],
     ['target=core issue=66', { target: 'core', issue: 66 }],
+    ['agent console issue-42', { target: 'console', issue: 42 }],
+    ['issue-42', { target: null, issue: 42 }],
     ['Deploy to GitHub Pages', { target: null, issue: null }],
     ['work / agent run', { target: null, issue: null }],
     ['', { target: null, issue: null }],
@@ -120,6 +129,27 @@ describe('isActiveRun', () => {
     ['completed', false],
   ])('статус %s → %j', (status, expected) => {
     expect(isActiveRun(status)).toBe(expected);
+  });
+});
+
+describe('parseRetryableRunName / canRetryRun', () => {
+  it('разбирает строгий run-name work / agent', () => {
+    expect(parseRetryableRunName('agent console issue-42')).toEqual({ target: 'console', issue: 42 });
+    expect(parseRetryableRunName('  agent FAIN issue-7  ')).toEqual({ target: 'fain', issue: 7 });
+  });
+
+  it.each(['console #66', '[console] P6.4', 'agent console', 'agent console issue-x', 'agent console issue-42 extra'])(
+    'не считает известным run-name %j',
+    (title) => {
+      expect(parseRetryableRunName(title)).toBeNull();
+    },
+  );
+
+  it('Retry предлагается только для workflow_dispatch с известным run-name, а не любого #N', () => {
+    expect(canRetryRun({ event: 'workflow_dispatch', displayTitle: 'agent console issue-42' })).toBe(true);
+    expect(canRetryRun({ event: 'workflow_dispatch', displayTitle: 'console #66' })).toBe(false);
+    expect(canRetryRun({ event: 'issues', displayTitle: 'agent console issue-42' })).toBe(false);
+    expect(canRetryRun({ event: 'push', displayTitle: '#66' })).toBe(false);
   });
 });
 
@@ -199,43 +229,202 @@ describe('parseWorkflowInputs', () => {
     expect(parseWorkflowInputs('on: [workflow_dispatch, push]\njobs: {}')).toBeNull();
     expect(parseWorkflowInputs('name: publish\non:\n  workflow_call: {}\n')).toBeNull();
   });
+
+  it('читает boolean и choice (options-список), не путая их со следующим input', () => {
+    const source = [
+      'on:',
+      '  workflow_dispatch:',
+      '    inputs:',
+      '      mode:',
+      '        type: choice',
+      '        options:',
+      '          - quick',
+      '          - full',
+      '        default: quick',
+      '      flag:',
+      '        type: boolean',
+      '        default: false',
+    ].join('\n');
+    expect(parseWorkflowInputs(source)).toEqual([
+      { name: 'mode', required: false, defaultValue: 'quick', type: 'choice', options: ['quick', 'full'] },
+      { name: 'flag', required: false, defaultValue: 'false', type: 'boolean' },
+    ]);
+  });
+
+  it('сбрасывает current при новой inline-записи: поля не приписываются предыдущему input', () => {
+    const source = [
+      'on:',
+      '  workflow_dispatch:',
+      '    inputs:',
+      '      first:',
+      '        required: true',
+      '      second: inline-description',
+      '        default: leaked',
+      '        type: boolean',
+    ].join('\n');
+    expect(parseWorkflowInputs(source)).toEqual([
+      { name: 'first', required: true, defaultValue: null, type: 'string' },
+    ]);
+  });
 });
 
 describe('buildDispatchPayload', () => {
-  const schema = FALLBACK_INPUT_SCHEMAS.publish;
+  const publishSchema = FALLBACK_INPUT_SCHEMAS.publish;
 
-  it('собирает inputs по схеме и опускает пустые необязательные', () => {
-    expect(buildDispatchPayload(schema, { target: 'console', issue: '66', run_id: '' })).toEqual({
+  it('применяет default из схемы и собирает inputs publish', () => {
+    expect(
+      buildDispatchPayload(publishSchema, {
+        target: 'console',
+        issue: '66',
+        run_id: '9001',
+        work_repo: 'free-autonomy-harness/harness-work',
+      }),
+    ).toEqual({
       ok: true,
-      inputs: { target: 'console', issue: '66' },
+      inputs: {
+        target: 'console',
+        issue: '66',
+        run_id: '9001',
+        work_repo: 'free-autonomy-harness/harness-work',
+        force_merge: 'false',
+      },
     });
   });
 
-  it('требует обязательные поля и отклоняет нечисловые issue/run_id и плохой target', () => {
-    const empty = buildDispatchPayload(schema, {});
+  it('требует обязательные поля publish и отклоняет нечисловые issue/run_id и плохой target', () => {
+    const empty = buildDispatchPayload(publishSchema, {});
     expect(empty).toMatchObject({ ok: false });
-    if (!empty.ok) expect(empty.errors.length).toBe(2);
+    if (!empty.ok) expect(empty.errors.length).toBe(4);
 
-    expect(buildDispatchPayload(schema, { target: 'console', issue: 'abc', run_id: 'x' })).toEqual({
+    expect(
+      buildDispatchPayload(publishSchema, {
+        target: 'console',
+        issue: 'abc',
+        run_id: 'x',
+        work_repo: 'free-autonomy-harness/harness-work',
+      }),
+    ).toEqual({
       ok: false,
       errors: [
         '«issue» должен быть целым числом без пробелов.',
         '«run_id» должен быть целым числом без пробелов.',
       ],
     });
-    expect(buildDispatchPayload(schema, { target: 'не target', issue: '66' })).toEqual({
+    expect(
+      buildDispatchPayload(publishSchema, {
+        target: 'не target',
+        issue: '66',
+        run_id: '1',
+        work_repo: 'free-autonomy-harness/harness-work',
+      }),
+    ).toEqual({
       ok: false,
       errors: ['«target» должен быть alias: только латиница, цифры, дефис и подчёркивание.'],
     });
   });
 
-  it('игнорирует значения полей вне схемы', () => {
-    const result = buildDispatchPayload(FALLBACK_INPUT_SCHEMAS.dispatch, {
-      target: 'fain',
-      issue: '60',
-      hacker: 'pwn',
+  it('fallback test-user: required live_url/issue_repo/issue и defaults boolean-полей', () => {
+    const minimal = buildDispatchPayload(FALLBACK_INPUT_SCHEMAS.testUser, {
+      live_url: 'https://free-autonomy-harness.github.io/harness-console/',
+      issue: '66',
     });
-    expect(result).toEqual({ ok: true, inputs: { target: 'fain', issue: '60' } });
+    expect(minimal).toEqual({
+      ok: true,
+      inputs: {
+        live_url: 'https://free-autonomy-harness.github.io/harness-console/',
+        issue_repo: 'free-autonomy-harness/harness-core',
+        issue: '66',
+        spec_branch: 'main',
+        merge_spec: 'false',
+        dry_run: 'false',
+      },
+    });
+    expect(buildDispatchPayload(FALLBACK_INPUT_SCHEMAS.testUser, { issue: '66' })).toMatchObject({ ok: false });
+  });
+
+  it('boolean input: только true/false, регистр нормализуется', () => {
+    expect(
+      buildDispatchPayload(FALLBACK_INPUT_SCHEMAS.testUser, {
+        live_url: 'https://x.example/',
+        issue: '1',
+        merge_spec: 'TRUE',
+      }),
+    ).toMatchObject({ ok: true, inputs: { merge_spec: 'true' } });
+    expect(
+      buildDispatchPayload(FALLBACK_INPUT_SCHEMAS.testUser, {
+        live_url: 'https://x.example/',
+        issue: '1',
+        merge_spec: 'yes',
+      }),
+    ).toEqual({
+      ok: false,
+      errors: ['«merge_spec»: boolean input принимает только true или false.'],
+    });
+  });
+
+  it('choice input: значение обязано быть из options', () => {
+    const schema = [
+      { name: 'mode', required: true, defaultValue: null, type: 'choice', options: ['quick', 'full'] },
+    ];
+    expect(buildDispatchPayload(schema, { mode: 'full' })).toEqual({ ok: true, inputs: { mode: 'full' } });
+    expect(buildDispatchPayload(schema, { mode: 'other' })).toEqual({
+      ok: false,
+      errors: ['«mode»: допустимые значения — quick, full.'],
+    });
+  });
+
+  it('number input: нечисловое значение отклоняется', () => {
+    const schema = [{ name: 'weight', required: true, defaultValue: null, type: 'number' }];
+    expect(buildDispatchPayload(schema, { weight: '2.5' })).toEqual({ ok: true, inputs: { weight: '2.5' } });
+    expect(buildDispatchPayload(schema, { weight: 'heavy' })).toEqual({
+      ok: false,
+      errors: ['«weight» должен быть числом.'],
+    });
+  });
+
+  it('игнорирует значения полей вне схемы', () => {
+    const result = buildDispatchPayload(FALLBACK_INPUT_SCHEMAS.dispatch, { reason: 'manual', hacker: 'pwn' });
+    expect(result).toEqual({ ok: true, inputs: { reason: 'manual' } });
+  });
+});
+
+describe('effectiveInputValues', () => {
+  it('берёт введённое значение, иначе default схемы; пустые опускает', () => {
+    const schema = [
+      { name: 'repo', required: true, defaultValue: 'o/r', type: 'string' },
+      { name: 'issue', required: false, defaultValue: null, type: 'string' },
+      { name: 'flag', required: false, defaultValue: 'false', type: 'boolean' },
+    ];
+    expect(effectiveInputValues(schema, { issue: '7', flag: 'true' })).toEqual({
+      repo: 'o/r',
+      issue: '7',
+      flag: 'true',
+    });
+    expect(effectiveInputValues(schema, {})).toEqual({ repo: 'o/r', flag: 'false' });
+  });
+});
+
+describe('fallback dispatch guard', () => {
+  it('предупреждает и требует подтверждение только для source=fallback', () => {
+    expect(fallbackSchemaWarning('publish', 'fallback')).toContain('fallback');
+    expect(fallbackSchemaWarning('publish', 'fallback')).toContain(WORKFLOW_NAMES.publish);
+    expect(fallbackSchemaWarning('publish', 'workflow')).toBeNull();
+    expect(dispatchNeedsFallbackConfirmation('fallback')).toBe(true);
+    expect(dispatchNeedsFallbackConfirmation('workflow')).toBe(false);
+  });
+});
+
+describe('isWorkflowDispatchable / nextSelectedKey', () => {
+  it('запускать можно только active workflow', () => {
+    expect(isWorkflowDispatchable({ state: 'active' })).toBe(true);
+    expect(isWorkflowDispatchable({ state: 'disabled_manually' })).toBe(false);
+    expect(isWorkflowDispatchable({ state: '' })).toBe(false);
+  });
+
+  it('сбрасывает выбор на первый доступный, когда текущий пропал', () => {
+    expect(nextSelectedKey(['dispatch', 'publish'], 'testUser')).toBe('dispatch');
+    expect(nextSelectedKey(['dispatch', 'publish'], 'publish')).toBe('publish');
+    expect(nextSelectedKey([], 'dispatch')).toBeNull();
   });
 });
 
@@ -432,19 +621,24 @@ describe('postIssueComment', () => {
 });
 
 describe('loadRunsHistory', () => {
-  it('фильтрует по именам workflow, сортирует по времени и изолирует ошибки per-repo', async () => {
+  it('запрашивает runs каждого workflow отдельно, не теряя старые прогоны из-за одной общей страницы', async () => {
+    const seen: string[] = [];
     const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input));
-      if (url.pathname === `/repos/${CORE_REPO}/actions/runs`) {
+      seen.push(`${url.pathname}?per_page=${url.searchParams.get('per_page')}`);
+      if (url.pathname === `/repos/${CORE_REPO}/actions/workflows/101/runs`) {
+        // Старый прогон dispatch: на общей странице /actions/runs его бы уже не было.
+        return json({ workflow_runs: [runPayload({ id: 1, created_at: '2026-12-11T09:00:00Z' })] });
+      }
+      if (url.pathname === `/repos/${CORE_REPO}/actions/workflows/102/runs`) {
         return json({
           workflow_runs: [
-            runPayload({ id: 1, created_at: '2026-12-11T09:00:00Z', name: 'Deploy to GitHub Pages' }),
-            runPayload({ id: 2, created_at: '2026-12-11T10:00:00Z' }),
-            runPayload({ id: 3, created_at: '2026-12-11T08:00:00Z', name: 'not ours' }),
+            runPayload({ id: 2, name: WORKFLOW_NAMES.publish, created_at: '2026-12-11T10:00:00Z' }),
+            runPayload({ id: 1, created_at: '2026-12-11T09:00:00Z' }),
           ],
         });
       }
-      if (url.pathname === '/repos/free-autonomy-harness/harness-work/actions/runs') {
+      if (url.pathname === '/repos/free-autonomy-harness/harness-work/actions/workflows/202/runs') {
         return json({ message: 'denied' }, 403);
       }
       throw new Error(`unexpected URL ${url.toString()}`);
@@ -453,14 +647,28 @@ describe('loadRunsHistory', () => {
       'token',
       [
         workflow(),
+        workflow({ key: 'publish', name: WORKFLOW_NAMES.publish, workflowId: 102, path: '.github/workflows/publish.yml' }),
         workflow({ key: 'agent', name: WORKFLOW_NAMES.agent, repo: 'free-autonomy-harness/harness-work', workflowId: 202, path: '.github/workflows/agent.yml' }),
       ],
       { fetchImpl },
     );
-    expect(result.runs.map((item) => item.id)).toEqual([2]);
+    expect(result.runs.map((item) => item.id)).toEqual([2, 1]);
+    expect(seen).toEqual(
+      expect.arrayContaining([
+        `/repos/${CORE_REPO}/actions/workflows/101/runs?per_page=15`,
+        `/repos/${CORE_REPO}/actions/workflows/102/runs?per_page=15`,
+        '/repos/free-autonomy-harness/harness-work/actions/workflows/202/runs?per_page=15',
+      ]),
+    );
     expect(result.errors).toHaveLength(1);
     expect(result.errors[0]).toContain('harness-work');
     expect(result.errors[0]).toContain('403');
+  });
+
+  it('пустой каталог не делает запросов', async () => {
+    const fetchImpl = vi.fn();
+    await expect(loadRunsHistory('token', [], { fetchImpl })).resolves.toEqual({ runs: [], errors: [] });
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });
 
@@ -508,7 +716,7 @@ describe('loadWorkflowCatalog', () => {
     expect(result.notes).toEqual([]);
   });
 
-  it('нет манифеста work → note, отсутствующий workflow → note, раздел не падает', async () => {
+  it('нет манифеста work → явная ошибка каталога, отсутствующий workflow → note, раздел не падает', async () => {
     const result = await loadWorkflowCatalog('token', {
       fetchImpl: catalogFetch({
         coreWorkflows: [
@@ -517,8 +725,26 @@ describe('loadWorkflowCatalog', () => {
       }),
     });
     expect(result.workflows.map((item) => item.key)).toEqual(['dispatch']);
-    expect(result.notes.some((note) => note.includes('work'))).toBe(true);
+    expect(result.errors.some((error) => error.includes('targets/work.yml'))).toBe(true);
+    expect(result.errors.some((error) => error.includes('«work»'))).toBe(true);
+    expect(result.errors.some((error) => error.includes('404'))).toBe(true);
     expect(result.notes.some((note) => note.includes(WORKFLOW_NAMES.agent))).toBe(true);
+  });
+
+  it('workflow в состоянии disabled не считается запускаемым, но остаётся в каталоге с note', async () => {
+    const result = await loadWorkflowCatalog('token', {
+      fetchImpl: catalogFetch({
+        coreWorkflows: [
+          { id: 101, name: WORKFLOW_NAMES.dispatch, path: '.github/workflows/dispatch.yml', state: 'disabled_manually' },
+        ],
+        workManifest: 'alias: work\nrepo: free-autonomy-harness/harness-work\n',
+      }),
+    });
+    const dispatch = result.workflows.find((item) => item.key === 'dispatch');
+    expect(dispatch?.state).toBe('disabled_manually');
+    expect(dispatch !== undefined && isWorkflowDispatchable(dispatch)).toBe(false);
+    expect(result.notes.some((note) => note.includes('disabled_manually'))).toBe(true);
+    expect(result.errors).toEqual([]);
   });
 });
 

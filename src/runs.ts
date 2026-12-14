@@ -43,7 +43,6 @@ export const WORKFLOW_SOURCE_ALIASES = ['core', 'work'] as const;
 
 export const RUNS_HISTORY_LIMIT = 15;
 
-const RUNS_PAGE_SIZE = 50;
 const WORKFLOWS_PAGE_SIZE = 100;
 
 export interface WorkflowInput {
@@ -51,6 +50,8 @@ export interface WorkflowInput {
   required: boolean;
   defaultValue: string | null;
   type: string;
+  /** Допустимые значения для type: choice (из live-файла workflow). */
+  options?: string[];
 }
 
 export interface ResolvedWorkflow {
@@ -92,6 +93,11 @@ export interface WorkflowListItem {
 export interface ResolvedCatalog {
   workflows: ResolvedWorkflow[];
   notes: string[];
+  /**
+   * Явные ошибки каталога (недоступный target-манифест и т.п.). В отличие от
+   * notes их показывают как alert: частичный каталог не должен выглядеть полным.
+   */
+  errors: string[];
 }
 
 export interface OperatorStatus {
@@ -144,21 +150,34 @@ export interface RunsRequestOptions {
 
 const ACTIVE_RUN_STATUSES = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
 
-/** Fallback-схемы inputs, если live-файл workflow недоступен или не распарсен. */
+/**
+ * Fallback-схемы inputs, если live-файл workflow недоступен или не распарсен.
+ * Синхронизированы с живыми workflow (2026-12-14): core / dispatch, core /
+ * publish и work / test-user. Это именно запасная копия: при source=fallback
+ * консоль предупреждает и требует подтверждения перед запуском.
+ */
 export const FALLBACK_INPUT_SCHEMAS: Record<WorkflowKey, WorkflowInput[]> = {
   dispatch: [
-    { name: 'target', required: true, defaultValue: null, type: 'string' },
-    { name: 'issue', required: true, defaultValue: null, type: 'string' },
+    { name: 'reason', required: false, defaultValue: null, type: 'string' },
   ],
   publish: [
     { name: 'target', required: true, defaultValue: null, type: 'string' },
     { name: 'issue', required: true, defaultValue: null, type: 'string' },
-    { name: 'run_id', required: false, defaultValue: null, type: 'string' },
+    { name: 'run_id', required: true, defaultValue: null, type: 'string' },
+    { name: 'work_repo', required: true, defaultValue: null, type: 'string' },
+    { name: 'force_merge', required: false, defaultValue: 'false', type: 'boolean' },
   ],
   agent: [],
   testUser: [
-    { name: 'target', required: true, defaultValue: null, type: 'string' },
+    { name: 'live_url', required: true, defaultValue: null, type: 'string' },
+    { name: 'issue_repo', required: true, defaultValue: 'free-autonomy-harness/harness-core', type: 'string' },
     { name: 'issue', required: true, defaultValue: null, type: 'string' },
+    { name: 'spec_repo', required: false, defaultValue: null, type: 'string' },
+    { name: 'spec_branch', required: false, defaultValue: 'main', type: 'string' },
+    { name: 'target_alias', required: false, defaultValue: null, type: 'string' },
+    { name: 'merge_spec', required: false, defaultValue: 'false', type: 'boolean' },
+    { name: 'diary_issue', required: false, defaultValue: null, type: 'string' },
+    { name: 'dry_run', required: false, defaultValue: 'false', type: 'boolean' },
   ],
 };
 
@@ -191,12 +210,18 @@ export function parseRunTargetIssue(displayTitle: string): { target: string | nu
     if (bare !== null) issue = Number(bare[1]);
   }
   if (issue === null) {
-    const kvIssue = /\bissue\s*[:=#]\s*(\d+)\b/i.exec(title);
+    // issue=66, issue:66, issue #66, issue-42 (run-name work / agent).
+    const kvIssue = /\bissue\s*[-:=#_]\s*(\d+)\b/i.exec(title);
     if (kvIssue !== null) issue = Number(kvIssue[1]);
   }
   if (target === null) {
     const kvTarget = /\btarget\s*[:=]\s*([a-z0-9][a-z0-9_-]*)/i.exec(title);
     if (kvTarget !== null) target = kvTarget[1]!.toLowerCase();
+  }
+  if (target === null) {
+    // run-name work / agent: «agent <target> issue-<N>».
+    const agentName = /^agent\s+([a-z0-9][a-z0-9_-]*)\s+/i.exec(title);
+    if (agentName !== null) target = agentName[1]!.toLowerCase();
   }
   if (issue !== null && !Number.isInteger(issue)) issue = null;
   return { target, issue };
@@ -245,6 +270,56 @@ export function mapWorkflowRun(payload: unknown, repo: string): RunRecord | null
 
 export function isActiveRun(status: string): boolean {
   return ACTIVE_RUN_STATUSES.has(status);
+}
+
+/** Workflow в состоянии active можно запускать вручную; disabled — только история. */
+export function isWorkflowDispatchable(workflow: Pick<ResolvedWorkflow, 'state'>): boolean {
+  return workflow.state === 'active';
+}
+
+/** Держит выбор workflow валидным: если текущий пропал, берём первый доступный. */
+export function nextSelectedKey(
+  available: readonly DispatchableWorkflowKey[],
+  current: DispatchableWorkflowKey,
+): DispatchableWorkflowKey | null {
+  if (available.length === 0) return null;
+  if (available.includes(current)) return current;
+  return available[0]!;
+}
+
+/**
+ * Строгие известные форматы run-name, для которых Retry безопасен: они
+ * однозначно содержат target и номер задачи. «Любой #N» сюда не попадает.
+ */
+const RETRYABLE_RUN_NAME_PATTERNS: readonly RegExp[] = [
+  // work / agent: run-name: agent ${{ inputs.target }} issue-${{ inputs.issue }}
+  /^agent\s+([a-z0-9][a-z0-9_-]*)\s+issue-(\d+)$/i,
+];
+
+export interface RetryTarget {
+  target: string | null;
+  issue: number;
+}
+
+/** Разбирает строгий известный run-name; null — формат не гарантирует issue. */
+export function parseRetryableRunName(displayTitle: string): RetryTarget | null {
+  const title = displayTitle.trim();
+  for (const pattern of RETRYABLE_RUN_NAME_PATTERNS) {
+    const match = pattern.exec(title);
+    if (match === null) continue;
+    const issue = Number(match[2]);
+    if (!Number.isInteger(issue) || issue <= 0) continue;
+    return { target: match[1]!.toLowerCase(), issue };
+  }
+  return null;
+}
+
+/**
+ * Retry предлагается только для ручных workflow_dispatch-прогонов с известным
+ * строгим run-name: иначе `/harness retry` может уйти не в ту задачу.
+ */
+export function canRetryRun(run: Pick<RunRecord, 'event' | 'displayTitle'>): boolean {
+  return run.event === 'workflow_dispatch' && parseRetryableRunName(run.displayTitle) !== null;
 }
 
 /** Маппер GET /actions/workflows; бросает ошибку на malformed верхнем уровне. */
@@ -310,18 +385,34 @@ export function parseWorkflowInputs(source: string): WorkflowInput[] | null {
   const inputs: WorkflowInput[] = [];
   let entryIndent = -1;
   let current: WorkflowInput | null = null;
+  let optionsIndent = -1;
   for (let index = inputsIndex + 1; index < lines.length; index += 1) {
     const rawLine = lines[index]!;
     const line = stripYamlComment(rawLine).trimEnd();
     if (line.trim() === '') continue;
     const indent = line.length - line.trimStart().length;
     if (indent <= inputsIndent) break;
+
+    // Элемент YAML-списка options: «- quick» глубже строки options:.
+    const listItem = /^(\s*)-\s*(.*)$/.exec(line);
+    if (optionsIndent >= 0 && listItem !== null && indent >= optionsIndent && current !== null) {
+      const option = unquote(listItem[2]!.trim());
+      if (option !== '') current.options = [...(current.options ?? []), option];
+      continue;
+    }
+    optionsIndent = -1;
+
     const match = /^([A-Za-z_][A-Za-z0-9_-]*):\s*(.*)$/.exec(line.trim());
     if (match === null) continue;
     if (entryIndent < 0) entryIndent = indent;
     if (indent === entryIndent) {
       const inline = match[2]!.trim();
-      if (inline !== '' && inline !== '{}' && inline !== 'null') continue;
+      if (inline !== '' && inline !== '{}' && inline !== 'null') {
+        // Новая запись с inline-описанием: её вложенные строки не должны
+        // приписаться предыдущему input.
+        current = null;
+        continue;
+      }
       current = { name: match[1]!, required: false, defaultValue: null, type: 'string' };
       inputs.push(current);
       continue;
@@ -332,8 +423,35 @@ export function parseWorkflowInputs(source: string): WorkflowInput[] | null {
     if (key === 'required') current.required = value === 'true';
     else if (key === 'default') current.defaultValue = value === '' ? null : value;
     else if (key === 'type' && value !== '') current.type = value;
+    else if (key === 'options') {
+      if (value === '') optionsIndent = indent;
+      else if (value.startsWith('[') && value.endsWith(']')) {
+        current.options = value
+          .slice(1, -1)
+          .split(',')
+          .map((item) => unquote(item.trim()))
+          .filter((item) => item !== '');
+      }
+    }
   }
   return inputs;
+}
+
+/**
+ * Эффективные значения формы: введённое оператором, иначе default из схемы.
+ * UI и payload обязаны видеть одно и то же значение (иначе required input с
+ * default выглядит заполненным, но не уходит в dispatch).
+ */
+export function effectiveInputValues(
+  schema: readonly WorkflowInput[],
+  values: Record<string, string>,
+): Record<string, string> {
+  const effective: Record<string, string> = {};
+  for (const field of schema) {
+    const value = (values[field.name] ?? field.defaultValue ?? '').trim();
+    if (value !== '') effective[field.name] = value;
+  }
+  return effective;
 }
 
 /** Строит inputs для workflow_dispatch по live/fallback-схеме. */
@@ -344,23 +462,45 @@ export function buildDispatchPayload(
   const errors: string[] = [];
   const inputs: Record<string, string> = {};
   for (const field of schema) {
-    const raw = (values[field.name] ?? '').trim();
+    const raw = (values[field.name] ?? field.defaultValue ?? '').trim();
     if (raw === '') {
       if (field.required) errors.push(`Заполните «${field.name}».`);
       continue;
     }
-    const problem = validateInputValue(field.name, raw);
-    if (problem !== null) {
-      errors.push(problem);
+    const normalized = normalizeInputValue(field, raw);
+    if ('error' in normalized) {
+      errors.push(normalized.error);
       continue;
     }
-    inputs[field.name] = raw;
+    inputs[field.name] = normalized.value;
   }
   if (errors.length > 0) return { ok: false, errors };
   return { ok: true, inputs };
 }
 
-function validateInputValue(name: string, value: string): string | null {
+function normalizeInputValue(field: WorkflowInput, value: string): { value: string } | { error: string } {
+  const type = field.type.toLowerCase();
+  if (type === 'boolean') {
+    if (/^true$/i.test(value)) return { value: 'true' };
+    if (/^false$/i.test(value)) return { value: 'false' };
+    return { error: `«${field.name}»: boolean input принимает только true или false.` };
+  }
+  if (type === 'choice') {
+    const options = field.options ?? [];
+    if (options.length > 0 && !options.includes(value)) {
+      return { error: `«${field.name}»: допустимые значения — ${options.join(', ')}.` };
+    }
+    return { value };
+  }
+  if (type === 'number') {
+    if (!/^-?\d+(?:\.\d+)?$/.test(value)) return { error: `«${field.name}» должен быть числом.` };
+    return { value };
+  }
+  const nameProblem = validateInputName(field.name, value);
+  return nameProblem === null ? { value } : { error: nameProblem };
+}
+
+function validateInputName(name: string, value: string): string | null {
   const normalized = name.toLowerCase();
   if (/^(issue|run_id|runid|pr|pr_number|issue_number|run_number)$/.test(normalized) || /_id$/.test(normalized)) {
     if (!/^\d+$/.test(value)) return `«${name}» должен быть целым числом без пробелов.`;
@@ -370,6 +510,23 @@ function validateInputValue(name: string, value: string): string | null {
   }
   if (value.length > 200) return `«${name}»: значение длиннее 200 символов.`;
   return null;
+}
+
+/**
+ * Предупреждение для формы запуска: fallback-схема может быть неполной и не
+ * совпадать с живым workflow. null — схема прочитана из live-файла.
+ */
+export function fallbackSchemaWarning(
+  key: DispatchableWorkflowKey,
+  source: InputsSchemaResult['source'],
+): string | null {
+  if (source !== 'fallback') return null;
+  return `Схема inputs «${WORKFLOW_NAMES[key]}» собрана по fallback: live-файл workflow недоступен. Сверьте поля с workflow и подтвердите запуск вручную.`;
+}
+
+/** Запуск по fallback-схеме требует явного подтверждения оператора. */
+export function dispatchNeedsFallbackConfirmation(source: InputsSchemaResult['source']): boolean {
+  return source === 'fallback';
 }
 
 /** Тело audit-комментария для issue #15: actor/action/run/issue/время/ссылка. */
@@ -417,23 +574,32 @@ export async function loadWorkflowCatalog(
 ): Promise<ResolvedCatalog> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const notes: string[] = [];
+  const errors: string[] = [];
 
   const candidateRepos: string[] = [];
   const pushRepo = (repo: string | null): void => {
     if (repo !== null && !candidateRepos.includes(repo)) candidateRepos.push(repo);
   };
   for (const alias of WORKFLOW_SOURCE_ALIASES) {
-    const repo = await loadTargetRepo(alias, accessToken, fetchImpl, options.signal);
-    if (repo === null) {
-      notes.push(`target-манифест «${alias}» недоступен: репозиторий workflow берём из остальных кандидатов.`);
+    const lookup = await loadTargetRepo(alias, accessToken, fetchImpl, options.signal);
+    if ('error' in lookup) {
+      // Недоступный манифест нельзя показывать как «просто меньше workflow»:
+      // это явная ошибка каталога (например, targets/work.yml ещё нет в main).
+      errors.push(
+        `target-манифест «${alias}» (targets/${alias}.yml) недоступен в ${CORE_REPO}: ${lookup.error} Workflow этого репозитория не показаны.`,
+      );
       if (alias === 'core') pushRepo(CORE_REPO);
       continue;
     }
-    pushRepo(repo);
-    if (alias === 'core' && repo !== CORE_REPO) pushRepo(CORE_REPO);
+    pushRepo(lookup.repo);
+    if (alias === 'core' && lookup.repo !== CORE_REPO) pushRepo(CORE_REPO);
   }
   if (candidateRepos.length === 0) {
-    return { workflows: [], notes: [...notes, 'Не найдено ни одного репозитория для поиска workflow.'] };
+    return {
+      workflows: [],
+      notes,
+      errors: [...errors, 'Не найдено ни одного репозитория для поиска workflow.'],
+    };
   }
 
   const workflows: ResolvedWorkflow[] = [];
@@ -461,6 +627,11 @@ export async function loadWorkflowCatalog(
       for (const [key, name] of [...unresolved]) {
         if (item.name !== name) continue;
         unresolved.delete(key);
+        if (item.state !== 'active') {
+          notes.push(
+            `Workflow «${name}» (${repo}) в состоянии «${item.state || 'unknown'}»: ручной запуск недоступен, история остаётся.`,
+          );
+        }
         workflows.push({
           key,
           name,
@@ -476,15 +647,17 @@ export async function loadWorkflowCatalog(
     notes.push(`Workflow «${name}» не найден: история/запуск для него недоступны.`);
   }
   workflows.sort((left, right) => left.name.localeCompare(right.name));
-  return { workflows, notes };
+  return { workflows, notes, errors };
 }
+
+type TargetRepoLookup = { repo: string } | { error: string };
 
 async function loadTargetRepo(
   alias: string,
   accessToken: string,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
-): Promise<string | null> {
+): Promise<TargetRepoLookup> {
   try {
     const response = await request(
       `${GITHUB_API_URL}/repos/${CORE_REPO}/contents/targets/${alias}.yml`,
@@ -496,10 +669,10 @@ async function loadTargetRepo(
     );
     const source = await response.text();
     const manifest = parseTargetManifest(source, alias);
-    return manifest.repo;
+    return { repo: manifest.repo };
   } catch (cause) {
     if (isAbort(cause)) throw cause;
-    return null;
+    return { error: asMessage(cause) };
   }
 }
 
@@ -538,28 +711,25 @@ export async function loadOperatorStatus(
   }
 }
 
-/** История прогонов по именам resolved-workflow; ошибки per-repo изолированы. */
+/**
+ * История прогонов: отдельный запрос /actions/workflows/{id}/runs на каждый
+ * resolved workflow. Общая страница /actions/runs (50 записей) теряла прогоны
+ * занятого workflow, если другие workflow были новее. Ошибки per-workflow
+ * изолированы, дубликаты прогонов схлопываются.
+ */
 export async function loadRunsHistory(
   accessToken: string,
   workflows: readonly ResolvedWorkflow[],
   options: RunsRequestOptions = {},
 ): Promise<RunHistoryResult> {
   const fetchImpl = options.fetchImpl ?? fetch;
-  const errors: string[] = [];
-  if (workflows.length === 0) return { runs: [], errors };
+  if (workflows.length === 0) return { runs: [], errors: [] };
 
-  const namesByRepo = new Map<string, Set<string>>();
-  for (const workflow of workflows) {
-    const set = namesByRepo.get(workflow.repo) ?? new Set<string>();
-    set.add(workflow.name);
-    namesByRepo.set(workflow.repo, set);
-  }
-
-  const runs = await Promise.all(
-    [...namesByRepo.entries()].map(async ([repo, names]): Promise<RunRecord[]> => {
+  const results = await Promise.all(
+    workflows.map(async (workflow): Promise<{ runs: RunRecord[]; error: string | null }> => {
       try {
         const payload = await requestJson(
-          `${GITHUB_API_URL}/repos/${repo}/actions/runs?per_page=${RUNS_PAGE_SIZE}`,
+          `${GITHUB_API_URL}/repos/${workflow.repo}/actions/workflows/${workflow.workflowId}/runs?per_page=${RUNS_HISTORY_LIMIT}`,
           accessToken,
           fetchImpl,
           options.signal,
@@ -569,20 +739,30 @@ export async function loadRunsHistory(
         }
         const mapped: RunRecord[] = [];
         for (const item of payload.workflow_runs) {
-          const run = mapWorkflowRun(item, repo);
-          if (run !== null && names.has(run.workflowName)) mapped.push(run);
+          const run = mapWorkflowRun(item, workflow.repo);
+          if (run !== null) mapped.push(run);
         }
-        return mapped;
+        return { runs: mapped, error: null };
       } catch (cause) {
         if (isAbort(cause)) throw cause;
-        errors.push(`История прогонов ${repo} недоступна: ${asMessage(cause)}`);
-        return [];
+        return {
+          runs: [],
+          error: `История прогонов «${workflow.name}» (${workflow.repo}) недоступна: ${asMessage(cause)}`,
+        };
       }
     }),
   );
 
-  const merged = runs
-    .flat()
+  const errors = [...new Set(results.flatMap((result) => (result.error === null ? [] : [result.error])))];
+  const seen = new Set<string>();
+  const merged = results
+    .flatMap((result) => result.runs)
+    .filter((run) => {
+      const key = `${run.repo}:${run.id}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
     .sort(
       (left, right) =>
         Date.parse(right.createdAt) - Date.parse(left.createdAt) || right.id - left.id,

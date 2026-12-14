@@ -76,26 +76,32 @@ dashboard-issues. Данные публичные: консоль выполня
 `Authorization` (в блоке нет и не может быть токенов шины), поэтому блок работает
 в рамках той же OAuth-сессии и не зависит от прав пользователя.
 
-Хранилище шины публикует два файла (константы в `src/config.ts`):
+Хранилище шины — `free-autonomy-harness/fah-connection` (константы в
+`src/config.ts`). Публикуются два файла:
 
 - `data/events.jsonl` — append-only JSONL-лог, новые события дописываются в конец:
   `{"type":"task.done","title":"…","detail":"…","url":"https://… (issue/run/PR)",
   "received_at":"2026-12-11T10:00:00Z","source":"harness-core"}`. Консоль показывает
   последние `EVENT_FEED_LIMIT` (20) событий, новые сверху, со ссылкой на issue/run/PR,
   временем `received_at` и источником.
-- `data/modules.json` — реестр независимых модулей-репозиториев:
-  `{"name":"harness-console","kind":"console","enabled":true,
+- `modules.json` (в корне fah-connection) — реестр независимых модулей. Поддержаны
+  обе формы: UI-массив `[{"name":"harness-console","kind":"console","enabled":true,
   "healthcheck":"https://…","repo":"owner/name","readme":"README.md",
-  "entrypoint":"src/main.tsx"}`. Для каждого модуля показывается статус
-  «включён/отключён» (отсутствие `enabled` = включён), ссылки на репозиторий,
-  README, entrypoint и healthcheck; отключённый или битый модуль отображается
-  со статусом и не ломает страницу.
+  "entrypoint":"src/main.tsx"}]` и объект fah-connection
+  `{"version":1,"modules":[{"name":"console","kind":"ui","entrypoint":"fah_connection.console:consume",
+  "healthcheck":"fah_connection.console:healthcheck","enabled":true}]}`. Для каждого
+  модуля показывается статус «включён/отключён» (отсутствие `enabled` = включён),
+  ссылки на репозиторий, README, entrypoint и healthcheck; Python-идентификаторы
+  `package.module:function` в file-URL не превращаются. Отключённый или битый
+  модуль отображается со статусом и не ломает страницу.
 
-Хранилище ищется по кандидатам `EVENT_BUS_BASE_URL_CANDIDATES` (raw main-ветки
-`harness-core`, затем GitHub Pages репозитория): первое успешное чтение выигрывает,
-как в `RUNBOOK_PATH_CANDIDATES`. Ответ 404 от всех кандидатов означает «шина пока
-ничего не публиковала» — это пустое состояние, а не ошибка. Обновление: вручную по
-кнопке «Обновить» и автоматически раз в `EVENT_BUS_REFRESH_INTERVAL_MS` (60 с).
+Хранилище ищется по кандидатам: для ленты `EVENT_BUS_BASE_URL_CANDIDATES`
+(raw main-ветки `data/`, затем GitHub Pages), для реестра
+`MODULE_REGISTRY_BASE_URL_CANDIDATES` (raw main-ветки, затем Pages): первое
+успешное чтение выигрывает, как в `RUNBOOK_PATH_CANDIDATES`. Ответ 404 от всех
+кандидатов означает «шина пока ничего не публиковала» — это пустое состояние, а
+не ошибка. Обновление: вручную по кнопке «Обновить» и автоматически раз в
+`EVENT_BUS_REFRESH_INTERVAL_MS` (60 с).
 
 Изоляция ошибок та же, что у дашборда: 403/500/сеть и malformed-файл дают явный
 error state внутри своего блока (лента и реестр независимы), остальная страница
@@ -105,8 +111,8 @@ error state внутри своего блока (лента и реестр н�
 пустая лента. Не-https `url` и непарсящиеся даты отбрасываются по одному полю,
 событие остаётся.
 
-Публикация самих файлов `data/events.jsonl` и `data/modules.json` — обязанность
-шины в `harness-core` (родительская задача P8): до публикации консоль показывает
+Публикация самих файлов `data/events.jsonl` и `modules.json` — обязанность
+шины в `fah-connection` (родительская задача P8): до публикации консоль показывает
 пустые состояния, после — реальные события daily/publish и реестр модулей. Живая
 проверка UI на проде возможна только после merge+deploy (external verifier).
 
@@ -175,22 +181,28 @@ manage/repo-new), `done` (репозиторий создан — ссылка �
 бизнес-логика dispatch/publish в JS не дублируется:
 
 - **История** последних 15 прогонов `core / dispatch`, `core / publish` и
-  `work / agent`: статус/conclusion, время, ссылка на run и target/issue,
-  распознанные из `display_title` (`console #66`, `[console] …`, `#66`).
-  Репозитории workflow берутся из target-манифестов алиасов `core` и `work`
-  (плюс `harness-core` как кандидат), а сами workflow ищутся точным совпадением
-  имени через `GET /actions/workflows` — пути и id файлов не хардкодятся.
+  `work / agent`: для каждого resolved workflow запрашивается свой
+  `GET /actions/workflows/{id}/runs`, поэтому занятый workflow не вытесняет
+  прогоны остальных с одной общей страницы. Показываются статус/conclusion,
+  время, ссылка на run и target/issue из `display_title` (`console #66`,
+  `[console] …`, `#66`, `issue-42`). Репозитории workflow берутся из
+  target-манифестов алиасов `core` и `work` (плюс `harness-core` как кандидат);
+  недоступный манифест даёт явную ошибку каталога, а не тихий частичный список.
 - **Ручной запуск** `core / dispatch`, `core / publish` и `work / test-user`
   через `workflow_dispatch` на default branch. Поля формы читаются из
-  live-файла workflow (`workflow_dispatch.inputs`); если файл недоступен или не
-  парсится, используется базовая схема (`target`, `issue`, для publish ещё
-  `run_id`) с явной note. Ответ GitHub на неподходящие inputs (422) показывается
-  текстом, а не маскируется под успех.
+  live-файла workflow (`workflow_dispatch.inputs`, включая boolean/choice);
+  если файл недоступен или не парсится, используется fallback-схема,
+  синхронизированная с живыми workflow, с явной note и обязательным
+  подтверждением оператора перед запуском. Payload берёт effective-значения
+  (введённое или default). Ответ GitHub на неподходящие inputs (422)
+  показывается текстом, а не маскируется под успех.
 - **Отмена** активного прогона (`queued`/`in_progress`) через
   `POST /actions/runs/{id}/cancel`; 409 «уже завершён» и ошибки прав видны явно.
 - **Retry** выполняется комментарием `/harness retry` к задаче из
   `display_title` — запускается существующий контур харнеса, ничего нового
-  консоль не выдумывает.
+  консоль не выдумывает. Кнопка предлагается только для `workflow_dispatch`
+  прогонов со строгим известным run-name (`agent <target> issue-<N>`), а не для
+  любого `#N`: иначе retry мог бы уйти не в ту задачу.
 - **Только оператор**: права определяются по `GET /repos/free-autonomy-harness/harness-core`
   (`permissions.push`/`admin`) для OAuth-токена текущей сессии. Не-оператор видит
   историю, но кнопки действий скрыты с объяснением; GitHub остаётся источником
