@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import workManifestSource from '../targets/work.yml?raw';
+import { parseTargetManifest } from './dashboard';
 import {
   AUDIT_COMMENT_MARKER,
   AUDIT_ISSUE_NUMBER,
@@ -519,6 +521,56 @@ describe('loadWorkflowCatalog', () => {
     expect(result.workflows.map((item) => item.key)).toEqual(['dispatch']);
     expect(result.notes.some((note) => note.includes('work'))).toBe(true);
     expect(result.notes.some((note) => note.includes(WORKFLOW_NAMES.agent))).toBe(true);
+  });
+});
+
+describe('work target manifest', () => {
+  it('targets/work.yml парсится и work / agent резолвится в harness-work', async () => {
+    const project = parseTargetManifest(workManifestSource, 'work');
+    expect(project).toMatchObject({
+      alias: 'work',
+      repo: 'free-autonomy-harness/harness-work',
+    });
+    expect(project.liveUrl).toBeNull();
+
+    const result = await loadWorkflowCatalog('token', {
+      fetchImpl: async (input: RequestInfo | URL) => {
+        const url = new URL(String(input));
+        if (url.pathname === `/repos/${CORE_REPO}/contents/targets/core.yml`) {
+          return text('alias: core\nrepo: free-autonomy-harness/harness-core\n');
+        }
+        if (url.pathname === `/repos/${CORE_REPO}/contents/targets/work.yml`) {
+          return text(workManifestSource);
+        }
+        if (url.pathname === `/repos/${CORE_REPO}/actions/workflows`) {
+          return json({
+            workflows: [
+              { id: 101, name: WORKFLOW_NAMES.dispatch, path: '.github/workflows/dispatch.yml', state: 'active' },
+              { id: 102, name: WORKFLOW_NAMES.publish, path: '.github/workflows/publish.yml', state: 'active' },
+            ],
+          });
+        }
+        if (url.pathname === `/repos/${project.repo}/actions/workflows`) {
+          return json({
+            workflows: [
+              { id: 201, name: WORKFLOW_NAMES.agent, path: '.github/workflows/agent.yml', state: 'active' },
+              { id: 202, name: WORKFLOW_NAMES.testUser, path: '.github/workflows/test-user.yml', state: 'active' },
+            ],
+          });
+        }
+        throw new Error(`unexpected URL ${url.toString()}`);
+      },
+    });
+
+    expect(result.notes).toEqual([]);
+    expect(result.workflows.find((item) => item.key === 'agent')).toMatchObject({
+      name: WORKFLOW_NAMES.agent,
+      repo: 'free-autonomy-harness/harness-work',
+    });
+    expect(result.workflows.find((item) => item.key === 'testUser')).toMatchObject({
+      name: WORKFLOW_NAMES.testUser,
+      repo: 'free-autonomy-harness/harness-work',
+    });
   });
 });
 

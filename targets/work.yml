@@ -1,0 +1,17 @@
+# Target `work`: воркер агентов FAH (workflow `work / agent` и `work / test-user`).
+# Консоль резолвит workflow по alias из target-манифеста (src/runs.ts,
+# WORKFLOW_SOURCE_ALIASES): без work-манифеста история agent не грузится,
+# а форма запуска остаётся на fallback-схеме.
+alias: work
+repo: free-autonomy-harness/harness-work
+branch: main
+# Воркер агентов: python + Docker, Pages-деплоя нет.
+mode: python
+require_native_ci: true
+require_external_verify: true
+verify:
+  - name: unit-tests
+    run: |
+      python -m pip install -r requirements.txt
+      bash tests/test_runner.sh
+    timeout_seconds: 600
