@@ -1,6 +1,12 @@
-export const REPOSITORY_NAME_PATTERN = /^harness-[a-z0-9_-]+$/;
+/**
+ * Slug имени нового репозитория — зеркало AUTO_SLUG_RE из core/scripts/dispatch.py:
+ * произвольное имя без обязательного префикса `harness-`/`fah-` (build_repo_name
+ * использует его как есть). Подчёркивания core превращает в дефисы, поэтому
+ * принимаем только дефисы — заявленное имя совпадает с созданным.
+ */
+export const REPOSITORY_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{1,30}$/;
 export const REPOSITORY_TEMPLATES = ['vite', 'leaf'] as const;
-export const MAX_REPOSITORY_NAME_LENGTH = 100;
+export const MAX_REPOSITORY_NAME_LENGTH = 31;
 export const MAX_REPOSITORY_DESCRIPTION_LENGTH = 280;
 
 const CREATE_ISSUE_URL = 'https://api.github.com/repos/free-autonomy-harness/fah-core/issues';
@@ -54,10 +60,8 @@ export interface CreateRepositoryTaskOptions {
 
 export function validateRepositoryName(name: string): string | null {
   if (!REPOSITORY_NAME_PATTERN.test(name)) {
-    return 'Имя должно быть в формате harness-<slug>; slug: только a-z, 0-9, дефис и подчёркивание.';
-  }
-  if (name.length > MAX_REPOSITORY_NAME_LENGTH) {
-    return `Имя репозитория не должно превышать ${MAX_REPOSITORY_NAME_LENGTH} символов.`;
+    return 'Имя — slug 2–31 символа: только a-z, 0-9 и дефис, начинается с буквы или цифры. ' +
+      'Префикс harness- не обязателен; подчёркивания замените на дефис.';
   }
   return null;
 }
@@ -79,7 +83,13 @@ export function validateRepositoryTask(
   return errors;
 }
 
-/** Детерминированная create_repo-команда: labels для запуска не нужны. */
+/**
+ * Детерминированный текст заявки: фраза-маркер create_repo + имя в коде +
+ * явная целая строка `template: …` (обязательна, без неё triage вернёт
+ * уточнение). Запуск задачи делает triage харнеса по labels (target:<alias>,
+ * harness:task и т.п.), которые он вешает сам; создание репозитория —
+ * доверенный workflow manage/repo-new, а не консоль и не браузер.
+ */
 export function buildCreateRepoIssue(input: RepositoryTaskInput): CreateRepoIssuePayload {
   const body = [
     `создай репо \`${input.name}\``,
