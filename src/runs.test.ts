@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from 'vitest';
-import workManifestSource from '../targets/work.yml?raw';
 import { parseTargetManifest } from './dashboard';
 import {
   AUDIT_COMMENT_MARKER,
@@ -524,9 +523,33 @@ describe('loadWorkflowCatalog', () => {
   });
 });
 
+// Зеркало реального манифеста: free-autonomy-harness/harness-core:targets/work.yml
+// (добавлен PR#256). Консоль в проде читает target-манифесты из harness-core через
+// contents API, поэтому тест не должен зависеть от локальной копии в консоли:
+// мок отдаёт ожидаемое содержимое core-манифеста, и любая правка в core,
+// не отражённая здесь, видна как расхождение константы с реальностью.
+const WORK_TARGET_MANIFEST_MIRROR = `# Воркер harness'а (fah-work): AI-цепочка моделей, патч артефактом.
+# Манифест нужен core, потому что консоль резолвит target-манифесты из
+# harness-core через contents API; локальный манифест в work — только эталон.
+alias: work
+repo: free-autonomy-harness/harness-work
+branch: main
+require_native_ci: true
+require_external_verify: true
+# Python-воркер: режим добавляет compile/tests/artefacts/secrets к проверкам.
+mode: python
+verify:
+  - name: unit-tests
+    # Штатный вход work-репо: зависимости + bash-раннер поверх unittest.
+    run: |
+      pip install -r requirements.txt
+      bash tests/test_runner.sh
+    timeout_seconds: 600
+`;
+
 describe('work target manifest', () => {
-  it('targets/work.yml парсится и work / agent резолвится в harness-work', async () => {
-    const project = parseTargetManifest(workManifestSource, 'work');
+  it('зеркало core/targets/work.yml парсится и work / agent резолвится в harness-work', async () => {
+    const project = parseTargetManifest(WORK_TARGET_MANIFEST_MIRROR, 'work');
     expect(project).toMatchObject({
       alias: 'work',
       repo: 'free-autonomy-harness/harness-work',
@@ -540,7 +563,7 @@ describe('work target manifest', () => {
           return text('alias: core\nrepo: free-autonomy-harness/harness-core\n');
         }
         if (url.pathname === `/repos/${CORE_REPO}/contents/targets/work.yml`) {
-          return text(workManifestSource);
+          return text(WORK_TARGET_MANIFEST_MIRROR);
         }
         if (url.pathname === `/repos/${CORE_REPO}/actions/workflows`) {
           return json({
