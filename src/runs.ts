@@ -202,6 +202,36 @@ export function parseRunTargetIssue(displayTitle: string): { target: string | nu
   return { target, issue };
 }
 
+/**
+ * Достаёт номер задачи из head-ветки прогона: харнес создаёт ветки вида
+ * «harness/issue-<N>-…». Это fallback, когда display_title не содержит
+ * номера (dispatch/publish называют прогон без «#N»).
+ */
+export function parseRunIssueFromBranch(branch: string): number | null {
+  const match = /(?:^|[/_.\s])issue[-_/]?(\d+)(?=$|[-_/.\s])/i.exec(branch.trim());
+  if (match === null) return null;
+  const issue = Number(match[1]);
+  return Number.isInteger(issue) && issue > 0 ? issue : null;
+}
+
+/** Номер задачи из метаданных run: head_branch, затем pull_requests[].head.ref. */
+function parseRunIssueFromMetadata(payload: Record<string, unknown>): number | null {
+  if (typeof payload.head_branch === 'string') {
+    const fromBranch = parseRunIssueFromBranch(payload.head_branch);
+    if (fromBranch !== null) return fromBranch;
+  }
+  if (Array.isArray(payload.pull_requests)) {
+    for (const entry of payload.pull_requests) {
+      if (!isRecord(entry) || !isRecord(entry.head)) continue;
+      const ref = entry.head.ref;
+      if (typeof ref !== 'string') continue;
+      const fromRef = parseRunIssueFromBranch(ref);
+      if (fromRef !== null) return fromRef;
+    }
+  }
+  return null;
+}
+
 /** Терпеливый маппер одного run из GET /actions/runs; null — malformed запись. */
 export function mapWorkflowRun(payload: unknown, repo: string): RunRecord | null {
   if (!isRecord(payload)) return null;
@@ -226,7 +256,9 @@ export function mapWorkflowRun(payload: unknown, repo: string): RunRecord | null
   const conclusion =
     typeof payload.conclusion === 'string' && payload.conclusion !== '' ? payload.conclusion : null;
   const displayTitle = typeof payload.display_title === 'string' ? payload.display_title.trim() : '';
-  const { target, issue } = parseRunTargetIssue(displayTitle);
+  const fromTitle = parseRunTargetIssue(displayTitle);
+  // Приоритет у display_title; branch/PR-метаданные — только fallback.
+  const issue = fromTitle.issue ?? parseRunIssueFromMetadata(payload);
   return {
     id,
     runNumber: typeof payload.run_number === 'number' && payload.run_number > 0 ? payload.run_number : 0,
@@ -235,7 +267,7 @@ export function mapWorkflowRun(payload: unknown, repo: string): RunRecord | null
     status,
     conclusion,
     displayTitle: displayTitle !== '' ? displayTitle : name,
-    target,
+    target: fromTitle.target,
     issue,
     htmlUrl,
     createdAt,
