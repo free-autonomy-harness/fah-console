@@ -3,6 +3,7 @@ import type { FormEvent } from 'react';
 import {
   createRepositoryTask,
   MAX_REPOSITORY_DESCRIPTION_LENGTH,
+  MAX_REPOSITORY_NAME_LENGTH,
   REPOSITORY_TEMPLATES,
 } from '../repositoryTasks';
 import type {
@@ -37,7 +38,7 @@ export function CreateRepositoryForm({
   onClose,
   onRepositoryCreated,
 }: CreateRepositoryFormProps) {
-  const [name, setName] = useState('harness-');
+  const [name, setName] = useState('');
   const [template, setTemplate] = useState<RepositoryTemplate>('vite');
   const [description, setDescription] = useState('');
   const [fieldErrors, setFieldErrors] = useState<RepositoryTaskValidationErrors>({});
@@ -82,8 +83,10 @@ export function CreateRepositoryForm({
         </p>
       )}
       <p className="repository-intro">
-        Консоль создаст issue в <code>free-autonomy-harness/harness-core</code>.
-        Харнес запустится по тексту <code>create_repo</code>, а не по labels;
+        Консоль создаёт issue в <code>free-autonomy-harness/harness-core</code>.
+        Дальше его разбирает triage харнеса: он вешает labels и запускает задачу,
+        а репозиторий создаёт доверенный workflow <code>manage/repo-new</code>.
+        Текст <code>create_repo</code> в теле — только маркер для triage;
         прямого создания репозитория из браузера нет.
       </p>
       <form className="repository-form" onSubmit={(event) => void handleSubmit(event)} noValidate>
@@ -99,24 +102,24 @@ export function CreateRepositoryForm({
                 setFieldErrors((current) => ({ ...current, name: undefined }));
                 resetResult();
               }}
-              placeholder="harness-my-project"
+              placeholder="my-project"
               autoComplete="off"
               autoFocus
               spellCheck={false}
-              maxLength={100}
+              maxLength={MAX_REPOSITORY_NAME_LENGTH}
               aria-invalid={fieldErrors.name !== undefined}
               aria-describedby={fieldErrors.name === undefined ? 'repository-name-hint' : 'repository-name-error'}
               disabled={submission.status === 'submitting'}
             />
             <span id="repository-name-hint" className="field-hint">
-              После harness-: только a-z, 0-9, дефис и подчёркивание.
+              Slug 2–31 символа: a-z, 0-9 и дефис. Префикс harness- не обязателен.
             </span>
             {fieldErrors.name !== undefined && (
               <span id="repository-name-error" className="field-error">{fieldErrors.name}</span>
             )}
           </label>
           <label htmlFor="repository-template">
-            Target
+            Template
             <select
               id="repository-template"
               name="template"
@@ -126,12 +129,18 @@ export function CreateRepositoryForm({
                 setFieldErrors((current) => ({ ...current, template: undefined }));
                 resetResult();
               }}
+              aria-invalid={fieldErrors.template !== undefined}
+              aria-describedby={fieldErrors.template === undefined ? 'repository-template-hint' : undefined}
               disabled={submission.status === 'submitting'}
             >
               {REPOSITORY_TEMPLATES.map((option) => (
                 <option key={option} value={option}>{option}</option>
               ))}
             </select>
+            <span id="repository-template-hint" className="field-hint">
+              Обязателен: vite — target-репо под задачу; leaf — служебный лист,
+              его triage через обычную ветку не создаёт и вернёт уточнение.
+            </span>
             {fieldErrors.template !== undefined && (
               <span className="field-error">{fieldErrors.template}</span>
             )}
