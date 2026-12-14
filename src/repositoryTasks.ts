@@ -3,7 +3,7 @@ export const REPOSITORY_TEMPLATES = ['vite', 'leaf'] as const;
 export const MAX_REPOSITORY_NAME_LENGTH = 100;
 export const MAX_REPOSITORY_DESCRIPTION_LENGTH = 280;
 
-const CREATE_ISSUE_URL = 'https://api.github.com/repos/free-autonomy-harness/harness-core/issues';
+const CREATE_ISSUE_URL = 'https://api.github.com/repos/free-autonomy-harness/fah-core/issues';
 const FUTURE_REPOSITORY_URL = 'https://github.com/free-autonomy-harness/';
 
 export type RepositoryTemplate = (typeof REPOSITORY_TEMPLATES)[number];
@@ -95,7 +95,7 @@ export function buildCreateRepoIssue(input: RepositoryTaskInput): CreateRepoIssu
 }
 
 /**
- * Создаёт только issue в harness-core OAuth-токеном пользователя.
+ * Создаёт только issue в fah-core OAuth-токеном пользователя.
  * Прямого вызова repo-new или API создания репозитория здесь нет.
  */
 export async function createRepositoryTask(
@@ -197,7 +197,7 @@ function malformedIssueResponse(): CreateRepositoryTaskResult {
   return {
     ok: false,
     kind: 'response',
-    message: 'GitHub не подтвердил создание issue: в ответе нет номера и ссылки. Проверьте harness-core перед повторной отправкой.',
+    message: 'GitHub не подтвердил создание issue: в ответе нет номера и ссылки. Проверьте fah-core перед повторной отправкой.',
   };
 }
 

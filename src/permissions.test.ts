@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ownsEntry, permissionsFor, scopeList } from './permissions';
+import { missingScopes, ownsEntry, permissionsFor, scopeList } from './permissions';
 import type { Session } from './auth/types';
 
 const session: Session = {
@@ -58,5 +58,20 @@ describe('scopeList', () => {
   it('пустая строка даёт пустой список', () => {
     expect(scopeList('')).toEqual([]);
     expect(scopeList('  ,  ')).toEqual([]);
+  });
+});
+
+describe('missingScopes', () => {
+  it('пустой список, когда все scope выданы (разделители: пробелы и запятые)', () => {
+    expect(missingScopes('read:user, public_repo, repo', ['repo'])).toEqual([]);
+    expect(missingScopes('read:user public_repo repo', ['read:user', 'public_repo', 'repo'])).toEqual([]);
+  });
+
+  it('возвращает недостающие scope в исходном порядке', () => {
+    expect(missingScopes('read:user public_repo', ['read:user', 'repo', 'public_repo', 'workflow'])).toEqual([
+      'repo',
+      'workflow',
+    ]);
+    expect(missingScopes('', ['repo'])).toEqual(['repo']);
   });
 });

@@ -23,7 +23,7 @@ function jsonResponse(payload: unknown, status = 201): Response {
 function createdIssue(number = 101): Record<string, unknown> {
   return {
     number,
-    html_url: `https://github.com/free-autonomy-harness/harness-core/issues/${number}`,
+    html_url: `https://github.com/free-autonomy-harness/fah-core/issues/${number}`,
   };
 }
 
@@ -76,7 +76,7 @@ describe('repository task validation and deterministic body', () => {
 });
 
 describe('createRepositoryTask', () => {
-  it('создаёт только issue в harness-core OAuth-токеном пользователя', async () => {
+  it('создаёт только issue в fah-core OAuth-токеном пользователя', async () => {
     const fetchImpl = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
       jsonResponse(createdIssue()),
     );
@@ -85,13 +85,13 @@ describe('createRepositoryTask', () => {
     expect(result).toEqual({
       ok: true,
       issueNumber: 101,
-      issueUrl: 'https://github.com/free-autonomy-harness/harness-core/issues/101',
+      issueUrl: 'https://github.com/free-autonomy-harness/fah-core/issues/101',
       repositoryName: 'harness-shop_front-2',
       repositoryUrl: 'https://github.com/free-autonomy-harness/harness-shop_front-2',
     });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     const [url, init] = fetchImpl.mock.calls[0] ?? [];
-    expect(String(url)).toBe('https://api.github.com/repos/free-autonomy-harness/harness-core/issues');
+    expect(String(url)).toBe('https://api.github.com/repos/free-autonomy-harness/fah-core/issues');
     expect(init?.method).toBe('POST');
     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer oauth-user-token');
     expect(String(url)).not.toContain('oauth-user-token');

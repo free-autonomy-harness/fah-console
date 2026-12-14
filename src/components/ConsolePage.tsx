@@ -15,7 +15,7 @@ import { RunsSection } from './RunsSection';
 interface ConsolePageProps {
   session: Session;
   onSignOut: () => void;
-  /** Повторный вход с операторским scope через Device Flow. */
+  /** Повторный вход с операторским scope (web flow; Device Flow — запасной вариант). */
   onOperatorReauth: () => void;
 }
 
@@ -145,7 +145,7 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
           <div>
             <p className="eyebrow">GitHub · OAuth-сессия</p>
             <h2 id="dashboard-title">Проекты и задачи FAH</h2>
-            <p>Манифесты targets и задачи harness-core, загруженные через вашу OAuth-сессию.</p>
+            <p>Манифесты targets и задачи fah-core, загруженные через вашу OAuth-сессию.</p>
           </div>
           <div className="dashboard-actions">
             {!repositoryFormOpen && (
@@ -194,7 +194,7 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
               </div>
               {completed.length === 0 ? (
                 <p className="empty-state">
-                  Выполненные задачи не найдены или данные harness-core сейчас недоступны.
+                  Выполненные задачи не найдены или данные fah-core сейчас недоступны.
                 </p>
               ) : (
                 <ol className="recent-list">

@@ -5,7 +5,8 @@ import { ConsolePage } from './components/ConsolePage';
 import { LoginPage } from './components/LoginPage';
 import { loadOAuthConfig } from './auth/appConfig';
 import { OPERATOR_OAUTH_SCOPE } from './auth/oauth';
-import { parseOAuthCallback } from './auth/webFlow';
+import { chooseLoginFlow } from './auth/loginFlow';
+import { parseOAuthCallback, startWebFlowLogin } from './auth/webFlow';
 import { useSession } from './auth/useSession';
 import type { OAuthAppConfig, Session } from './auth/types';
 
@@ -14,7 +15,7 @@ type View =
   | { kind: 'login' }
   /** Возврат из GitHub с ?code=…&state=…: завершение Authorization Code Flow. */
   | { kind: 'callback'; config: OAuthAppConfig | null }
-  /** Повторный вход оператора через Device Flow (scope с repo). */
+  /** Запасной повторный вход оператора через Device Flow (scope с repo). */
   | { kind: 'device'; config: OAuthAppConfig | null; scope: string }
   | { kind: 'console' };
 
@@ -42,17 +43,22 @@ export function App() {
   );
 
   const handleDeviceCancel = useCallback((): void => {
-    // Device Flow остался только для повторного входа оператора: он начинается
-    // из консоли, поэтому отмена возвращает в консоль (или на вход без сессии).
+    // Device Flow остался только запасным вариантом повторного входа оператора:
+    // он начинается из консоли, поэтому отмена возвращает в консоль (или на вход).
     setView(session !== null ? { kind: 'console' } : { kind: 'login' });
   }, [session]);
 
   const startOperatorReauth = useCallback((): void => {
-    setView({
-      kind: 'device',
-      config: loadOAuthConfig(),
-      scope: OPERATOR_OAUTH_SCOPE,
-    });
+    const config = loadOAuthConfig();
+    // Основной путь — web flow через серверный обменный endpoint: браузер
+    // редиректится на github.com/login/oauth/authorize с операторским scope
+    // (read:user public_repo repo). Device Flow — только явный запасной вариант:
+    // браузерные запросы к github.com/login/device/code падают с «Failed to fetch» (CORS).
+    if (chooseLoginFlow(config) === 'web' && config !== null) {
+      const started = startWebFlowLogin(config, { scope: OPERATOR_OAUTH_SCOPE });
+      if (started.ok) return;
+    }
+    setView({ kind: 'device', config, scope: OPERATOR_OAUTH_SCOPE });
   }, []);
 
   const handleSignOut = (): void => {

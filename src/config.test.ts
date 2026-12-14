@@ -9,13 +9,13 @@ import {
 
 describe('app config', () => {
   it('использует base path GitHub Pages', () => {
-    expect(BASE_PATH).toBe('/harness-console/');
+    expect(BASE_PATH).toBe('/fah-console/');
     expect(BASE_PATH.startsWith('/')).toBe(true);
     expect(BASE_PATH.endsWith('/')).toBe(true);
   });
 
   it('содержит корректное имя приложения', () => {
-    expect(APP_NAME).toBe('harness-console');
+    expect(APP_NAME).toBe('fah-console');
   });
 
   it('хранилище шины: только https-кандидаты с хвостом-каталогом и контрактные имена файлов', () => {

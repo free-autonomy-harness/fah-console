@@ -12,7 +12,7 @@ import { parseTargetManifest } from './dashboard';
 const GITHUB_API_URL = 'https://api.github.com';
 
 /** Репозиторий задач harness: issues, retry-комментарии и audit-дневник. */
-export const CORE_REPO = 'free-autonomy-harness/harness-core';
+export const CORE_REPO = 'free-autonomy-harness/fah-core';
 
 /** Audit-дневник harness (issue, в который консоль пишет каждое действие). */
 export const AUDIT_ISSUE_NUMBER = 15;
@@ -526,7 +526,7 @@ export async function loadOperatorStatus(
     const isOperator = permissions.push === true || permissions.admin === true;
     const note = isOperator
       ? null
-      : 'Действия доступны только оператору с push-доступом к harness-core; история остаётся видимой.';
+      : 'Действия доступны только оператору с push-доступом к fah-core; история остаётся видимой.';
     return { isOperator, defaultBranch, note };
   } catch (cause) {
     if (isAbort(cause)) throw cause;
@@ -707,7 +707,7 @@ export async function cancelWorkflowRun(
 }
 
 /**
- * Комментарий к задаче harness-core: retry («/harness retry») или audit
+ * Комментарий к задаче fah-core: retry («/harness retry») или audit
  * (issue #15). Возвращает ссылку на созданный комментарий.
  */
 export async function postIssueComment(
@@ -770,7 +770,7 @@ function githubActionFailure(status: number, responseText: string): WorkflowActi
       ok: false,
       kind: 'github',
       status,
-      message: `Нет прав на действие (403): нужен push-доступ оператора к harness-core (Actions: write).${detail !== '' ? ` GitHub: ${detail}` : ''}`,
+      message: `Нет прав на действие (403): нужен push-доступ оператора к fah-core (Actions: write).${detail !== '' ? ` GitHub: ${detail}` : ''}`,
     };
   }
   if (status === 404) {

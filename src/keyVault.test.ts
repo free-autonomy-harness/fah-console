@@ -6,6 +6,7 @@ import {
   describeKeyAction,
   hasScope,
   isOperatorLogin,
+  isScopePermissionFailure,
   KEY_SLOTS_VARIABLE,
   keySlotSecretName,
   loadKeyVaultState,
@@ -100,6 +101,31 @@ const auditRoute = (result: { status: number; body?: unknown } = { status: 201 }
       : jsonResponse({ message: 'Forbidden' }, result.status),
 });
 
+describe('isScopePermissionFailure (403 → нужен scope repo)', () => {
+  it('true только для permission/403', () => {
+    expect(isScopePermissionFailure({ kind: 'permission', status: 403 })).toBe(true);
+    expect(isScopePermissionFailure({ kind: 'permission' })).toBe(true);
+    expect(isScopePermissionFailure({ kind: 'permission', status: 401 })).toBe(false);
+    expect(isScopePermissionFailure({ kind: 'github', status: 403 })).toBe(false);
+    expect(isScopePermissionFailure({ kind: 'validation' })).toBe(false);
+    expect(isScopePermissionFailure({ kind: 'network' })).toBe(false);
+  });
+
+  it('rotate: 403 на public-key даёт permission-сбой, проходящий isScopePermissionFailure', async () => {
+    const { fetchImpl } = routerFetch([
+      { match: '/actions/secrets/public-key', respond: () => jsonResponse({ message: 'Forbidden' }, 403) },
+    ]);
+    const result = await performKeyAction(TOKEN, 'octo', { kind: 'rotate', secretName: 'NVIDIA_API_KEY_1', value: 'x'.repeat(10) }, { fetchImpl });
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.kind).toBe('permission');
+      expect(isScopePermissionFailure(result)).toBe(true);
+      expect(result.message).toContain('repo');
+      expect(result.steps).toEqual([]);
+    }
+  });
+});
+
 describe('сборка имён и валидация', () => {
   it('строит имена слотов из частей без литерала в исходнике', () => {
     expect(keySlotSecretName(1)).toBe(['N', 'VIDIA'].join('') + '_' + ['API', 'KEY'].join('_') + '_1');
@@ -143,6 +169,13 @@ describe('сборка имён и валидация', () => {
     expect(isOperatorLogin('anyone', [])).toBe(true);
     expect(isOperatorLogin('alice', ['alice'])).toBe(true);
     expect(isOperatorLogin('mallory', ['alice'])).toBe(false);
+  });
+
+  it('hasScope разбирает список scope через пробел и смешанные разделители', () => {
+    expect(hasScope('read:user public_repo repo', 'repo')).toBe(true);
+    expect(hasScope('read:user, public_repo repo', 'repo')).toBe(true);
+    expect(hasScope('read:user public_repo', 'repo')).toBe(false);
+    expect(hasScope('', 'repo')).toBe(false);
   });
 
   it('hasScope разбирает список scope через запятую', () => {

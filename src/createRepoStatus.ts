@@ -1,7 +1,7 @@
 import { extractTaskDetails } from './dashboard';
 
 const GITHUB_API_URL = 'https://api.github.com';
-const CORE_REPO = 'free-autonomy-harness/harness-core';
+const CORE_REPO = 'free-autonomy-harness/fah-core';
 const CORE_HTML_URL = `https://github.com/${CORE_REPO}`;
 const REPO_OWNER = 'free-autonomy-harness';
 const MAX_PAGES = 10;
@@ -220,10 +220,10 @@ function statusMessage(status: number, body: string): string {
     return 'GitHub не принял OAuth-сессию (401). Выйдите и войдите снова.';
   }
   if (status === 403) {
-    return 'GitHub ограничил доступ (403): нет прав на чтение harness-core или исчерпан лимит API.';
+    return 'GitHub ограничил доступ (403): нет прав на чтение fah-core или исчерпан лимит API.';
   }
   if (status === 404) {
-    return 'Issue не найдена (404): она могла быть удалена; проверьте harness-core вручную.';
+    return 'Issue не найдена (404): она могла быть удалена; проверьте fah-core вручную.';
   }
   const detail = body.trim();
   return detail === ''

@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
 
 /**
- * Дымовой браузерный тест console поверх `vite preview` (base /harness-console/).
+ * Дымовой браузерный тест console поверх `vite preview` (base /fah-console/).
  * GitHub API и OAuth-сторона Authorization Code Flow подменяются маршрутами
  * Playwright: реальные записи в секреты не выполняются, токен — фиктивный.
  * Мок состояния (какие секреты существуют, значение переменной слотов) ведётся
@@ -23,7 +23,7 @@ import { expect, test, type Locator, type Page, type Route } from '@playwright/t
  * guard no-client-secrets не видел канонический литерал в исходнике.
  */
 
-const REPO = 'free-autonomy-harness/harness-core';
+const REPO = 'free-autonomy-harness/fah-core';
 // Сравнивать нужно pathname (без origin): URL(route).pathname не содержит хост.
 const PATH = `/repos/${REPO}`;
 const SLOT_NAME_1 = ['N', 'VIDIA'].join('') + '_' + ['API', 'KEY'].join('_') + '_1';
@@ -36,17 +36,17 @@ const E2E_RENAME_VALUE = 'e2e-rename-value-abcde';
 // Хранилище шины (P8.1): публичные файлы events.jsonl / modules.json читаются
 // консолью без токена. Приложение пробует оба кандидата из src/config.ts
 // (raw main-ветки, затем Pages), поэтому в e2e мокаются оба хоста.
-const BUS_RAW_BASE = 'https://raw.githubusercontent.com/free-autonomy-harness/harness-core/main/data/';
-const BUS_PAGES_BASE = 'https://free-autonomy-harness.github.io/harness-core/data/';
+const BUS_RAW_BASE = 'https://raw.githubusercontent.com/free-autonomy-harness/fah-core/main/data/';
+const BUS_PAGES_BASE = 'https://free-autonomy-harness.github.io/fah-core/data/';
 
 function busEventLine(overrides: Record<string, unknown> = {}): string {
   return JSON.stringify({
     type: 'task.done',
     title: 'console: лента событий из шины',
     detail: 'Итог задачи опубликован в state-комментарии',
-    url: 'https://github.com/free-autonomy-harness/harness-core/issues/77',
+    url: 'https://github.com/free-autonomy-harness/fah-core/issues/77',
     received_at: '2026-12-11T10:00:00Z',
-    source: 'harness-core',
+    source: 'fah-core',
     ...overrides,
   });
 }
@@ -54,11 +54,11 @@ function busEventLine(overrides: Record<string, unknown> = {}): string {
 function busModulesBody(overrides: Record<string, unknown> = {}): string {
   return JSON.stringify([
     {
-      name: 'harness-console',
+      name: 'fah-console',
       kind: 'console',
       enabled: true,
-      healthcheck: 'https://free-autonomy-harness.github.io/harness-console/',
-      repo: 'free-autonomy-harness/harness-console',
+      healthcheck: 'https://free-autonomy-harness.github.io/fah-console/',
+      repo: 'free-autonomy-harness/fah-console',
       readme: 'README.md',
       entrypoint: 'src/main.tsx',
       ...overrides,
@@ -104,7 +104,7 @@ function targetListingBody(aliases: string[]): Array<Record<string, unknown>> {
 }
 
 function targetManifestBody(alias: string): string {
-  const repo = alias === 'fain' ? 'fain' : `harness-${alias}`;
+  const repo = alias === 'fain' ? 'fain' : `fah-${alias}`;
   const live =
     alias === 'fain' || alias === 'console'
       ? `deployment:\n  url: https://free-autonomy-harness.github.io/${repo}/\n`
@@ -128,15 +128,15 @@ const SESSION = {
 // endpoint (единственного держателя client_secret). Оба значения публичные.
 const EXCHANGE_URL = 'https://oauth-exchange.e2e.test/token';
 // Тот же адрес возврата, что у приложения в e2e (origin + base path).
-const REDIRECT_URI = 'http://localhost:4173/harness-console/';
+const REDIRECT_URI = 'http://localhost:4173/fah-console/';
 const OAUTH_CONFIG = {
   clientId: 'e2e-client-id',
   exchangeUrl: EXCHANGE_URL,
 };
 // Тот же ключ, что OAUTH_CONFIG_KEY + STORE_PREFIX в src/auth (литерал здесь,
 // чтобы тест не зависел от сборки приложения).
-const OAUTH_CONFIG_STORAGE_KEY = 'harness-console:oauth:app-config';
-const SESSION_STORAGE_KEY = 'harness-console:session';
+const OAUTH_CONFIG_STORAGE_KEY = 'fah-console:oauth:app-config';
+const SESSION_STORAGE_KEY = 'fah-console:session';
 
 // Два «живых» GitHub-аккаунта для сценария смены аккаунта: разные user id,
 // логины, токены и выданные scopes (у B дополнительно запрошен repo).
@@ -239,9 +239,9 @@ async function mockGithub(
         type: 'publish.daily',
         title: 'Ежедневный прогон шины',
         detail: 'publish завершён без ошибок',
-        url: 'https://github.com/free-autonomy-harness/harness-core/actions/runs/123',
+        url: 'https://github.com/free-autonomy-harness/fah-core/actions/runs/123',
         received_at: '2026-12-12T06:00:00Z',
-        source: 'harness-core',
+        source: 'fah-core',
       })].join('\n'),
       eventsStatus: options.bus?.eventsStatus ?? 200,
       modulesBody: options.bus?.modulesBody ?? busModulesBody(),
@@ -391,7 +391,7 @@ async function mockGithub(
       return fulfillJson(route, 200, {
         number: 777,
         state: createRepo.issueState ?? 'open',
-        title: 'create_repo: harness-console-e2e',
+        title: 'create_repo: fah-console-e2e',
         labels: (createRepo.labels ?? []).map((name) => ({ name })),
         html_url: `https://github.com/${REPO}/issues/777`,
       });
@@ -845,7 +845,7 @@ test('чек-лист «Что остаётся руками»: живой runbo
     .click();
   await expect(section.locator('.runbook-source')).toContainText('актуальных пунктов: 1 из 3');
   await expect(section.locator('.runbook-done > summary')).toHaveText('Выполненные (2)');
-  const marks = await page.evaluate(() => window.localStorage.getItem('harness-console:runbook-marks:42'));
+  const marks = await page.evaluate(() => window.localStorage.getItem('fah-console:runbook-marks:42'));
   expect(marks).not.toBeNull();
   expect(Object.values(JSON.parse(marks ?? '{}') as Record<string, string>)).toContain('done');
 
@@ -1012,7 +1012,7 @@ test('вход и смена аккаунта через web flow: хроник�
   await page.getByRole('button', { name: 'Добавить запись' }).click();
   await expect(page.locator('.chronicle-list')).toContainText('запись пользователя A');
   const chronicleA = await page.evaluate(() =>
-    window.localStorage.getItem('harness-console:chronicle:101'),
+    window.localStorage.getItem('fah-console:chronicle:101'),
   );
   expect(chronicleA).toContain('запись пользователя A');
 
@@ -1157,7 +1157,7 @@ const STATE_COMMENT_DONE =
   JSON.stringify({
     iteration: 3,
     finished: true,
-    summary: 'Репозиторий free-autonomy-harness/harness-console-e2e создан из template leaf',
+    summary: 'Репозиторий free-autonomy-harness/fah-console-e2e создан из template leaf',
     next: '',
   }) +
   '\n```';
@@ -1175,7 +1175,7 @@ test('create_repo: цепочка issue → харнес → ссылка на �
 
   await page.goto('/');
   await openCreateRepositoryForm(page);
-  await page.locator('#repository-name').fill('harness-console-e2e');
+  await page.locator('#repository-name').fill('fah-console-e2e');
   await page.locator('#repository-template').selectOption('leaf');
   await page.locator('#repository-description').fill('Тестовое репо для P6.2');
   await page.getByRole('button', { name: 'Создать репозиторий' }).click();
@@ -1184,13 +1184,13 @@ test('create_repo: цепочка issue → харнес → ссылка на �
   await expect(track).toBeVisible();
   await expect(track).toContainText('Репозиторий создан харнесом');
   await expect(
-    track.locator('a[href="https://github.com/free-autonomy-harness/harness-console-e2e"]'),
+    track.locator('a[href="https://github.com/free-autonomy-harness/fah-console-e2e"]'),
   ).toBeVisible();
 
   // Заявка ушла без labels, с детерминированным текстом create_repo.
   expect(mock.issuePosts).toHaveLength(1);
   expect(mock.issuePosts[0]?.labels).toBeUndefined();
-  expect(String(mock.issuePosts[0]?.body)).toContain('создай репо `harness-console-e2e`');
+  expect(String(mock.issuePosts[0]?.body)).toContain('создай репо `fah-console-e2e`');
   expect(String(mock.issuePosts[0]?.body)).toContain('template: leaf');
 });
 
@@ -1238,7 +1238,7 @@ test('create_repo: кнопка на карточке issue создаёт ре�
   await expect(form).toBeVisible();
   await expect(form).toContainText('target:console');
   await expect(form).toContainText('#180');
-  await page.locator('#repository-name').fill('harness-console-e2e');
+  await page.locator('#repository-name').fill('fah-console-e2e');
   await page.locator('#repository-template').selectOption('leaf');
   await page.locator('#repository-description').fill('Тестовое репо с карточки issue #180');
   await form.getByRole('button', { name: 'Создать репозиторий', exact: true }).click();
@@ -1253,10 +1253,10 @@ test('create_repo: кнопка на карточке issue создаёт ре�
   const newProject = cards.filter({ hasText: 'target:console-e2e' });
   await expect(newProject).toHaveCount(1);
   await expect(
-    newProject.locator('a[href="https://github.com/free-autonomy-harness/harness-console-e2e"]'),
+    newProject.locator('a[href="https://github.com/free-autonomy-harness/fah-console-e2e"]'),
   ).toBeVisible();
   expect(mock.issuePosts).toHaveLength(1);
-  expect(String(mock.issuePosts[0]?.body)).toContain('создай репо `harness-console-e2e`');
+  expect(String(mock.issuePosts[0]?.body)).toContain('создай репо `fah-console-e2e`');
   expect(String(mock.issuePosts[0]?.body)).toContain('template: leaf');
   expect(pageErrors).toEqual([]);
 });
@@ -1282,7 +1282,7 @@ test('create_repo: блокировка харнесом показываетс�
 
   await page.goto('/');
   await openCreateRepositoryForm(page);
-  await page.locator('#repository-name').fill('harness-console-e2e');
+  await page.locator('#repository-name').fill('fah-console-e2e');
   await page.locator('#repository-template').selectOption('leaf');
   await page.locator('#repository-description').fill('Тестовое репо для P6.2');
   await page.getByRole('button', { name: 'Создать репозиторий' }).click();
@@ -1292,7 +1292,7 @@ test('create_repo: блокировка харнесом показываетс�
   const failure = track.locator('.repository-error');
   await expect(failure).toContainText('Харнес остановился с ошибкой');
   await expect(failure).toContainText('HARNESS_AUTOCREATE_REPOS');
-  await expect(track.locator('a[href="https://github.com/free-autonomy-harness/harness-console-e2e"]')).toHaveCount(0);
+  await expect(track.locator('a[href="https://github.com/free-autonomy-harness/fah-console-e2e"]')).toHaveCount(0);
 });
 
 test('create_repo: 422 от GitHub при создании issue — честная ошибка без ложного успеха', async ({ page }) => {
@@ -1310,7 +1310,7 @@ test('create_repo: 422 от GitHub при создании issue — честн�
 
   await page.goto('/');
   await openCreateRepositoryForm(page);
-  await page.locator('#repository-name').fill('harness-console-e2e');
+  await page.locator('#repository-name').fill('fah-console-e2e');
   await page.locator('#repository-template').selectOption('leaf');
   await page.locator('#repository-description').fill('Тестовое репо для P6.2');
   await page.getByRole('button', { name: 'Создать репозиторий' }).click();
@@ -1334,25 +1334,25 @@ test('шина: лента событий и реестр модулей вид�
   await expect(events.first()).toContainText('publish.daily');
   await expect(events.first()).toContainText('Ежедневный прогон шины');
   await expect(
-    events.first().locator('a[href="https://github.com/free-autonomy-harness/harness-core/actions/runs/123"]'),
+    events.first().locator('a[href="https://github.com/free-autonomy-harness/fah-core/actions/runs/123"]'),
   ).toBeVisible();
-  await expect(events.nth(1)).toContainText('harness-core');
+  await expect(events.nth(1)).toContainText('fah-core');
 
   // Реестр: включённый модуль со ссылками README/entrypoint/healthcheck…
   const modules = bus.locator('.module-list .module-item');
   await expect(modules).toHaveCount(2);
-  await expect(modules.nth(0)).toContainText('harness-console');
+  await expect(modules.nth(0)).toContainText('fah-console');
   await expect(modules.nth(0).locator('.bus-status')).toHaveText('включён');
   await expect(
-    modules.nth(0).locator('a[href="https://github.com/free-autonomy-harness/harness-console/blob/HEAD/README.md"]'),
+    modules.nth(0).locator('a[href="https://github.com/free-autonomy-harness/fah-console/blob/HEAD/README.md"]'),
   ).toContainText('README');
   await expect(
     modules
       .nth(0)
-      .locator('a[href="https://github.com/free-autonomy-harness/harness-console/blob/HEAD/src/main.tsx"]'),
+      .locator('a[href="https://github.com/free-autonomy-harness/fah-console/blob/HEAD/src/main.tsx"]'),
   ).toContainText('entrypoint');
   await expect(
-    modules.nth(0).locator('a[href^="https://free-autonomy-harness.github.io/harness-console/"]'),
+    modules.nth(0).locator('a[href^="https://free-autonomy-harness.github.io/fah-console/"]'),
   ).toContainText('healthcheck');
 
   // …и отключённый модуль отображается со статусом, страница не падает.

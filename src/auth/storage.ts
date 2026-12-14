@@ -70,7 +70,7 @@ function safeWebStore(lookup: () => Storage | undefined): KVStore {
 }
 
 /** Префикс ключей, чтобы не пересекаться с другими приложениями на домене. */
-export const STORE_PREFIX = 'harness-console:';
+export const STORE_PREFIX = 'fah-console:';
 
 export function prefixedStore(store: KVStore, prefix: string = STORE_PREFIX): KVStore {
   return {

@@ -4,13 +4,15 @@ import type { AuthResult, OAuthAppConfig, OAuthError, Session } from './types';
  * GitHub Device Flow (RFC 8628 в реализации GitHub): вход без redirect/callback
  * и без client_secret во frontend. Консоль запрашивает код устройства, показывает
  * user_code, а токен получает поллингом — серверный exchange-прокси не нужен.
+ * Из браузера поток заблокирован CORS (DEVICE_FLOW_CORS_NOTE), поэтому в консоли
+ * это только явный запасной вариант; основной вход — web flow (webFlow.ts).
  * docs: https://docs.github.com/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#device-flow
  */
 export const GITHUB_DEVICE_CODE_URL = 'https://github.com/login/device/code';
 export const GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token';
 export const GITHUB_USER_API_URL = 'https://api.github.com/user';
 
-/** Профиль и создание задач в публичном harness-core; private repo access не запрашивается. */
+/** Профиль и создание задач в публичном fah-core; private repo access не запрашивается. */
 export const OAUTH_SCOPE = 'read:user public_repo';
 
 /**
@@ -22,6 +24,19 @@ export const OPERATOR_OAUTH_SCOPE = `${OAUTH_SCOPE} repo`;
 
 /** Grant type Device Flow по RFC 8628 / GitHub docs. */
 export const DEVICE_GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:device_code';
+
+/**
+ * Честное объяснение, почему Device Flow из браузера падает. GitHub не отдаёт
+ * CORS-заголовки для github.com/login/device/code и access_token, поэтому
+ * браузер блокирует запрос до отправки — fetch rejects с «Failed to fetch».
+ * Поток рассчитан на устройства без браузера; из веб-консоли он остаётся
+ * только явным запасным вариантом, основной вход — через серверный обменный
+ * endpoint (web flow).
+ */
+export const DEVICE_FLOW_CORS_NOTE =
+  'GitHub не отдаёт CORS-заголовки для github.com/login/device/code, поэтому браузер блокирует запрос (Failed to fetch). ' +
+  'Device Flow рассчитан на устройства без браузера и из веб-консоли работает только как запасной вариант; ' +
+  'основной вход — «Войти через GitHub» (Authorization Code Flow через серверный обменный endpoint).';
 
 /** Ответ GitHub на успешный запрос кода устройства (шаг 1 Device Flow). */
 export interface DeviceCodeInfo {
@@ -131,7 +146,7 @@ export async function requestDeviceCode(
   } catch (cause) {
     throw new DeviceFlowError(
       'device_flow_failed',
-      `Сетевой запрос к github.com/login/device/code не удался: ${asMessage(cause)}`,
+      `Сетевой запрос к github.com/login/device/code не удался: ${asMessage(cause)}. ${DEVICE_FLOW_CORS_NOTE}`,
     );
   }
   const text = await response.text();
@@ -208,7 +223,7 @@ export async function pollForAccessToken(
     } catch (cause) {
       throw new DeviceFlowError(
         'device_flow_failed',
-        `Сетевой запрос к github.com/login/oauth/access_token не удался: ${asMessage(cause)}`,
+        `Сетевой запрос к github.com/login/oauth/access_token не удался: ${asMessage(cause)}. ${DEVICE_FLOW_CORS_NOTE}`,
       );
     }
     const text = await response.text();

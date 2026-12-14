@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { fetchCreateRepoStatus } from './createRepoStatus';
 
-const REPO = 'harness-console-e2e';
-const API = 'https://api.github.com/repos/free-autonomy-harness/harness-core';
+const REPO = 'fah-console-e2e';
+const API = 'https://api.github.com/repos/free-autonomy-harness/fah-core';
 
 function issuePayload(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
     number: 77,
     state: 'open',
-    title: 'create_repo: harness-console-e2e',
+    title: 'create_repo: fah-console-e2e',
     labels: [],
     html_url: `${API.replace('api.github.com/repos', 'github.com')}/issues/77`,
     ...overrides,
@@ -81,16 +81,16 @@ describe('fetchCreateRepoStatus', () => {
       fetchImpl: mockFetch({
         issue: issuePayload({ labels: [{ name: 'harness:done' }] }),
         comments: [
-          stateComment('Репозиторий free-autonomy-harness/harness-console-e2e создан из template leaf'),
+          stateComment('Репозиторий free-autonomy-harness/fah-console-e2e создан из template leaf'),
         ],
       }),
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.status.phase).toBe('done');
-    expect(result.status.reason).toContain('harness-console-e2e');
+    expect(result.status.reason).toContain('fah-console-e2e');
     expect(result.status.repositoryUrl).toBe(
-      'https://github.com/free-autonomy-harness/harness-console-e2e',
+      'https://github.com/free-autonomy-harness/fah-console-e2e',
     );
     expect(result.status.repositoryUrlConfirmed).toBe(true);
   });
@@ -103,7 +103,7 @@ describe('fetchCreateRepoStatus', () => {
     if (!result.ok) return;
     expect(result.status.phase).toBe('done');
     expect(result.status.repositoryUrl).toBe(
-      'https://github.com/free-autonomy-harness/harness-console-e2e',
+      'https://github.com/free-autonomy-harness/fah-console-e2e',
     );
     expect(result.status.repositoryUrlConfirmed).toBe(false);
   });
@@ -119,7 +119,7 @@ describe('fetchCreateRepoStatus', () => {
     if (!result.ok) return;
     expect(result.status.repositoryUrlConfirmed).toBe(false);
     expect(result.status.repositoryUrl).toBe(
-      'https://github.com/free-autonomy-harness/harness-console-e2e',
+      'https://github.com/free-autonomy-harness/fah-console-e2e',
     );
   });
 

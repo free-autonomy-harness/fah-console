@@ -86,7 +86,7 @@ function deterministicRandom(seed: number): (size: number) => Uint8Array {
 describe('buildAuthorizeUrl', () => {
   it('ведёт на github.com/login/oauth/authorize с публичными параметрами и без секретов', () => {
     const url = buildAuthorizeUrl(config, {
-      redirectUri: 'https://free-autonomy-harness.github.io/harness-console/',
+      redirectUri: 'https://free-autonomy-harness.github.io/fah-console/',
       state: 'abc123',
       scope: 'read:user public_repo',
     });
@@ -95,7 +95,7 @@ describe('buildAuthorizeUrl', () => {
     expect(parsed.origin + parsed.pathname).toBe(GITHUB_AUTHORIZE_URL);
     expect(parsed.searchParams.get('client_id')).toBe('client-123');
     expect(parsed.searchParams.get('redirect_uri')).toBe(
-      'https://free-autonomy-harness.github.io/harness-console/',
+      'https://free-autonomy-harness.github.io/fah-console/',
     );
     expect(parsed.searchParams.get('scope')).toBe('read:user public_repo');
     expect(parsed.searchParams.get('state')).toBe('abc123');
@@ -187,7 +187,7 @@ describe('startWebFlowLogin', () => {
 
 describe('defaultRedirectUri', () => {
   it('вне браузера возвращает base path (без падения в тестах)', () => {
-    expect(defaultRedirectUri('/harness-console/')).toBe('/harness-console/');
+    expect(defaultRedirectUri('/fah-console/')).toBe('/fah-console/');
   });
 });
 
@@ -314,7 +314,7 @@ describe('exchangeCodeForToken', () => {
 });
 
 describe('runWebFlowCallback', () => {
-  const redirectUri = 'https://free-autonomy-harness.github.io/harness-console/';
+  const redirectUri = 'https://free-autonomy-harness.github.io/fah-console/';
 
   function storeWithState(state: string): KVStore {
     const store = memoryStore();

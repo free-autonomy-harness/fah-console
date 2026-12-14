@@ -1,16 +1,16 @@
-export const APP_NAME = 'harness-console';
+export const APP_NAME = 'fah-console';
 
 /** Base path приложения на GitHub Pages. */
-export const BASE_PATH = '/harness-console/';
+export const BASE_PATH = '/fah-console/';
 
 /** Итоговый URL после deploy-workflow. */
-export const LIVE_URL = 'https://free-autonomy-harness.github.io/harness-console/';
+export const LIVE_URL = 'https://free-autonomy-harness.github.io/fah-console/';
 
 /**
  * Репозиторий, в Actions secrets/variables которого живут ключи провайдера
  * (слоты + HARNESS_KEY_SLOTS) и где ведётся issue-дневник harness.
  */
-export const KEY_VAULT_REPO = 'free-autonomy-harness/harness-core';
+export const KEY_VAULT_REPO = 'free-autonomy-harness/fah-core';
 
 /** Номер issue-дневника, в который пишутся audit-комментарии операций с ключами. */
 export const KEY_AUDIT_ISSUE_NUMBER = 15;
@@ -56,7 +56,7 @@ export const EVENT_BUS_REPO = KEY_VAULT_REPO;
  */
 export const EVENT_BUS_BASE_URL_CANDIDATES = [
   `https://raw.githubusercontent.com/${EVENT_BUS_REPO}/main/data/`,
-  `https://free-autonomy-harness.github.io/harness-core/data/`,
+  `https://free-autonomy-harness.github.io/fah-core/data/`,
 ] as const;
 
 /** Имя файла ленты событий внутри хранилища шины. */

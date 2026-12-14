@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { runDeviceFlow } from '../auth/oauth';
+import { DEVICE_FLOW_CORS_NOTE, runDeviceFlow } from '../auth/oauth';
 import type { DeviceCodeInfo } from '../auth/oauth';
 import type { OAuthAppConfig, OAuthError, Session } from '../auth/types';
 
@@ -9,6 +9,17 @@ interface DeviceCodePageProps {
   scope: string;
   onSuccess: (session: Session) => void;
   onCancel: () => void;
+}
+
+/** Заметка о том, что Device Flow — только запасной вариант из-за CORS. */
+function FallbackNote() {
+  return (
+    <p className="login-hint">
+      Device Flow — запасной вариант входа. {DEVICE_FLOW_CORS_NOTE}{' '}
+      Если вход не начинается, вернитесь на страницу входа и настройте обменный endpoint:
+      основной вход пойдёт через серверный обменный endpoint.
+    </p>
+  );
 }
 
 /**
@@ -76,6 +87,7 @@ export function DeviceCodePage({ config, scope, onSuccess, onCancel }: DeviceCod
         <p className="login-hint">
           Можно начать вход заново: код устройства одноразовый, новый код не связан со старым.
         </p>
+        <FallbackNote />
         <button type="button" className="btn btn-primary" onClick={onCancel}>
           Вернуться к входу
         </button>
@@ -88,6 +100,7 @@ export function DeviceCodePage({ config, scope, onSuccess, onCancel }: DeviceCod
       <main className="device">
         <h1>Запрашиваем код устройства…</h1>
         <p>Обращаемся к github.com/login/device/code за одноразовым кодом входа.</p>
+        <FallbackNote />
         <button type="button" className="btn" onClick={onCancel}>
           Отмена
         </button>
@@ -128,6 +141,7 @@ export function DeviceCodePage({ config, scope, onSuccess, onCancel }: DeviceCod
       <p className="device-status" role="status" aria-live="polite">
         {waiting ? 'Ожидаем подтверждение на github.com…' : 'Получаем код устройства…'}
       </p>
+      <FallbackNote />
       <button type="button" className="btn" onClick={onCancel}>
         Отмена
       </button>

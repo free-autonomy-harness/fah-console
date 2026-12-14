@@ -56,7 +56,7 @@ function runPayload(overrides: Record<string, unknown> = {}): Record<string, unk
     status: 'completed',
     conclusion: 'success',
     display_title: 'console #66',
-    html_url: 'https://github.com/free-autonomy-harness/harness-core/actions/runs/9001',
+    html_url: 'https://github.com/free-autonomy-harness/fah-core/actions/runs/9001',
     created_at: '2026-12-11T10:00:00Z',
     event: 'workflow_dispatch',
     ...overrides,
@@ -248,7 +248,7 @@ describe('buildAuditComment', () => {
       repo: CORE_REPO,
       issue: 66,
       target: 'console',
-      link: 'https://github.com/free-autonomy-harness/harness-core/actions/workflows/dispatch.yml',
+      link: 'https://github.com/free-autonomy-harness/fah-core/actions/workflows/dispatch.yml',
       at: '2026-12-11T20:00:00.000Z',
     });
     expect(body.startsWith(`${AUDIT_COMMENT_MARKER} `)).toBe(true);
@@ -444,7 +444,7 @@ describe('loadRunsHistory', () => {
           ],
         });
       }
-      if (url.pathname === '/repos/free-autonomy-harness/harness-work/actions/runs') {
+      if (url.pathname === '/repos/free-autonomy-harness/fah-work/actions/runs') {
         return json({ message: 'denied' }, 403);
       }
       throw new Error(`unexpected URL ${url.toString()}`);
@@ -453,13 +453,13 @@ describe('loadRunsHistory', () => {
       'token',
       [
         workflow(),
-        workflow({ key: 'agent', name: WORKFLOW_NAMES.agent, repo: 'free-autonomy-harness/harness-work', workflowId: 202, path: '.github/workflows/agent.yml' }),
+        workflow({ key: 'agent', name: WORKFLOW_NAMES.agent, repo: 'free-autonomy-harness/fah-work', workflowId: 202, path: '.github/workflows/agent.yml' }),
       ],
       { fetchImpl },
     );
     expect(result.runs.map((item) => item.id)).toEqual([2]);
     expect(result.errors).toHaveLength(1);
-    expect(result.errors[0]).toContain('harness-work');
+    expect(result.errors[0]).toContain('fah-work');
     expect(result.errors[0]).toContain('403');
   });
 });
@@ -473,7 +473,7 @@ describe('loadWorkflowCatalog', () => {
     return async (input: RequestInfo | URL) => {
       const url = new URL(String(input));
       if (url.pathname === `/repos/${CORE_REPO}/contents/targets/core.yml`) {
-        return text('alias: core\nrepo: free-autonomy-harness/harness-core\n');
+        return text('alias: core\nrepo: free-autonomy-harness/fah-core\n');
       }
       if (url.pathname === `/repos/${CORE_REPO}/contents/targets/work.yml`) {
         if (options.workManifest === undefined) return text('missing', 404);
@@ -482,7 +482,7 @@ describe('loadWorkflowCatalog', () => {
       if (url.pathname === `/repos/${CORE_REPO}/actions/workflows`) {
         return json({ workflows: options.coreWorkflows });
       }
-      if (url.pathname === '/repos/free-autonomy-harness/harness-work/actions/workflows') {
+      if (url.pathname === '/repos/free-autonomy-harness/fah-work/actions/workflows') {
         return json({ workflows: options.workWorkflows ?? [] });
       }
       throw new Error(`unexpected URL ${url.toString()}`);
@@ -496,7 +496,7 @@ describe('loadWorkflowCatalog', () => {
           { id: 101, name: WORKFLOW_NAMES.dispatch, path: '.github/workflows/dispatch.yml', state: 'active' },
           { id: 102, name: WORKFLOW_NAMES.publish, path: '.github/workflows/publish.yml', state: 'active' },
         ],
-        workManifest: 'alias: work\nrepo: free-autonomy-harness/harness-work\n',
+        workManifest: 'alias: work\nrepo: free-autonomy-harness/fah-work\n',
         workWorkflows: [
           { id: 201, name: WORKFLOW_NAMES.agent, path: '.github/workflows/agent.yml', state: 'active' },
           { id: 202, name: WORKFLOW_NAMES.testUser, path: '.github/workflows/test-user.yml', state: 'active' },
@@ -504,7 +504,7 @@ describe('loadWorkflowCatalog', () => {
       }),
     });
     expect(result.workflows.map((item) => item.key)).toEqual(['dispatch', 'publish', 'agent', 'testUser']);
-    expect(result.workflows.find((item) => item.key === 'agent')?.repo).toBe('free-autonomy-harness/harness-work');
+    expect(result.workflows.find((item) => item.key === 'agent')?.repo).toBe('free-autonomy-harness/fah-work');
     expect(result.notes).toEqual([]);
   });
 

@@ -8,17 +8,17 @@ import {
 } from './eventBus';
 import type { BusEvent } from './eventBus';
 
-const RAW_BASE = 'https://raw.githubusercontent.com/free-autonomy-harness/harness-core/main/data/';
-const PAGES_BASE = 'https://free-autonomy-harness.github.io/harness-core/data/';
+const RAW_BASE = 'https://raw.githubusercontent.com/free-autonomy-harness/fah-core/main/data/';
+const PAGES_BASE = 'https://free-autonomy-harness.github.io/fah-core/data/';
 
 function line(overrides: Record<string, unknown> = {}, index = 1): string {
   return JSON.stringify({
     type: `task.done`,
     title: `Событие ${index}`,
     detail: 'итог задачи',
-    url: 'https://github.com/free-autonomy-harness/harness-core/issues/77',
+    url: 'https://github.com/free-autonomy-harness/fah-core/issues/77',
     received_at: '2026-12-11T10:00:00Z',
-    source: 'harness-core',
+    source: 'fah-core',
     ...overrides,
   });
 }
@@ -55,7 +55,7 @@ describe('parseEventFeed', () => {
       title: 'Событие 1',
       detail: 'итог задачи',
       receivedAt: '2026-12-11T10:00:00Z',
-      source: 'harness-core',
+      source: 'fah-core',
     });
     expect(parsed.events[0]?.url).toContain('/issues/77');
     expect(parsed.events[1]?.url).toContain('/pull/9');
@@ -131,11 +131,11 @@ describe('parseModuleRegistry', () => {
     const parsed = parseModuleRegistry(
       JSON.stringify([
         {
-          name: 'harness-console',
+          name: 'fah-console',
           kind: 'console',
           enabled: true,
-          healthcheck: 'https://free-autonomy-harness.github.io/harness-console/',
-          repo: 'free-autonomy-harness/harness-console',
+          healthcheck: 'https://free-autonomy-harness.github.io/fah-console/',
+          repo: 'free-autonomy-harness/fah-console',
           readme: 'README.md',
           entrypoint: 'src/main.tsx',
         },
@@ -143,13 +143,13 @@ describe('parseModuleRegistry', () => {
     );
     expect(parsed.malformedCount).toBe(0);
     const mod = parsed.modules[0]!;
-    expect(mod.name).toBe('harness-console');
+    expect(mod.name).toBe('fah-console');
     expect(mod.kind).toBe('console');
     expect(mod.enabled).toBe(true);
-    expect(mod.healthcheckUrl).toContain('harness-console/');
-    expect(mod.repoUrl).toBe('https://github.com/free-autonomy-harness/harness-console');
-    expect(mod.readmeUrl).toBe('https://github.com/free-autonomy-harness/harness-console/blob/HEAD/README.md');
-    expect(mod.entrypointUrl).toBe('https://github.com/free-autonomy-harness/harness-console/blob/HEAD/src/main.tsx');
+    expect(mod.healthcheckUrl).toContain('fah-console/');
+    expect(mod.repoUrl).toBe('https://github.com/free-autonomy-harness/fah-console');
+    expect(mod.readmeUrl).toBe('https://github.com/free-autonomy-harness/fah-console/blob/HEAD/README.md');
+    expect(mod.entrypointUrl).toBe('https://github.com/free-autonomy-harness/fah-console/blob/HEAD/src/main.tsx');
   });
 
   it('enabled по умолчанию true, false читается как отключённый модуль', () => {
