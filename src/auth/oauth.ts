@@ -53,6 +53,10 @@ export interface DeviceFlowOptions {
   onDeviceCode?: (info: DeviceCodeInfo) => void;
   /** Отмена входа (кнопка или размонтирование страницы): опрос прекращается. */
   isCancelled?: () => boolean;
+  /** Отмена всех сетевых запросов входа. */
+  signal?: AbortSignal;
+  /** Таймаут одного сетевого запроса, мс (по умолчанию DEFAULT_FETCH_TIMEOUT_MS). */
+  timeoutMs?: number;
 }
 
 export interface DevicePollOptions {
@@ -61,6 +65,46 @@ export interface DevicePollOptions {
   isCancelled?: () => boolean;
   /** Источник времени для проверки истечения; подменяется в тестах. */
   now?: () => number;
+  /** Отмена сетевых запросов опроса. */
+  signal?: AbortSignal;
+  /** Таймаут одного сетевого запроса, мс. */
+  timeoutMs?: number;
+}
+
+/** Таймаут одного запроса к GitHub, мс: зависший fetch не держит страницу входа. */
+export const DEFAULT_FETCH_TIMEOUT_MS = 20_000;
+
+/** Общий AbortSignal с таймаутом поверх пользовательского signal. */
+function fetchSignal(
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+): { signal: AbortSignal; cleanup: () => void } {
+  const controller = new AbortController();
+  const forwardAbort = (): void => controller.abort(signal?.reason);
+  if (signal !== undefined) {
+    if (signal.aborted) controller.abort(signal.reason);
+    else signal.addEventListener('abort', forwardAbort, { once: true });
+  }
+  const timer = setTimeout(() => {
+    controller.abort(new DOMException('Запрос к GitHub не ответил вовремя.', 'TimeoutError'));
+  }, Math.max(1, timeoutMs));
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', forwardAbort);
+    },
+  };
+}
+
+function isTimeoutAbort(combined: AbortSignal): boolean {
+  const reason: unknown = combined.reason;
+  return (
+    combined.aborted &&
+    typeof reason === 'object' &&
+    reason !== null &&
+    (reason as { name?: unknown }).name === 'TimeoutError'
+  );
 }
 
 /** Ошибка Device Flow с кодом, готовым к показу в UI как OAuthError. */
@@ -120,21 +164,33 @@ export async function requestDeviceCode(
   config: OAuthAppConfig,
   scope: string = OAUTH_SCOPE,
   fetchImpl: typeof fetch = fetch,
+  options: { signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<DeviceCodeInfo> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  const combined = fetchSignal(options.signal, timeoutMs);
   let response: Response;
+  let text: string;
   try {
     response = await fetchImpl(GITHUB_DEVICE_CODE_URL, {
       method: 'POST',
       headers: { Accept: 'application/json' },
       body: new URLSearchParams({ client_id: config.clientId.trim(), scope }),
+      signal: combined.signal,
     });
+    // Тело читается под тем же таймаутом: зависший ответ тоже отменяется.
+    text = await response.text();
   } catch (cause) {
+    // Отмена пользователем пробрасывается как есть; таймаут и сеть — OAuth-ошибка.
+    if (options.signal?.aborted) throw cause;
     throw new DeviceFlowError(
       'device_flow_failed',
-      `Сетевой запрос к github.com/login/device/code не удался: ${asMessage(cause)}`,
+      isTimeoutAbort(combined.signal)
+        ? `github.com/login/device/code не ответил за ${timeoutMs} мс: повторите вход.`
+        : `Сетевой запрос к github.com/login/device/code не удался: ${asMessage(cause)}`,
     );
+  } finally {
+    combined.cleanup();
   }
-  const text = await response.text();
   let json: Record<string, unknown>;
   try {
     json = JSON.parse(text) as Record<string, unknown>;
@@ -194,7 +250,10 @@ export async function pollForAccessToken(
 
   while (true) {
     if (options.isCancelled?.() === true) return null;
+    const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+    const combined = fetchSignal(options.signal, timeoutMs);
     let response: Response;
+    let text: string;
     try {
       response = await fetchImpl(GITHUB_TOKEN_URL, {
         method: 'POST',
@@ -204,14 +263,20 @@ export async function pollForAccessToken(
           device_code: device.deviceCode,
           grant_type: DEVICE_GRANT_TYPE,
         }),
+        signal: combined.signal,
       });
+      text = await response.text();
     } catch (cause) {
+      if (options.signal?.aborted) throw cause;
       throw new DeviceFlowError(
         'device_flow_failed',
-        `Сетевой запрос к github.com/login/oauth/access_token не удался: ${asMessage(cause)}`,
+        isTimeoutAbort(combined.signal)
+          ? `github.com/login/oauth/access_token не ответил за ${timeoutMs} мс: повторите вход.`
+          : `Сетевой запрос к github.com/login/oauth/access_token не удался: ${asMessage(cause)}`,
       );
+    } finally {
+      combined.cleanup();
     }
-    const text = await response.text();
     let json: Record<string, unknown>;
     try {
       json = JSON.parse(text) as Record<string, unknown>;
@@ -270,18 +335,34 @@ export async function pollForAccessToken(
 export async function fetchGitHubProfile(
   accessToken: string,
   fetchImpl: typeof fetch = fetch,
+  options: { signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<GitHubProfile> {
-  const response = await fetchImpl(GITHUB_USER_API_URL, {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      Accept: 'application/vnd.github+json',
-      'X-GitHub-Api-Version': '2022-11-28',
-    },
-  });
-  if (!response.ok) {
-    throw new Error(`github /user responded with status ${response.status}`);
+  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  const combined = fetchSignal(options.signal, timeoutMs);
+  let json: Record<string, unknown>;
+  try {
+    const response = await fetchImpl(GITHUB_USER_API_URL, {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+      },
+      signal: combined.signal,
+    });
+    if (!response.ok) {
+      throw new Error(`github /user responded with status ${response.status}`);
+    }
+    json = (await response.json()) as Record<string, unknown>;
+  } catch (cause) {
+    if (options.signal?.aborted) throw cause;
+    if (isTimeoutAbort(combined.signal)) {
+      throw new Error(`github /user не ответил за ${timeoutMs} мс`);
+    }
+    if (cause instanceof Error && cause.message.startsWith('github /user')) throw cause;
+    throw new Error(`github /user request failed: ${asMessage(cause)}`);
+  } finally {
+    combined.cleanup();
   }
-  const json = (await response.json()) as Record<string, unknown>;
   const userId = typeof json.id === 'number' ? json.id : Number.NaN;
   const login = typeof json.login === 'string' ? json.login : '';
   if (!Number.isFinite(userId) || login === '') {
@@ -316,15 +397,24 @@ export async function runDeviceFlow(
   }
   const fetchImpl = options.fetchImpl ?? fetch;
   const sleep = options.sleep ?? defaultSleep;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  const signal = options.signal;
 
   let device: DeviceCodeInfo;
   try {
-    device = await requestDeviceCode(config, options.scope ?? OAUTH_SCOPE, fetchImpl);
+    device = await requestDeviceCode(config, options.scope ?? OAUTH_SCOPE, fetchImpl, {
+      signal,
+      timeoutMs,
+    });
   } catch (cause) {
     if (cause instanceof DeviceFlowError) return fail(cause.oauthCode, cause.message);
     return fail('device_flow_failed', `Не удалось запросить код устройства: ${asMessage(cause)}`);
   }
-  options.onDeviceCode?.(device);
+  try {
+    options.onDeviceCode?.(device);
+  } catch {
+    // Колбэк UI (показ user_code) не часть входа: его сбой не отменяет OAuth.
+  }
 
   let token: { accessToken: string; scopes: string } | null;
   try {
@@ -332,6 +422,8 @@ export async function runDeviceFlow(
       fetchImpl,
       sleep,
       isCancelled: options.isCancelled,
+      signal,
+      timeoutMs,
     });
   } catch (cause) {
     if (cause instanceof DeviceFlowError) return fail(cause.oauthCode, cause.message);
@@ -341,7 +433,7 @@ export async function runDeviceFlow(
     return fail('cancelled', 'Вход отменён: код устройства больше не опрашивается.');
   }
   try {
-    const profile = await fetchGitHubProfile(token.accessToken, fetchImpl);
+    const profile = await fetchGitHubProfile(token.accessToken, fetchImpl, { signal, timeoutMs });
     const session: Session = {
       userId: profile.userId,
       login: profile.login,

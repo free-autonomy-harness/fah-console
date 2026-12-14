@@ -1,3 +1,4 @@
+import { CORE_REPO } from './config';
 import type { DashboardProjectResult, DashboardTask } from './dashboard';
 import {
   extractTaskDetails,
@@ -7,10 +8,12 @@ import {
 } from './dashboard';
 
 const GITHUB_API_URL = 'https://api.github.com';
-const CORE_REPO = 'free-autonomy-harness/harness-core';
 const TARGETS_DIR = 'targets';
 const PAGE_SIZE = 100;
 const MAX_PAGES = 10;
+
+/** Максимум одновременных запросов комментариев: без залпов по всем задачам сразу. */
+export const COMMENTS_CONCURRENCY = 4;
 
 /** Имя файла target-манифеста: `fain.yml` → алиас `fain`. */
 const TARGET_FILE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*\.yml$/;
@@ -18,13 +21,84 @@ const TARGET_FILE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]*\.yml$/;
 export interface LoadDashboardOptions {
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
+  /** Кеш комментариев (по умолчанию общий на страницу): ключ updated_at. */
+  commentsCache?: CommentsCache;
 }
 
-class DashboardRequestError extends Error {
-  constructor(message: string) {
+export class DashboardRequestError extends Error {
+  readonly status: number | undefined;
+
+  constructor(message: string, status?: number) {
     super(message);
     this.name = 'DashboardRequestError';
+    this.status = status;
   }
+}
+
+/** 401 означает мёртвую OAuth-сессию: пользователя надо выкинуть из залогиненных. */
+export function isUnauthorizedError(cause: unknown): boolean {
+  return cause instanceof DashboardRequestError && cause.status === 401;
+}
+
+/** Кеш комментариев: повторная загрузка того же issue с тем же updated_at не ходит в API. */
+export interface CommentsCache {
+  get(issueNumber: number, updatedAt: string): readonly unknown[] | null;
+  set(issueNumber: number, updatedAt: string, comments: readonly unknown[]): void;
+  clear(): void;
+}
+
+export function createCommentsCache(): CommentsCache {
+  const entries = new Map<number, { updatedAt: string; comments: readonly unknown[] }>();
+  return {
+    get: (issueNumber, updatedAt) => {
+      const hit = entries.get(issueNumber);
+      return hit !== undefined && hit.updatedAt === updatedAt ? hit.comments : null;
+    },
+    set: (issueNumber, updatedAt, comments) => {
+      entries.set(issueNumber, { updatedAt, comments });
+    },
+    clear: () => {
+      entries.clear();
+    },
+  };
+}
+
+const defaultCommentsCache = createCommentsCache();
+
+/** Сброс общего кеша (тесты и явное обновление после действий оператора). */
+export function clearDashboardCommentsCache(): void {
+  defaultCommentsCache.clear();
+}
+
+/**
+ * Ограничитель конкурентности: задачи встают в FIFO-очередь, одновременно
+ * выполняется не больше `limit`. Возвращает функцию-обёртку для async-задач.
+ */
+export function createTaskQueue(limit: number = COMMENTS_CONCURRENCY): <T>(task: () => Promise<T>) => Promise<T> {
+  const max = Math.max(1, Math.floor(limit));
+  let active = 0;
+  const waiting: Array<() => void> = [];
+
+  const pump = (): void => {
+    while (active < max && waiting.length > 0) {
+      const start = waiting.shift()!;
+      start();
+    }
+  };
+
+  return <T>(task: () => Promise<T>): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      waiting.push(() => {
+        active += 1;
+        task()
+          .then(resolve, reject)
+          .finally(() => {
+            active -= 1;
+            pump();
+          });
+      });
+      pump();
+    });
 }
 
 /**
@@ -49,6 +123,10 @@ export async function loadDashboard(
   options: LoadDashboardOptions = {},
 ): Promise<DashboardProjectResult[]> {
   const fetchImpl = options.fetchImpl ?? fetch;
+  const commentsCache = options.commentsCache ?? defaultCommentsCache;
+  // Одна очередь на весь дашборд: конкурентность ограничена суммарно, а не
+  // отдельно на каждый проект.
+  const commentsQueue = createTaskQueue(COMMENTS_CONCURRENCY);
   // Список проектов читается из листинга каталога targets, а не из хардкода:
   // новый leaf-проект появляется в дашборде сам, без правки кода консоли.
   // Сбой листинга — ошибка всего дашборда (без списка нечего показывать);
@@ -63,7 +141,7 @@ export async function loadDashboard(
             throwIfAborted(options.signal, cause);
             return { project: null, error: dashboardErrorMessage(cause) };
           }),
-        loadTasks(alias, accessToken, fetchImpl, options.signal)
+        loadTasks(alias, accessToken, fetchImpl, options.signal, commentsQueue, commentsCache)
           .then((tasks) => ({ tasks, error: null }))
           .catch((cause: unknown) => {
             throwIfAborted(options.signal, cause);
@@ -117,6 +195,8 @@ async function loadTasks(
   accessToken: string,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
+  commentsQueue: <T>(task: () => Promise<T>) => Promise<T>,
+  commentsCache: CommentsCache,
 ): Promise<DashboardTask[]> {
   const issues: unknown[] = [];
   for (let page = 1; page <= MAX_PAGES; page += 1) {
@@ -143,8 +223,20 @@ async function loadTasks(
   return Promise.all(
     tasks.map(async (task): Promise<DashboardTask> => {
       if (issueCommentCount(issues, task.number) === 0) return task;
+      const cached = commentsCache.get(task.number, task.updatedAt);
+      if (cached !== null) {
+        try {
+          return { ...task, ...extractTaskDetails(cached) };
+        } catch {
+          // Битый кеш не должен ломать карточку: перечитываем из API.
+        }
+      }
       try {
-        const comments = await loadComments(task.number, accessToken, fetchImpl, signal);
+        // Комментарии грузятся через общую очередь, а не залпом по всем задачам.
+        const comments = await commentsQueue(() =>
+          loadComments(task.number, accessToken, fetchImpl, signal),
+        );
+        commentsCache.set(task.number, task.updatedAt, comments);
         const details = extractTaskDetails(comments);
         return { ...task, ...details };
       } catch (cause) {
@@ -192,8 +284,11 @@ async function requestJson(
   );
   try {
     return await response.json();
-  } catch {
-    throw new DashboardRequestError('GitHub вернул некорректный JSON.');
+  } catch (cause) {
+    throw new DashboardRequestError(
+      `GitHub вернул некорректный JSON${errorDetail(cause)}.`,
+      response.status,
+    );
   }
 }
 
@@ -207,9 +302,17 @@ async function requestText(
   const response = await request(url, accessToken, accept, fetchImpl, signal);
   try {
     return await response.text();
-  } catch {
-    throw new DashboardRequestError('Не удалось прочитать ответ GitHub.');
+  } catch (cause) {
+    throw new DashboardRequestError(
+      `Не удалось прочитать ответ GitHub${errorDetail(cause)}.`,
+      response.status,
+    );
   }
+}
+
+/** Детали причины сохраняются в тексте ошибки, а не теряются в generic-сообщении. */
+function errorDetail(cause: unknown): string {
+  return cause instanceof Error && cause.message !== '' ? `: ${cause.message}` : '';
 }
 
 async function request(
@@ -235,7 +338,7 @@ async function request(
     throwIfAborted(signal, cause);
     throw new DashboardRequestError('GitHub API недоступен. Проверьте соединение и обновите страницу.');
   }
-  if (!response.ok) throw new DashboardRequestError(statusMessage(response.status));
+  if (!response.ok) throw new DashboardRequestError(statusMessage(response.status), response.status);
   return response;
 }
 

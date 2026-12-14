@@ -1,7 +1,9 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import { CORE_REPO } from '../config';
 import {
   createRepositoryTask,
+  isRepositorySubmissionLocked,
   MAX_REPOSITORY_DESCRIPTION_LENGTH,
   REPOSITORY_TEMPLATES,
 } from '../repositoryTasks';
@@ -42,22 +44,41 @@ export function CreateRepositoryForm({
   const [description, setDescription] = useState('');
   const [fieldErrors, setFieldErrors] = useState<RepositoryTaskValidationErrors>({});
   const [submission, setSubmission] = useState<SubmissionState>({ status: 'idle' });
+  // Ref-guard закрывает гонку двойного submit до перерисовки с disabled.
+  const submitting = useRef(false);
+  const locked = isRepositorySubmissionLocked(submission.status);
 
   const resetResult = (): void => {
-    setSubmission((current) => current.status === 'submitting' ? current : { status: 'idle' });
+    setSubmission((current) =>
+      isRepositorySubmissionLocked(current.status) ? current : { status: 'idle' },
+    );
   };
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
+    if (submitting.current || locked) return;
+    submitting.current = true;
     setFieldErrors({});
     setSubmission({ status: 'submitting' });
-    const result = await createRepositoryTask(accessToken, { name, template, description });
-    if (result.ok) {
-      setSubmission({ status: 'sent', ...result });
-      return;
+    try {
+      const result = await createRepositoryTask(accessToken, {
+        name,
+        template,
+        description,
+        sourceIssue: sourceTask?.number ?? null,
+      });
+      if (result.ok) {
+        setSubmission({ status: 'sent', ...result });
+        // После успеха форма очищается и блокируется: второй issue не нужен.
+        setDescription('');
+        setName('harness-');
+        return;
+      }
+      setFieldErrors(result.fieldErrors ?? {});
+      setSubmission({ status: 'error', message: result.message });
+    } finally {
+      submitting.current = false;
     }
-    setFieldErrors(result.fieldErrors ?? {});
-    setSubmission({ status: 'error', message: result.message });
   };
 
   return (
@@ -82,7 +103,7 @@ export function CreateRepositoryForm({
         </p>
       )}
       <p className="repository-intro">
-        Консоль создаст issue в <code>free-autonomy-harness/harness-core</code>.
+        Консоль создаст issue в <code>{CORE_REPO}</code>.
         Харнес запустится по тексту <code>create_repo</code>, а не по labels;
         прямого создания репозитория из браузера нет.
       </p>
@@ -106,7 +127,7 @@ export function CreateRepositoryForm({
               maxLength={100}
               aria-invalid={fieldErrors.name !== undefined}
               aria-describedby={fieldErrors.name === undefined ? 'repository-name-hint' : 'repository-name-error'}
-              disabled={submission.status === 'submitting'}
+              disabled={locked}
             />
             <span id="repository-name-hint" className="field-hint">
               После harness-: только a-z, 0-9, дефис и подчёркивание.
@@ -126,7 +147,7 @@ export function CreateRepositoryForm({
                 setFieldErrors((current) => ({ ...current, template: undefined }));
                 resetResult();
               }}
-              disabled={submission.status === 'submitting'}
+              disabled={locked}
             >
               {REPOSITORY_TEMPLATES.map((option) => (
                 <option key={option} value={option}>{option}</option>
@@ -153,7 +174,7 @@ export function CreateRepositoryForm({
             placeholder="Что должно получиться в новом репозитории?"
             aria-invalid={fieldErrors.description !== undefined}
             aria-describedby={fieldErrors.description === undefined ? undefined : 'repository-description-error'}
-            disabled={submission.status === 'submitting'}
+            disabled={locked}
           />
           {fieldErrors.description !== undefined && (
             <span id="repository-description-error" className="field-error">
@@ -164,9 +185,13 @@ export function CreateRepositoryForm({
         <button
           type="submit"
           className="btn btn-primary"
-          disabled={submission.status === 'submitting'}
+          disabled={locked}
         >
-          {submission.status === 'submitting' ? 'Отправляем харнесу…' : 'Создать репозиторий'}
+          {submission.status === 'submitting'
+            ? 'Отправляем харнесу…'
+            : submission.status === 'sent'
+              ? 'Заявка отправлена'
+              : 'Создать репозиторий'}
         </button>
       </form>
 
@@ -182,6 +207,10 @@ export function CreateRepositoryForm({
       {submission.status === 'sent' && (
         <div className="repository-success" role="status">
           <p><strong>отправлено харнесу</strong> — issue создан, репозиторий ещё не создан.</p>
+          <p className="repository-status-note">
+            Форма очищена и заблокирована после отправки: повторный submit не создаст второй issue.
+            Для новой заявки закройте панель.
+          </p>
           <div className="repository-links">
             <a href={submission.issueUrl} target="_blank" rel="noreferrer">
               Issue #{submission.issueNumber} и ответ харнеса ↗

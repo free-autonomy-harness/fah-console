@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Session } from '../auth/types';
-import { ChronicleStore } from './chronicle';
+import { ChronicleStore, isChronicleStorageEvent } from './chronicle';
 import type { ChronicleEntry } from './chronicle';
 
 /** Хроника текущей сессии; данные хранятся по GitHub user id владельца. */
@@ -24,6 +24,20 @@ export function useChronicle(session: Session | null): {
     setEntries(initial.entries);
     setError(initial.error);
   }, [initial]);
+
+  // storage-событие приходит из другой вкладки: подхватываем её записи,
+  // не затирая свои (ChronicleStore сам мержит при записи).
+  useEffect(() => {
+    if (session === null) return;
+    const onStorage = (event: StorageEvent): void => {
+      if (!isChronicleStorageEvent(event.key, session.userId)) return;
+      const snapshot = store.snapshot(session.userId);
+      setEntries(snapshot.entries);
+      setError(snapshot.error);
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, [session, store]);
 
   const add = useCallback(
     (text: string): boolean => {

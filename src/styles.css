@@ -436,6 +436,12 @@ textarea {
   margin: 0.75rem 0 0;
 }
 
+/* Нейтральный статус: issue закрыт без подтверждения харнеса (не success). */
+.repository-status-unknown {
+  padding-left: 0.75rem;
+  border-left: 3px solid rgba(127, 127, 127, 0.55);
+}
+
 .repository-status-note {
   font-size: 0.85rem;
   opacity: 0.75;
@@ -817,6 +823,22 @@ textarea {
 .runs-operator-badge.is-operator {
   color: #18794e;
   border-color: #48a078;
+}
+
+.runs-permissions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+  margin: 0 0 0.85rem;
+  padding: 0;
+  list-style: none;
+  font-size: 0.85rem;
+}
+
+.runs-permissions li {
+  padding: 0.1rem 0.55rem;
+  border: 1px solid rgba(127, 127, 127, 0.35);
+  border-radius: 1rem;
 }
 
 .runs-note {

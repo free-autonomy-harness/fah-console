@@ -8,6 +8,7 @@ import {
   WORKFLOW_NAMES,
   buildAuditComment,
   buildDispatchPayload,
+  canOperateRepo,
   cancelWorkflowRun,
   dispatchWorkflow,
   isActiveRun,
@@ -17,6 +18,7 @@ import {
   loadWorkflowInputsSchema,
   mapWorkflowList,
   mapWorkflowRun,
+  operatorRepos,
   parseRunTargetIssue,
   parseWorkflowInputs,
   postIssueComment,
@@ -523,26 +525,72 @@ describe('loadWorkflowCatalog', () => {
 });
 
 describe('loadOperatorStatus', () => {
-  it('push-доступ → оператор, default branch из ответа', async () => {
-    const result = await loadOperatorStatus('token', {
-      fetchImpl: async () =>
-        json({ default_branch: 'trunk', permissions: { push: true, admin: false } }),
+  const WORK_REPO = 'free-autonomy-harness/harness-work';
+
+  it('права читаются по каждому репо раздельно, default branch из core', async () => {
+    const seen: string[] = [];
+    const result = await loadOperatorStatus('token', [CORE_REPO, WORK_REPO], {
+      fetchImpl: async (input) => {
+        const url = new URL(String(input));
+        seen.push(url.pathname);
+        if (url.pathname === `/repos/${CORE_REPO}`) {
+          return json({ default_branch: 'trunk', permissions: { push: true, admin: false } });
+        }
+        if (url.pathname === `/repos/${WORK_REPO}`) {
+          return json({ default_branch: 'main', permissions: { push: false, admin: false } });
+        }
+        throw new Error(`unexpected URL ${url.toString()}`);
+      },
     });
-    expect(result).toEqual({ isOperator: true, defaultBranch: 'trunk', note: null });
+    expect(seen.sort()).toEqual([`/repos/${CORE_REPO}`, `/repos/${WORK_REPO}`].sort());
+    expect(result.isOperator).toBe(true);
+    expect(result.defaultBranch).toBe('trunk');
+    expect(result.repos).toEqual([
+      { repo: CORE_REPO, push: true, admin: false, defaultBranch: 'trunk' },
+      { repo: WORK_REPO, push: false, admin: false, defaultBranch: 'main' },
+    ]);
+    // Права одного репо не распространяются на другое.
+    expect(canOperateRepo(result, CORE_REPO)).toBe(true);
+    expect(canOperateRepo(result, WORK_REPO)).toBe(false);
+    expect(result.note).toContain(WORK_REPO);
+  });
+
+  it('test-user гейт учитывает harness-work, а не только core', async () => {
+    const workflows = [
+      workflow(),
+      workflow({ key: 'testUser', name: WORKFLOW_NAMES.testUser, repo: WORK_REPO }),
+    ];
+    expect(operatorRepos(workflows)).toEqual([CORE_REPO, WORK_REPO]);
+
+    const coreOnly = await loadOperatorStatus('token', operatorRepos(workflows), {
+      fetchImpl: async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname === `/repos/${CORE_REPO}`) return json({ permissions: { push: true } });
+        return json({ permissions: { push: false, admin: false } });
+      },
+    });
+    expect(canOperateRepo(coreOnly, WORK_REPO)).toBe(false);
+    expect(canOperateRepo(coreOnly, CORE_REPO)).toBe(true);
+
+    const workAdmin = await loadOperatorStatus('token', [WORK_REPO], {
+      fetchImpl: async () => json({ permissions: { admin: true } }),
+    });
+    expect(canOperateRepo(workAdmin, WORK_REPO)).toBe(true);
   });
 
   it('без push-доступа и при ошибке → не оператор с явной note', async () => {
-    const denied = await loadOperatorStatus('token', {
+    const denied = await loadOperatorStatus('token', [CORE_REPO], {
       fetchImpl: async () => json({ permissions: { push: false, admin: false } }),
     });
     expect(denied.isOperator).toBe(false);
     expect(denied.note).toContain('только оператору');
 
-    const failed = await loadOperatorStatus('token', {
+    const failed = await loadOperatorStatus('token', [CORE_REPO], {
       fetchImpl: async () => json({ message: 'rate limited' }, 403),
     });
     expect(failed.isOperator).toBe(false);
     expect(failed.note).toContain('403');
+    expect(failed.repos).toEqual([]);
   });
 });
 

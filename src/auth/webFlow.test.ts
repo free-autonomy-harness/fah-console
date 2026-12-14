@@ -311,6 +311,33 @@ describe('exchangeCodeForToken', () => {
       exchangeCodeForToken({ clientId: 'c', exchangeUrl: 'ftp://exchange.example' }, 'code', 'https://app.example/cb', fetchImpl),
     ).rejects.toMatchObject({ oauthCode: 'config_missing' });
   });
+
+  it('http-обменник допускается только для localhost', async () => {
+    const localFetch = (async (input: RequestInfo | URL) => {
+      expect(String(input)).toBe('http://localhost:8787/token');
+      return jsonResponse({ access_token: 'tok-local' });
+    }) as typeof fetch;
+    await expect(
+      exchangeCodeForToken(
+        { clientId: 'c', exchangeUrl: 'http://localhost:8787/token' },
+        'code',
+        'https://app.example/cb',
+        localFetch,
+      ),
+    ).resolves.toEqual({ accessToken: 'tok-local', scopes: '' });
+
+    const noNetwork = (async () => {
+      throw new Error('сеть не должна вызываться');
+    }) as typeof fetch;
+    await expect(
+      exchangeCodeForToken(
+        { clientId: 'c', exchangeUrl: 'http://exchange.example/token' },
+        'code',
+        'https://app.example/cb',
+        noNetwork,
+      ),
+    ).rejects.toMatchObject({ oauthCode: 'config_missing' });
+  });
 });
 
 describe('runWebFlowCallback', () => {

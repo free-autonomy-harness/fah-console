@@ -11,7 +11,7 @@ export const CHRONICLE_URL = 'https://free-autonomy-harness.github.io/fah-chroni
  * появляются в дашборде без правки кода консоли.
  */
 export type ProjectAlias = string;
-export type TaskState = 'task' | 'active' | 'done' | 'failed' | 'needs-approval';
+export type TaskState = 'task' | 'active' | 'done' | 'failed' | 'needs-approval' | 'closed';
 
 export interface TargetProject {
   alias: string;
@@ -107,19 +107,38 @@ function stripYamlComment(line: string): string {
   for (let index = 0; index < line.length; index += 1) {
     const char = line[index];
     if (char === "'" && quote !== 'double') {
-      if (quote === 'single' && line[index + 1] === "'") {
-        index += 1;
-      } else {
-        quote = quote === 'single' ? null : 'single';
+      if (quote === 'single') {
+        if (line[index + 1] === "'") {
+          index += 1;
+        } else {
+          quote = null;
+        }
+      } else if (startsYamlScalar(line, index)) {
+        quote = 'single';
       }
     } else if (char === '"' && quote !== 'single' && line[index - 1] !== '\\') {
-      quote = quote === 'double' ? null : 'double';
+      if (quote === 'double') {
+        quote = null;
+      } else if (startsYamlScalar(line, index)) {
+        quote = 'double';
+      }
     } else if (char === '#' && quote === null && (index === 0 || /\s/.test(line[index - 1]!))) {
       return line.slice(0, index);
     }
   }
   if (quote !== null) throw new Error('unterminated quoted YAML scalar');
   return line;
+}
+
+/**
+ * Кавычка в YAML открывает scalar только в его начале (`key: 'v'`, `- 'v'`),
+ * а не в середине plain-scalar: апостроф в `it's` — обычный символ, не кавычка.
+ */
+function startsYamlScalar(line: string, index: number): boolean {
+  let cursor = index - 1;
+  while (cursor >= 0 && /\s/.test(line[cursor]!)) cursor -= 1;
+  if (cursor < 0) return true;
+  return line[cursor] === ':' || line[cursor] === '-';
 }
 
 function parseYamlScalar(raw: string): string {
@@ -137,7 +156,11 @@ function parseYamlScalar(raw: string): string {
     if (!raw.endsWith("'")) throw new Error('unterminated single-quoted YAML scalar');
     return raw.slice(1, -1).replaceAll("''", "'");
   }
-  if (/[\[\]{}]/.test(raw)) throw new Error('structured inline YAML values are not supported');
+  // Flow-коллекции не поддерживаются: отклоняем только скобки в НАЧАЛЕ
+  // plain-scalar (`{url: ...}` / `[a, b]`), а не внутри текста или URL.
+  if (raw.startsWith('[') || raw.startsWith('{')) {
+    throw new Error('structured inline YAML values are not supported');
+  }
   return raw.trim();
 }
 
@@ -222,7 +245,9 @@ export function taskState(labels: ReadonlySet<string>, issueState: 'open' | 'clo
   if (labels.has('harness:needs-approval')) return 'needs-approval';
   if (labels.has('harness:failed') || labels.has('harness:blocked')) return 'failed';
   if (labels.has('harness:active') || labels.has('harness:continue')) return 'active';
-  if (issueState === 'closed') return 'done';
+  // Закрытый issue без harness-лейбла не доказывает успех: задачу могли
+  // закрыть вручную или как дубль. Это нейтральное 'closed', а не done.
+  if (issueState === 'closed') return 'closed';
   return 'task';
 }
 
@@ -261,6 +286,11 @@ function parseIssueUrl(value: unknown, number: number): string | null {
   }
 }
 
+/** Логин бота harness по умолчанию (HARNESS_BOT_LOGIN в harness-core). */
+export const HARNESS_BOT_LOGIN = 'free-autonomy-harness-bot[bot]';
+
+export const HARNESS_STATE_MARKER = '<!-- harness-state v1 -->';
+
 /** Извлекает итог и PR из state/progress-комментариев harness. */
 export function extractTaskDetails(payload: unknown): TaskDetails {
   if (!Array.isArray(payload)) throw new Error('GitHub comments response must be an array');
@@ -271,6 +301,10 @@ export function extractTaskDetails(payload: unknown): TaskDetails {
   for (const comment of payload) {
     if (!isRecord(comment) || typeof comment.body !== 'string') continue;
     const body = comment.body;
+    const author =
+      isRecord(comment.user) && typeof comment.user.login === 'string'
+        ? comment.user.login
+        : null;
     for (const match of body.matchAll(PR_URL_PATTERN)) {
       const parsed = parsePrUrl(match[0]);
       if (parsed !== null) {
@@ -278,23 +312,27 @@ export function extractTaskDetails(payload: unknown): TaskDetails {
         prNumber = parsed.number;
       }
     }
-    const stateSummary = stateCommentSummary(body);
+    const stateSummary = stateCommentSummary(body, author);
     if (stateSummary !== null) summary = stateSummary;
   }
   return { summary, prUrl, prNumber };
 }
 
 const PR_URL_PATTERN =
-  /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d+(?=[\s)\]},;`]|$)/g;
+  /https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/pull\/\d+(?=[\s)\]},;.!?»"']|$)/g;
 
 /**
  * Итог задачи harness пишет в state-комментарий: `<!-- harness-state v1 -->`
  * с JSON-блоком (`summary`) либо строкой `Сделано: ...` (см. scripts/common.py
- * harness-core). Поздние комментарии перезаписывают ранние.
+ * harness-core). Строка «Сделано:» принимается только от state-комментария:
+ * с маркером или от бота harness — обычный комментарий пользователя с такой
+ * строкой не подменяет итог. Поздние комментарии перезаписывают ранние.
  */
-function stateCommentSummary(body: string): string | null {
+function stateCommentSummary(body: string, author: string | null): string | null {
   const fromJson = stateJsonSummary(body);
   if (fromJson !== null) return fromJson;
+  const trusted = body.includes(HARNESS_STATE_MARKER) || author === HARNESS_BOT_LOGIN;
+  if (!trusted) return null;
   for (const rawLine of body.split(/\r?\n/)) {
     const match = /^Сделано:\s*(.+)$/.exec(rawLine.trim());
     if (match !== null) {
@@ -306,7 +344,7 @@ function stateCommentSummary(body: string): string | null {
 }
 
 function stateJsonSummary(body: string): string | null {
-  const marker = '<!-- harness-state v1 -->';
+  const marker = HARNESS_STATE_MARKER;
   const markerAt = body.indexOf(marker);
   if (markerAt < 0) return null;
   const rest = body.slice(markerAt + marker.length);

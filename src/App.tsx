@@ -55,10 +55,10 @@ export function App() {
     });
   }, []);
 
-  const handleSignOut = (): void => {
+  const handleSignOut = useCallback((): void => {
     signOut();
     setView({ kind: 'login' });
-  };
+  }, [signOut]);
 
   if (view.kind === 'loading') {
     return (

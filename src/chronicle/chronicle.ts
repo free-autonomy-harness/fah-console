@@ -1,5 +1,5 @@
 import type { KVStore } from '../auth/storage';
-import { browserLocalStore, prefixedStore } from '../auth/storage';
+import { browserLocalStore, prefixedStore, STORE_PREFIX } from '../auth/storage';
 
 export interface ChronicleEntry {
   id: string;
@@ -21,7 +21,30 @@ function chronicleKey(userId: number): string {
   return `chronicle:${userId}`;
 }
 
-/** Личная хроника: записи одного пользователя изолированы от записей других. */
+/** Полный ключ localStorage для хроники пользователя (для storage-событий). */
+export function chronicleStorageKey(userId: number, prefix: string = STORE_PREFIX): string {
+  return `${prefix}${chronicleKey(userId)}`;
+}
+
+/**
+ * storage-событие относится к хронике этого пользователя? `key === null` —
+ * событие clear() другого таба: перечитываем всё. События по чужим ключам
+ * и чужому user id игнорируются.
+ */
+export function isChronicleStorageEvent(
+  key: string | null,
+  userId: number,
+  prefix: string = STORE_PREFIX,
+): boolean {
+  if (key === null) return true;
+  return key === chronicleStorageKey(userId, prefix);
+}
+
+/**
+ * Личная хроника: записи одного пользователя изолированы от записей других.
+ * Каждая мутация читает актуальное хранилище и сохраняет чужие записи:
+ * параллельные вкладки не затирают хроники друг друга (merge по id).
+ */
 export class ChronicleStore {
   private readonly store: KVStore;
 
@@ -39,20 +62,12 @@ export class ChronicleStore {
    * Запись с чужим user id никогда не попадает в снимок владельца.
    */
   snapshot(userId: number): ChronicleSnapshot {
-    const raw = this.store.get(chronicleKey(userId));
-    if (raw === null) return { entries: [], error: null };
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      if (!Array.isArray(parsed)) {
-        return { entries: [], error: 'Хроника повреждена: ожидался список записей.' };
-      }
-      const entries = parsed.filter(
-        (entry): entry is ChronicleEntry => isEntry(entry) && entry.userId === userId,
-      );
-      return { entries: sortEntries(entries), error: null };
-    } catch {
-      return { entries: [], error: 'Хроника повреждена: не удалось прочитать сохранённые записи.' };
-    }
+    const raw = this.readRaw(userId);
+    if (raw.error !== null) return { entries: [], error: raw.error };
+    return {
+      entries: sortEntries(raw.entries.filter((entry) => entry.userId === userId)),
+      error: null,
+    };
   }
 
   /** Добавляет запись владельцу; пустой текст отклоняется. */
@@ -65,25 +80,44 @@ export class ChronicleStore {
       text: trimmed.slice(0, MAX_TEXT_LENGTH),
       createdAt: now.toISOString(),
     };
-    const snapshot = this.snapshot(userId);
-    if (snapshot.error !== null) return null;
-    snapshot.entries.push(entry);
-    this.write(userId, snapshot.entries);
+    const raw = this.readRaw(userId);
+    if (raw.error !== null) return null;
+    // Merge с актуальным содержимым: запись другой вкладки не теряется.
+    const next = raw.entries.filter((item) => item.id !== entry.id);
+    next.push(entry);
+    this.store.set(chronicleKey(userId), JSON.stringify(next));
     return entry;
   }
 
   /** Удалять можно только записи своего user id; чужой ключ вернёт false. */
   remove(userId: number, entryId: string): boolean {
-    const snapshot = this.snapshot(userId);
-    if (snapshot.error !== null) return false;
-    const next = snapshot.entries.filter((entry) => entry.id !== entryId);
-    if (next.length === snapshot.entries.length) return false;
-    this.write(userId, next);
+    const raw = this.readRaw(userId);
+    if (raw.error !== null) return false;
+    const target = raw.entries.find((entry) => entry.id === entryId);
+    if (target === undefined || target.userId !== userId) return false;
+    this.store.set(
+      chronicleKey(userId),
+      JSON.stringify(raw.entries.filter((entry) => entry.id !== entryId)),
+    );
     return true;
   }
 
-  private write(userId: number, entries: ChronicleEntry[]): void {
-    this.store.set(chronicleKey(userId), JSON.stringify(entries));
+  /**
+   * Сырые записи из хранилища без фильтра по владельцу: мутации не должны
+   * молча выбрасывать то, что успела записать другая вкладка.
+   */
+  private readRaw(userId: number): { entries: ChronicleEntry[]; error: string | null } {
+    const raw = this.store.get(chronicleKey(userId));
+    if (raw === null) return { entries: [], error: null };
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!Array.isArray(parsed)) {
+        return { entries: [], error: 'Хроника повреждена: ожидался список записей.' };
+      }
+      return { entries: parsed.filter(isEntry), error: null };
+    } catch {
+      return { entries: [], error: 'Хроника повреждена: не удалось прочитать сохранённые записи.' };
+    }
   }
 }
 

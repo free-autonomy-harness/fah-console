@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   buildCreateRepoIssue,
   createRepositoryTask,
+  isRepositorySubmissionLocked,
   MAX_REPOSITORY_DESCRIPTION_LENGTH,
   validateRepositoryName,
   validateRepositoryTask,
@@ -73,6 +74,22 @@ describe('repository task validation and deterministic body', () => {
       body: 'создай репо `harness-shop_front-2`\n\ntemplate: leaf\n\nОписание: Витрина для проверки create_repo.',
     });
   });
+
+  it('добавляет source_issue в body заявки, когда форма открыта из задачи', () => {
+    const payload = buildCreateRepoIssue({ ...validDraft, template: 'vite', sourceIssue: 42 });
+    expect(payload.body).toContain('source_issue: #42');
+    expect(payload.body).toContain('создай репо `harness-shop_front-2`');
+    // Некорректный номер не попадает в текст.
+    expect(buildCreateRepoIssue({ ...validDraft, template: 'vite', sourceIssue: 0 }).body).not.toContain('source_issue');
+    expect(buildCreateRepoIssue({ ...validDraft, template: 'vite', sourceIssue: null }).body).not.toContain('source_issue');
+  });
+
+  it('форма блокируется на время запроса и после успеха', () => {
+    expect(isRepositorySubmissionLocked('submitting')).toBe(true);
+    expect(isRepositorySubmissionLocked('sent')).toBe(true);
+    expect(isRepositorySubmissionLocked('idle')).toBe(false);
+    expect(isRepositorySubmissionLocked('error')).toBe(false);
+  });
 });
 
 describe('createRepositoryTask', () => {
@@ -101,6 +118,15 @@ describe('createRepositoryTask', () => {
       template: 'vite',
     }));
     expect(JSON.parse(String(init?.body))).not.toHaveProperty('labels');
+  });
+
+  it('передаёт source_issue из черновика в тело issue', async () => {
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      jsonResponse(createdIssue()),
+    );
+    await createRepositoryTask('token', { ...validDraft, sourceIssue: 77 }, { fetchImpl });
+    const [, init] = fetchImpl.mock.calls[0] ?? [];
+    expect(JSON.parse(String(init?.body)).body).toContain('source_issue: #77');
   });
 
   it('не обращается к сети при невалидной форме', async () => {

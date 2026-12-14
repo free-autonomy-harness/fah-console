@@ -7,12 +7,22 @@ export const BASE_PATH = '/harness-console/';
 export const LIVE_URL = 'https://free-autonomy-harness.github.io/harness-console/';
 
 /**
+ * Единственное определение репозитория harness в консоли: issues/targets,
+ * Actions secrets/variables, runbook, event-bus и audit-дневник живут здесь.
+ * Остальные модули импортируют его отсюда, а не дублируют литерал.
+ */
+export const CORE_REPO = 'free-autonomy-harness/harness-core';
+
+/**
  * Репозиторий, в Actions secrets/variables которого живут ключи провайдера
  * (слоты + HARNESS_KEY_SLOTS) и где ведётся issue-дневник harness.
  */
-export const KEY_VAULT_REPO = 'free-autonomy-harness/harness-core';
+export const KEY_VAULT_REPO = CORE_REPO;
 
-/** Номер issue-дневника, в который пишутся audit-комментарии операций с ключами. */
+/**
+ * Номер issue-дневника harness, в который пишутся audit-комментарии операций
+ * с ключами и действиями оператора (единый audit-констант консоли).
+ */
 export const KEY_AUDIT_ISSUE_NUMBER = 15;
 
 /**

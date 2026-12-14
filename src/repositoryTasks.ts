@@ -1,9 +1,11 @@
+import { CORE_REPO } from './config';
+
 export const REPOSITORY_NAME_PATTERN = /^harness-[a-z0-9_-]+$/;
 export const REPOSITORY_TEMPLATES = ['vite', 'leaf'] as const;
 export const MAX_REPOSITORY_NAME_LENGTH = 100;
 export const MAX_REPOSITORY_DESCRIPTION_LENGTH = 280;
 
-const CREATE_ISSUE_URL = 'https://api.github.com/repos/free-autonomy-harness/harness-core/issues';
+const CREATE_ISSUE_URL = `https://api.github.com/repos/${CORE_REPO}/issues`;
 const FUTURE_REPOSITORY_URL = 'https://github.com/free-autonomy-harness/';
 
 export type RepositoryTemplate = (typeof REPOSITORY_TEMPLATES)[number];
@@ -12,12 +14,26 @@ export interface RepositoryTaskDraft {
   name: string;
   template: string;
   description: string;
+  /** Issue-источник (открытая задача дашборда), если заявка создаётся из неё. */
+  sourceIssue?: number | null;
 }
 
 export interface RepositoryTaskInput {
   name: string;
   template: RepositoryTemplate;
   description: string;
+  sourceIssue?: number | null;
+}
+
+/** Фаза отправки формы: после submitting/sent повторная отправка запрещена. */
+export type RepositorySubmissionPhase = 'idle' | 'submitting' | 'error' | 'sent';
+
+/**
+ * Форма блокируется на время запроса и после успеха: повторный submit не
+ * должен создать второй issue (двойной клик/Enter).
+ */
+export function isRepositorySubmissionLocked(phase: RepositorySubmissionPhase): boolean {
+  return phase === 'submitting' || phase === 'sent';
 }
 
 export interface RepositoryTaskValidationErrors {
@@ -81,16 +97,24 @@ export function validateRepositoryTask(
 
 /** Детерминированная create_repo-команда: labels для запуска не нужны. */
 export function buildCreateRepoIssue(input: RepositoryTaskInput): CreateRepoIssuePayload {
-  const body = [
+  const lines = [
     `создай репо \`${input.name}\``,
     '',
     `template: ${input.template}`,
-    '',
-    `Описание: ${input.description.trim()}`,
-  ].join('\n');
+  ];
+  const sourceIssue = input.sourceIssue;
+  if (
+    sourceIssue !== undefined &&
+    sourceIssue !== null &&
+    Number.isInteger(sourceIssue) &&
+    sourceIssue > 0
+  ) {
+    lines.push('', `source_issue: #${sourceIssue}`);
+  }
+  lines.push('', `Описание: ${input.description.trim()}`);
   return {
     title: `create_repo: ${input.name}`,
-    body,
+    body: lines.join('\n'),
   };
 }
 
@@ -113,6 +137,7 @@ export async function createRepositoryTask(
     name: draft.name,
     template: draft.template as RepositoryTemplate,
     description: draft.description,
+    sourceIssue: draft.sourceIssue ?? null,
   };
   const issue = buildCreateRepoIssue(input);
   const fetchImpl = options.fetchImpl ?? fetch;

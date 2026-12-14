@@ -9,6 +9,7 @@ import {
   RUNS_HISTORY_LIMIT,
   WORKFLOW_NAMES,
   buildDispatchPayload,
+  canOperateRepo,
   cancelWorkflowRun,
   dispatchWorkflow,
   isActiveRun,
@@ -16,6 +17,7 @@ import {
   loadRunsHistory,
   loadWorkflowCatalog,
   loadWorkflowInputsSchema,
+  operatorRepos,
   postIssueComment,
   writeAuditEntry,
 } from '../runs';
@@ -73,10 +75,15 @@ export function RunsSection({ session }: RunsSectionProps) {
       setLoading(true);
       setLoadError(null);
       try {
-        const [catalog, operator] = await Promise.all([
-          loadWorkflowCatalog(session.accessToken, { signal }),
-          loadOperatorStatus(session.accessToken, { signal }),
-        ]);
+        const catalog = await loadWorkflowCatalog(session.accessToken, { signal });
+        if (signal.aborted) return;
+        // Права проверяются по каждому репозиторию workflow отдельно:
+        // test-user живёт в harness-work и требует push именно там.
+        const operator = await loadOperatorStatus(
+          session.accessToken,
+          operatorRepos(catalog.workflows),
+          { signal },
+        );
         const [history, schemaEntries] = await Promise.all([
           loadRunsHistory(session.accessToken, catalog.workflows, { signal }),
           Promise.all(
@@ -173,6 +180,12 @@ export function RunsSection({ session }: RunsSectionProps) {
     if (busy !== null || context === null) return;
     const entry = dispatchable.find((item) => item.key === selectedKey);
     if (entry === undefined) return;
+    if (!canOperateRepo(context.operator, entry.workflow.repo)) {
+      setActionError(
+        `Нет push-доступа к ${entry.workflow.repo}: запуск «${entry.workflow.name}» недоступен.`,
+      );
+      return;
+    }
     const busyKey = `dispatch:${selectedKey}`;
     setBusy(busyKey);
     setActionError(null);
@@ -205,6 +218,10 @@ export function RunsSection({ session }: RunsSectionProps) {
 
   const handleCancel = async (run: RunRecord): Promise<void> => {
     if (busy !== null) return;
+    if (!canOperateRepo(context?.operator ?? null, run.repo)) {
+      setActionError(`Нет push-доступа к ${run.repo}: отмена прогона недоступна.`);
+      return;
+    }
     const busyKey = `cancel:${run.id}`;
     setBusy(busyKey);
     setActionError(null);
@@ -234,6 +251,10 @@ export function RunsSection({ session }: RunsSectionProps) {
       setActionError(`У прогона ${run.id} не распознан номер задачи: retry-комментарий некуда писать.`);
       return;
     }
+    if (!canOperateRepo(context?.operator ?? null, CORE_REPO)) {
+      setActionError(`Нет push-доступа к ${CORE_REPO}: retry-комментарий недоступен.`);
+      return;
+    }
     const busyKey = `retry:${run.id}`;
     setBusy(busyKey);
     setActionError(null);
@@ -259,6 +280,10 @@ export function RunsSection({ session }: RunsSectionProps) {
 
   const isOperator = context?.operator.isOperator === true;
   const runs = context?.runs ?? [];
+  const selectedWorkflow = dispatchable.find((entry) => entry.key === selectedKey)?.workflow ?? null;
+  const canDispatchSelected =
+    selectedWorkflow !== null && canOperateRepo(context?.operator ?? null, selectedWorkflow.repo);
+  const operator = context?.operator ?? null;
 
   return (
     <section className="runs-card" aria-labelledby="runs-title">
@@ -300,6 +325,17 @@ export function RunsSection({ session }: RunsSectionProps) {
             <p key={error} className="runs-action-error" role="alert">{error}</p>
           ))}
 
+          {operator !== null && operator.repos.length > 0 && (
+            <ul className="runs-permissions" aria-label="Права по репозиториям workflow">
+              {operator.repos.map((permission) => (
+                <li key={permission.repo}>
+                  <code>{permission.repo}</code>:{' '}
+                  {permission.admin ? 'admin' : permission.push ? 'push' : 'только чтение'}
+                </li>
+              ))}
+            </ul>
+          )}
+
           {isOperator && dispatchable.length > 0 ? (
             <form className="runs-form" onSubmit={(event) => void handleDispatch(event)} noValidate>
               <div className="runs-form-grid">
@@ -336,9 +372,19 @@ export function RunsSection({ session }: RunsSectionProps) {
                   </label>
                 ))}
               </div>
-              <button type="submit" className="btn btn-primary" disabled={busy !== null}>
+              <button
+                type="submit"
+                className="btn btn-primary"
+                disabled={busy !== null || !canDispatchSelected}
+              >
                 {busy === `dispatch:${selectedKey}` ? 'Запускаем…' : 'Запустить прогон'}
               </button>
+              {!canDispatchSelected && selectedWorkflow !== null && (
+                <p className="runs-note">
+                  Нет push-доступа к <code>{selectedWorkflow.repo}</code>: запуск
+                  «{selectedWorkflow.name}» недоступен, история остаётся видимой.
+                </p>
+              )}
               {schemaResult?.note !== null && schemaResult?.note !== undefined && (
                 <p className="runs-note">{schemaResult.note}</p>
               )}
@@ -377,7 +423,7 @@ export function RunsSection({ session }: RunsSectionProps) {
                   </div>
                   {isOperator && (
                     <div className="run-actions">
-                      {isActiveRun(run.status) && (
+                      {isActiveRun(run.status) && canOperateRepo(operator, run.repo) && (
                         <button
                           type="button"
                           className="btn"
@@ -387,7 +433,7 @@ export function RunsSection({ session }: RunsSectionProps) {
                           {busy === `cancel:${run.id}` ? 'Отменяем…' : 'Отменить'}
                         </button>
                       )}
-                      {run.issue !== null && (
+                      {run.issue !== null && canOperateRepo(operator, CORE_REPO) && (
                         <button
                           type="button"
                           className="btn"
