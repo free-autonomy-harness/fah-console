@@ -5,7 +5,7 @@
  * принимаем только дефисы — заявленное имя совпадает с созданным.
  */
 export const REPOSITORY_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{1,30}$/;
-export const REPOSITORY_TEMPLATES = ['vite', 'leaf'] as const;
+export const REPOSITORY_TEMPLATES = ['vite'] as const;
 export const MAX_REPOSITORY_NAME_LENGTH = 31;
 export const MAX_REPOSITORY_DESCRIPTION_LENGTH = 280;
 
@@ -73,7 +73,7 @@ export function validateRepositoryTask(
   const nameError = validateRepositoryName(draft.name);
   if (nameError !== null) errors.name = nameError;
   if (!REPOSITORY_TEMPLATES.includes(draft.template as RepositoryTemplate)) {
-    errors.template = 'Выберите template: vite или leaf.';
+    errors.template = 'Выберите template: vite.';
   }
   if (draft.description.trim() === '') {
     errors.description = 'Добавьте короткое описание задачи.';
@@ -85,8 +85,10 @@ export function validateRepositoryTask(
 
 /**
  * Детерминированный текст заявки: фраза-маркер create_repo + имя в коде +
- * явная целая строка `template: …` (обязательна, без неё triage вернёт
- * уточнение). Запуск задачи делает triage харнеса по labels (target:<alias>,
+ * явная целая строка `template: …`. Честно о текущем контуре: triage пока не
+ * читает `template:`, а `_dispatch_repo_new` всегда создаёт vite-репозиторий;
+ * leaf (служебный лист) консолью не создаётся вовсе — только ручным trusted
+ * dispatch. Запуск задачи делает triage харнеса по labels (target:<alias>,
  * harness:task и т.п.), которые он вешает сам; создание репозитория —
  * доверенный workflow manage/repo-new, а не консоль и не браузер.
  */

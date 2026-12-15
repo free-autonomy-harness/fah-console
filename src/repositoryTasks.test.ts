@@ -3,6 +3,7 @@ import {
   buildCreateRepoIssue,
   createRepositoryTask,
   MAX_REPOSITORY_DESCRIPTION_LENGTH,
+  REPOSITORY_TEMPLATES,
   validateRepositoryName,
   validateRepositoryTask,
 } from './repositoryTasks';
@@ -72,12 +73,16 @@ describe('repository name validation', () => {
 });
 
 describe('repository task validation and deterministic body', () => {
-  it('требует vite/leaf и короткое непустое описание', () => {
+  it('требует vite и короткое непустое описание', () => {
+    expect(REPOSITORY_TEMPLATES).toEqual(['vite']);
     expect(validateRepositoryTask({ name: 'bad name', template: 'next', description: ' ' })).toEqual({
       name: expect.stringContaining('slug'),
-      template: expect.stringContaining('vite или leaf'),
+      template: expect.stringContaining('vite'),
       description: expect.stringContaining('короткое описание'),
     });
+    expect(validateRepositoryTask({ ...validDraft, template: 'leaf' }).template).toBe(
+      'Выберите template: vite.',
+    );
     expect(validateRepositoryTask({
       ...validDraft,
       description: 'x'.repeat(MAX_REPOSITORY_DESCRIPTION_LENGTH + 1),
@@ -86,9 +91,9 @@ describe('repository task validation and deterministic body', () => {
   });
 
   it('строит заявку с маркером create_repo и явным template', () => {
-    expect(buildCreateRepoIssue({ ...validDraft, template: 'leaf' })).toEqual({
-      title: 'create_repo: shop-front-2',
-      body: 'создай репо `shop-front-2`\n\ntemplate: leaf\n\nОписание: Витрина для проверки create_repo.',
+    expect(buildCreateRepoIssue({ ...validDraft, name: 'console-f2', template: 'vite' })).toEqual({
+      title: 'create_repo: console-f2',
+      body: 'создай репо `console-f2`\n\ntemplate: vite\n\nОписание: Витрина для проверки create_repo.',
     });
     expect(buildCreateRepoIssue(validDraft).body).toContain('template: vite');
   });

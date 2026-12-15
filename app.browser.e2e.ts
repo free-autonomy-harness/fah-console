@@ -1182,7 +1182,7 @@ const STATE_COMMENT_DONE =
   JSON.stringify({
     iteration: 3,
     finished: true,
-    summary: 'Репозиторий free-autonomy-harness/fah-console-e2e создан из template leaf',
+    summary: 'Репозиторий free-autonomy-harness/fah-console-e2e создан из template vite',
     next: '',
   }) +
   '\n```';
@@ -1201,7 +1201,7 @@ test('create_repo: цепочка issue → харнес → ссылка на �
   await page.goto('/');
   await openCreateRepositoryForm(page);
   await page.locator('#repository-name').fill('fah-console-e2e');
-  await page.locator('#repository-template').selectOption('leaf');
+  await page.locator('#repository-template').selectOption('vite');
   await page.locator('#repository-description').fill('Тестовое репо для P6.2');
   await page.getByRole('button', { name: 'Создать репозиторий' }).click();
 
@@ -1216,7 +1216,7 @@ test('create_repo: цепочка issue → харнес → ссылка на �
   expect(mock.issuePosts).toHaveLength(1);
   expect(mock.issuePosts[0]?.labels).toBeUndefined();
   expect(String(mock.issuePosts[0]?.body)).toContain('создай репо `fah-console-e2e`');
-  expect(String(mock.issuePosts[0]?.body)).toContain('template: leaf');
+  expect(String(mock.issuePosts[0]?.body)).toContain('template: vite');
 });
 
 test('create_repo: кнопка на карточке issue создаёт репозиторий и обновляет список targets', async ({
@@ -1264,7 +1264,7 @@ test('create_repo: кнопка на карточке issue создаёт ре�
   await expect(form).toContainText('target:console');
   await expect(form).toContainText('#180');
   await page.locator('#repository-name').fill('fah-console-e2e');
-  await page.locator('#repository-template').selectOption('leaf');
+  await page.locator('#repository-template').selectOption('vite');
   await page.locator('#repository-description').fill('Тестовое репо с карточки issue #180');
   await form.getByRole('button', { name: 'Создать репозиторий', exact: true }).click();
 
@@ -1282,7 +1282,7 @@ test('create_repo: кнопка на карточке issue создаёт ре�
   ).toBeVisible();
   expect(mock.issuePosts).toHaveLength(1);
   expect(String(mock.issuePosts[0]?.body)).toContain('создай репо `fah-console-e2e`');
-  expect(String(mock.issuePosts[0]?.body)).toContain('template: leaf');
+  expect(String(mock.issuePosts[0]?.body)).toContain('template: vite');
   expect(pageErrors).toEqual([]);
 });
 
@@ -1308,7 +1308,7 @@ test('create_repo: блокировка харнесом показываетс�
   await page.goto('/');
   await openCreateRepositoryForm(page);
   await page.locator('#repository-name').fill('fah-console-e2e');
-  await page.locator('#repository-template').selectOption('leaf');
+  await page.locator('#repository-template').selectOption('vite');
   await page.locator('#repository-description').fill('Тестовое репо для P6.2');
   await page.getByRole('button', { name: 'Создать репозиторий' }).click();
 
@@ -1336,7 +1336,7 @@ test('create_repo: 422 от GitHub при создании issue — честн�
   await page.goto('/');
   await openCreateRepositoryForm(page);
   await page.locator('#repository-name').fill('fah-console-e2e');
-  await page.locator('#repository-template').selectOption('leaf');
+  await page.locator('#repository-template').selectOption('vite');
   await page.locator('#repository-description').fill('Тестовое репо для P6.2');
   await page.getByRole('button', { name: 'Создать репозиторий' }).click();
 

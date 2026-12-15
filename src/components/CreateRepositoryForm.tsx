@@ -138,8 +138,8 @@ export function CreateRepositoryForm({
               ))}
             </select>
             <span id="repository-template-hint" className="field-hint">
-              Обязателен: vite — target-репо под задачу; leaf — служебный лист,
-              его triage через обычную ветку не создаёт и вернёт уточнение.
+              vite — target-репо под задачу; leaf (служебный лист) консоль пока
+              не создаёт — triage всегда запускает vite-репо.
             </span>
             {fieldErrors.template !== undefined && (
               <span className="field-error">{fieldErrors.template}</span>
