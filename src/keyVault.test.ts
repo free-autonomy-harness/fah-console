@@ -115,7 +115,7 @@ describe('isScopePermissionFailure (403 → нужен scope repo)', () => {
     const { fetchImpl } = routerFetch([
       { match: '/actions/secrets/public-key', respond: () => jsonResponse({ message: 'Forbidden' }, 403) },
     ]);
-    const result = await performKeyAction(TOKEN, 'octo', { kind: 'rotate', secretName: 'NVIDIA_API_KEY_1', value: 'x'.repeat(10) }, { fetchImpl });
+    const result = await performKeyAction(TOKEN, 'octo', { kind: 'rotate', secretName: keySlotSecretName(1), value: 'x'.repeat(10) }, { fetchImpl });
     expect(result.ok).toBe(false);
     if (!result.ok) {
       expect(result.kind).toBe('permission');

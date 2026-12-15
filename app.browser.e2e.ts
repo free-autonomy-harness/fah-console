@@ -455,9 +455,15 @@ async function mockGithub(
       if (status !== 200) return fulfillJson(route, status, { message: 'error' });
       return fulfillJson(route, 200, {
         workflows: [
-          { id: 101, name: 'core / dispatch', path: '.github/workflows/dispatch.yml', state: 'active' },
-          { id: 102, name: 'core / publish', path: '.github/workflows/publish.yml', state: 'active' },
-          { id: 440, name: 'work / test-user', path: '.github/workflows/test-user.yml', state: 'active' },
+          ...(pathname.startsWith('/repos/free-autonomy-harness/fah-work/')
+            ? [
+                { id: 220, name: 'work / agent', path: '.github/workflows/agent.yml', state: 'active' },
+                { id: 440, name: 'work / test-user', path: '.github/workflows/test-user.yml', state: 'active' },
+              ]
+            : [
+                { id: 101, name: 'core / dispatch', path: '.github/workflows/dispatch.yml', state: 'active' },
+                { id: 102, name: 'core / publish', path: '.github/workflows/publish.yml', state: 'active' },
+              ]),
         ],
       });
     }
@@ -1637,7 +1643,7 @@ function testUserRunFixture(overrides: Record<string, unknown> = {}): Record<str
     status: 'completed',
     conclusion: 'success',
     display_title: 'work / test-user',
-    html_url: 'https://github.com/free-autonomy-harness/fah-core/actions/runs/777',
+    html_url: 'https://github.com/free-autonomy-harness/fah-work/actions/runs/777',
     created_at: '2026-12-14T14:58:18Z',
     event: 'workflow_dispatch',
     ...overrides,
@@ -1715,10 +1721,11 @@ test('P6.5 адаптив: без горизонтального скролла 
 test('P6.5 test-user: сводки дневника, причина и PR из полного вердикта, прогоны с failure', async ({ page }) => {
   const mock = await mockGithub(page, {
     admin: false,
+    dashboard: { manifests: true },
     testUser: {
       diaryComments: [diaryVerdictFixture()],
       runs: [
-        testUserRunFixture({ id: 778, run_number: 10, conclusion: 'failure', created_at: '2026-12-13T20:37:25Z', html_url: 'https://github.com/free-autonomy-harness/fah-core/actions/runs/778' }),
+        testUserRunFixture({ id: 778, run_number: 10, conclusion: 'failure', created_at: '2026-12-13T20:37:25Z', html_url: 'https://github.com/free-autonomy-harness/fah-work/actions/runs/778' }),
         testUserRunFixture(),
       ],
       issueComments: { '48': [{ body: TEST_USER_FULL_E2E }] },
@@ -1736,14 +1743,18 @@ test('P6.5 test-user: сводки дневника, причина и PR из �
   await expect(section.locator('a[href="https://github.com/free-autonomy-harness/fah-core/issues/48"]')).toBeVisible();
   await expect(section.locator('a[href="https://github.com/free-autonomy-harness/fah-console/pull/21"]')).toBeVisible();
   await expect(section.locator('a[href="https://free-autonomy-harness.github.io/fah-console/"]')).toBeVisible();
-  await expect(section.locator('a[href="https://github.com/free-autonomy-harness/fah-core/actions/runs/777"]')).toBeVisible();
+  await expect(section.locator('a[href="https://github.com/free-autonomy-harness/fah-work/actions/runs/777"]')).toBeVisible();
   await expect(section).toContainText('Прогон завершился с ошибкой.');
   // Раздел только читает: никаких не-GET записей загрузка не делает.
   expect(mock.nonGetRequests).toEqual([]);
 });
 
 test('P6.5 test-user: empty при паузе — честное пустое состояние без фейковых результатов', async ({ page }) => {
-  await mockGithub(page, { admin: false, testUser: { diaryComments: [], runs: [] } });
+  await mockGithub(page, {
+    admin: false,
+    dashboard: { manifests: true },
+    testUser: { diaryComments: [], runs: [] },
+  });
   await seedSession(page);
 
   await page.goto('/');

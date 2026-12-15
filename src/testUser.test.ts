@@ -195,10 +195,12 @@ function mockFetch(options: MockOptions): typeof fetch {
       const status = options.workflowsStatus ?? 200;
       if (status !== 200) return json({ message: 'error' }, status);
       return json({
-        workflows: [
-          { id: 101, name: 'core / dispatch', path: '.github/workflows/dispatch.yml', state: 'active' },
-          { id: 440, name: 'work / test-user', path: '.github/workflows/test-user.yml', state: 'active' },
-        ],
+        workflows: url.includes('/repos/free-autonomy-harness/fah-work/')
+          ? [{ id: 440, name: 'work / test-user', path: '.github/workflows/test-user.yml', state: 'active' }]
+          : [
+              { id: 101, name: 'core / dispatch', path: '.github/workflows/dispatch.yml', state: 'active' },
+              { id: 102, name: 'core / publish', path: '.github/workflows/publish.yml', state: 'active' },
+            ],
       });
     }
     const issueMatch = /\/issues\/(\d+)\/comments/.exec(url);
@@ -265,9 +267,9 @@ function paginatedDiaryMock(options: { withLink: boolean; duplicateFreshOnLastPa
     }
     if (url.includes('/actions/workflows?')) {
       return json({
-        workflows: [
-          { id: 440, name: 'work / test-user', path: '.github/workflows/test-user.yml', state: 'active' },
-        ],
+        workflows: url.includes('/repos/free-autonomy-harness/fah-work/')
+          ? [{ id: 440, name: 'work / test-user', path: '.github/workflows/test-user.yml', state: 'active' }]
+          : [],
       });
     }
     return json({ message: 'unmocked' }, 404);
@@ -315,7 +317,7 @@ describe('testUser: загрузка результатов', () => {
     expect(result.runs[0]).toMatchObject({ id: 777, conclusion: 'success', failureReason: null });
     expect(result.runs[1]?.failureReason).toContain('ошибкой');
     expect(result.workflowRunsUrl).toBe(
-      'https://github.com/free-autonomy-harness/fah-core/actions/workflows/test-user.yml',
+      'https://github.com/free-autonomy-harness/fah-work/actions/workflows/test-user.yml',
     );
   });
 
