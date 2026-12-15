@@ -21,6 +21,9 @@ const SECRET_FIELD_PARTS = ['API', 'KEY'] as const;
 
 const SLOT_NAME_PREFIX = `${PROVIDER_NAME_PARTS.join('')}_${SECRET_FIELD_PARTS.join('_')}_`;
 
+/** Одиночное имя ключа без номера слота (историческая схема до `…_N`). */
+const SINGLE_KEY_NAME = SLOT_NAME_PREFIX.slice(0, -1);
+
 /** Каноническое имя секрета слота, например `…_1`, `…_2`. */
 export function keySlotSecretName(slot: number): string {
   return `${SLOT_NAME_PREFIX}${slot}`;
@@ -123,12 +126,21 @@ export interface KeySecretMeta {
   mask: string | null;
 }
 
+/** Чей ключ покрывает слот: repo-секрет панель редактирует, org — только показывает. */
+export type KeySlotSource = 'repo' | 'org';
+
+/** Чем задан ключ провайдера: нумерованными слотами, одиночным именем или ничем. */
+export type KeySource = 'numbered' | 'single' | 'none';
+
 export interface KeySlotStatus {
   slot: number;
+  /** Фактическое имя секрета: `…_N` или одиночное `…` для слота 1. */
   secretName: string;
   set: boolean;
   updatedAt: string | null;
   mask: string | null;
+  /** Источник заданного ключа; null — слот пуст. */
+  source: KeySlotSource | null;
 }
 
 export interface KeyVaultSnapshot {
@@ -140,6 +152,14 @@ export interface KeyVaultSnapshot {
   slots: KeySlotStatus[];
   /** Ключи провайдера вне слотной схемы (например, после переименования). */
   extraSecrets: KeySecretMeta[];
+  /** Чем задан ключ: нумерованные слоты важнее одиночного имени без номера. */
+  keySource: KeySource;
+  /** Имена org-секретов, доступных репозиторию (только имена, без значений). */
+  orgSecretNames: string[];
+  /** org secrets API недоступен (403/404 или иной сбой): таблица строится по repo-секретам. */
+  orgSecretsUnavailable: boolean;
+  /** Сколько слотов в таблице: max(declaredCount ?? 1, maxDetectedSlot, MIN_KEY_SLOTS). */
+  effectiveSlots: number;
 }
 
 export type KeyVaultStateErrorKind = 'permission' | 'github' | 'network' | 'response';
@@ -297,9 +317,40 @@ function toStateFailure(
 }
 
 function slotIndexOf(secretName: string): number | null {
+  // Одиночный ключ без номера считается слотом 1: ключ, заведённый до
+  // слотовой схемы (или как org-секрет), не теряется из таблицы.
+  if (secretName === SINGLE_KEY_NAME) return MIN_KEY_SLOTS;
   if (!secretName.startsWith(SLOT_NAME_PREFIX)) return null;
   const rest = secretName.slice(SLOT_NAME_PREFIX.length);
   return /^\d+$/.test(rest) ? Number(rest) : null;
+}
+
+/**
+ * Имена org-секретов, доступных репозиторию. Это вспомогательные данные:
+ * любой сбой чтения (403/404 у не-org-admin, сеть) не валит таблицу слотов,
+ * а помечается в snapshot как orgSecretsUnavailable.
+ */
+async function loadOrgSecretNames(
+  accessToken: string,
+  options: { fetchImpl: typeof fetch; signal?: AbortSignal },
+): Promise<{ names: string[]; unavailable: boolean }> {
+  const response = await apiRequest(
+    `${GITHUB_API_URL}/repos/${KEY_VAULT_REPO}/actions/organization-secrets?per_page=100`,
+    'GET',
+    'Чтение org-секретов',
+    accessToken,
+    options,
+  );
+  if (!response.ok) return { names: [], unavailable: true };
+  const payload = parseRecord(response.text);
+  if (payload === null) return { names: [], unavailable: true };
+  const list = Array.isArray(payload.secrets) ? payload.secrets : [];
+  const names: string[] = [];
+  for (const item of list) {
+    if (!isRecord(item) || typeof item.name !== 'string' || item.name.trim() === '') continue;
+    names.push(item.name.toUpperCase());
+  }
+  return { names, unavailable: false };
 }
 
 /**
@@ -338,7 +389,17 @@ export async function loadKeyVaultState(
   if (!admin || !isOperatorLogin(viewerLogin)) {
     return {
       ok: true,
-      snapshot: { isAdmin: false, slotCount: null, slotCountRaw: null, slots: [], extraSecrets: [] },
+      snapshot: {
+        isAdmin: false,
+        slotCount: null,
+        slotCountRaw: null,
+        slots: [],
+        extraSecrets: [],
+        keySource: 'none',
+        orgSecretNames: [],
+        orgSecretsUnavailable: false,
+        effectiveSlots: 0,
+      },
     };
   }
 
@@ -386,9 +447,18 @@ export async function loadKeyVaultState(
     return toStateFailure(variableResponse, true);
   }
 
+  const orgSecrets = await loadOrgSecretNames(accessToken, { fetchImpl, signal });
+  const orgNames = new Set(orgSecrets.names);
+
   const declaredCount = slotCountRaw === null ? null : parseSlotCount(slotCountRaw);
   const extraSecrets: KeySecretMeta[] = [];
   let maxDetectedSlot = 0;
+  let hasNumberedKey = false;
+  let hasSingleKey = false;
+  const noteProviderName = (name: string): void => {
+    if (name === SINGLE_KEY_NAME) hasSingleKey = true;
+    else hasNumberedKey = true;
+  };
   for (const [name, updatedAt] of names) {
     const slot = slotIndexOf(name);
     if (slot === null) {
@@ -398,24 +468,62 @@ export async function loadKeyVaultState(
       }
       continue;
     }
+    noteProviderName(name);
     maxDetectedSlot = Math.max(maxDetectedSlot, slot);
   }
-  const displayCount = Math.max(declaredCount ?? 0, maxDetectedSlot, MIN_KEY_SLOTS);
+  for (const name of orgNames) {
+    const slot = slotIndexOf(name);
+    if (slot === null) continue;
+    noteProviderName(name);
+    maxDetectedSlot = Math.max(maxDetectedSlot, slot);
+  }
+  const keySource: KeySource = hasNumberedKey ? 'numbered' : hasSingleKey ? 'single' : 'none';
+  // Отсутствие переменной = один слот по умолчанию; найденные секреты
+  // (repo или org) и объявленное количество могут расширить таблицу.
+  const displayCount = Math.max(declaredCount ?? MIN_KEY_SLOTS, maxDetectedSlot, MIN_KEY_SLOTS);
   const slots: KeySlotStatus[] = [];
   for (let slot = 1; slot <= displayCount; slot += 1) {
-    const secretName = keySlotSecretName(slot);
-    const updatedAt = names.get(secretName) ?? null;
+    const numberedName = keySlotSecretName(slot);
+    const numberedInRepo = names.has(numberedName);
+    const numberedInOrg = orgNames.has(numberedName);
+    let secretName = numberedName;
+    let source: KeySlotSource | null = null;
+    let updatedAt: string | null = null;
+    if (numberedInRepo || numberedInOrg) {
+      // Нумерованный слот приоритетнее одиночного имени.
+      source = numberedInRepo ? 'repo' : 'org';
+      updatedAt = numberedInRepo ? names.get(numberedName) ?? null : null;
+    } else if (slot === 1) {
+      const singleInRepo = names.has(SINGLE_KEY_NAME);
+      const singleInOrg = orgNames.has(SINGLE_KEY_NAME);
+      if (singleInRepo || singleInOrg) {
+        secretName = SINGLE_KEY_NAME;
+        source = singleInRepo ? 'repo' : 'org';
+        updatedAt = singleInRepo ? names.get(SINGLE_KEY_NAME) ?? null : null;
+      }
+    }
     slots.push({
       slot,
       secretName,
-      set: names.has(secretName),
+      set: source !== null,
       updatedAt,
       mask: maskIfAllowed(null),
+      source,
     });
   }
   return {
     ok: true,
-    snapshot: { isAdmin: true, slotCount: declaredCount, slotCountRaw, slots, extraSecrets },
+    snapshot: {
+      isAdmin: true,
+      slotCount: declaredCount,
+      slotCountRaw,
+      slots,
+      extraSecrets,
+      keySource,
+      orgSecretNames: orgSecrets.names,
+      orgSecretsUnavailable: orgSecrets.unavailable,
+      effectiveSlots: displayCount,
+    },
   };
 }
 

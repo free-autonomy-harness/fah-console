@@ -272,7 +272,9 @@ export function KeyVaultPanel({ session, onOperatorReauth }: KeyVaultPanelProps)
   const snapshot = load.snapshot;
   const slotsLine =
     snapshot.slotCount === null
-      ? `не задана${snapshot.slotCountRaw !== null ? ' (некорректное значение)' : ''}`
+      ? snapshot.slotCountRaw !== null
+        ? 'не задана (некорректное значение) → 1 слот (по умолчанию)'
+        : 'не задана → 1 слот (по умолчанию)'
       : String(snapshot.slotCount);
   const description =
     pending === null ? null : describePending(pending, snapshot, toName, slotsDraft, session.login);
@@ -289,11 +291,11 @@ export function KeyVaultPanel({ session, onOperatorReauth }: KeyVaultPanelProps)
         </button>
       </div>
       <p className="key-vault-note">
-        Слоты секретов <code>…_1..N</code> и переменная <code>{KEY_SLOTS_VARIABLE}</code>.
-        GitHub не отдаёт значения секретов: доступен только статус «задан» и время обновления.
-        Значения не показываются, не сохраняются и не попадают в логи; перед записью значение
-        шифруется sealed box публичным ключом репозитория. Каждое изменение фиксируется
-        audit-комментарием в дневнике{' '}
+        Слоты секретов <code>…_1..N</code> (или одиночный ключ без номера) и переменная{' '}
+        <code>{KEY_SLOTS_VARIABLE}</code>. GitHub не отдаёт значения секретов: доступен только
+        статус «задан» и время обновления. Значения не показываются, не сохраняются и не
+        попадают в логи; перед записью значение шифруется sealed box публичным ключом
+        репозитория. Каждое изменение фиксируется audit-комментарием в дневнике{' '}
         <a
           href={repositoryUrl(KEY_VAULT_REPO) + `/issues/${KEY_AUDIT_ISSUE_NUMBER}`}
           target="_blank"
@@ -302,6 +304,18 @@ export function KeyVaultPanel({ session, onOperatorReauth }: KeyVaultPanelProps)
           #{KEY_AUDIT_ISSUE_NUMBER}
         </a>.
       </p>
+      {snapshot.orgSecretsUnavailable && (
+        <p className="key-vault-note">
+          org secrets недоступны: org-секреты не прочитаны (нужен доступ к организации),
+          таблица построена по repo-секретам.
+        </p>
+      )}
+      {snapshot.orgSecretNames.length > 0 && (
+        <p className="key-vault-note">
+          org-секреты ({snapshot.orgSecretNames.length}) в таблице только отображаются:
+          панель их не редактирует.
+        </p>
+      )}
 
       <table className="key-slot-table">
         <thead>
@@ -520,6 +534,7 @@ function SlotRow({
 }) {
   const isSlotRow = 'slot' in meta && 'set' in meta;
   const set = isSlotRow ? meta.set : true;
+  const source = isSlotRow ? meta.source : null;
   const name = isSlotRow ? meta.secretName : meta.name;
   return (
     <tr>
@@ -529,25 +544,34 @@ function SlotRow({
         <span className={`key-slot-status ${set ? 'is-set' : 'is-unset'}`}>
           {set ? 'задан' : 'не задан'}
         </span>
+        {source !== null && (
+          <span className="key-slot-source">{source === 'org' ? 'org' : 'repo'}</span>
+        )}
       </td>
       <td>{meta.updatedAt === null ? '—' : dateFormatter.format(new Date(meta.updatedAt))}</td>
       <td className="key-slot-actions">
-        {isSlotRow && !set && onAdd !== undefined && (
-          <button type="button" className="btn-link" onClick={onAdd} disabled={busy}>
-            добавить
-          </button>
-        )}
-        {set && (
+        {source === 'org' ? (
+          <span className="key-slot-hint">org-ключ: только отображение</span>
+        ) : (
           <>
-            <button type="button" className="btn-link" onClick={onRotate} disabled={busy}>
-              ротировать
-            </button>
-            <button type="button" className="btn-link" onClick={onRename} disabled={busy}>
-              переименовать
-            </button>
-            <button type="button" className="btn-link" onClick={onDelete} disabled={busy}>
-              удалить
-            </button>
+            {isSlotRow && !set && onAdd !== undefined && (
+              <button type="button" className="btn-link" onClick={onAdd} disabled={busy}>
+                добавить
+              </button>
+            )}
+            {set && (
+              <>
+                <button type="button" className="btn-link" onClick={onRotate} disabled={busy}>
+                  ротировать
+                </button>
+                <button type="button" className="btn-link" onClick={onRename} disabled={busy}>
+                  переименовать
+                </button>
+                <button type="button" className="btn-link" onClick={onDelete} disabled={busy}>
+                  удалить
+                </button>
+              </>
+            )}
           </>
         )}
       </td>
