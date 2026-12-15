@@ -6,10 +6,10 @@ import { loadDashboard, parseTargetAliases } from './githubDashboard';
 const LISTING_ALIASES = ['fain', 'console', 'integrations', 'core'];
 const SORTED_ALIASES = ['console', 'core', 'fain', 'integrations'];
 const TARGETS_LISTING_PATH =
-  '/repos/free-autonomy-harness/harness-core/contents/targets';
+  '/repos/free-autonomy-harness/fah-core/contents/targets';
 
 function manifest(alias: string): string {
-  const repo = alias === 'fain' ? 'fain' : `harness-${alias}`;
+  const repo = alias === 'fain' ? 'fain' : `fah-${alias}`;
   const live = alias === 'fain' || alias === 'console'
     ? `deployment:\n  url: https://free-autonomy-harness.github.io/${repo}/\n`
     : '';
@@ -30,7 +30,7 @@ function issue(number: number, alias: string, comments = 0): Record<string, unkn
     title: `[${alias}] Live task ${number}`,
     state: 'open',
     labels: [{ name: `target:${alias}` }, { name: 'harness:active' }],
-    html_url: `https://github.com/free-autonomy-harness/harness-core/issues/${number}`,
+    html_url: `https://github.com/free-autonomy-harness/fah-core/issues/${number}`,
     updated_at: '2026-12-11T12:00:00Z',
     closed_at: null,
     comments,
@@ -159,7 +159,7 @@ describe('GitHub dashboard loading', () => {
       detailsError: null,
     });
     expect(byAlias(result, 'console')?.project?.liveUrl).toBe(
-      'https://free-autonomy-harness.github.io/harness-console/',
+      'https://free-autonomy-harness.github.io/fah-console/',
     );
     expect(byAlias(result, 'integrations')?.project?.liveUrl).toBeNull();
     // листинг + 4 манифеста + 4 issues + 1 comments

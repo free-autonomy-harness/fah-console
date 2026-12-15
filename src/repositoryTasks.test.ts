@@ -3,13 +3,14 @@ import {
   buildCreateRepoIssue,
   createRepositoryTask,
   MAX_REPOSITORY_DESCRIPTION_LENGTH,
+  REPOSITORY_TEMPLATES,
   validateRepositoryName,
   validateRepositoryTask,
 } from './repositoryTasks';
 
 const validDraft = {
-  name: 'harness-shop_front-2',
-  template: 'vite',
+  name: 'shop-front-2',
+  template: 'vite' as const,
   description: '  Витрина для проверки create_repo.  ',
 };
 
@@ -23,43 +24,65 @@ function jsonResponse(payload: unknown, status = 201): Response {
 function createdIssue(number = 101): Record<string, unknown> {
   return {
     number,
-    html_url: `https://github.com/free-autonomy-harness/harness-core/issues/${number}`,
+    html_url: `https://github.com/free-autonomy-harness/fah-core/issues/${number}`,
   };
 }
 
 describe('repository name validation', () => {
-  it.each(['harness-a', 'harness-my_repo-2', 'harness-0'])('принимает %s', (name) => {
-    expect(validateRepositoryName(name)).toBeNull();
-  });
+  it.each(['shop', 'my-repo-2', 'fah-tools', 'harness-shop', 'h0-1', 'a'.repeat(31)])(
+    'принимает %s без обязательного префикса',
+    (name) => {
+      expect(validateRepositoryName(name)).toBeNull();
+    },
+  );
 
   it.each([
     '',
-    'harness-',
-    'shop',
-    'Harness-shop',
+    'a',
+    '-shop',
+    'Shop',
     'harness-Shop',
-    'harness-shop.local',
-    'harness-shop/test',
-    'harness-проект',
-    ' harness-shop',
-    'harness-shop ',
+    'shop.local',
+    'shop/test',
+    'shop_front',
+    'harness-shop_front-2',
+    'проект',
+    ' shop',
+    'shop ',
+    'a'.repeat(32),
   ])('отклоняет %s без нормализации', (name) => {
-    expect(validateRepositoryName(name)).toContain('только a-z');
+    expect(validateRepositoryName(name)).toContain('slug');
   });
 
-  it('соблюдает лимит длины имени GitHub', () => {
-    expect(validateRepositoryName(`harness-${'a'.repeat(92)}`)).toBeNull();
-    expect(validateRepositoryName(`harness-${'a'.repeat(93)}`)).toContain('100');
+  it('правило имени зеркалит AUTO_SLUG_RE core: 2–31 символ, a-z/0-9/дефис', () => {
+    expect(validateRepositoryName('shop')).toBeNull();
+    const error = validateRepositoryName('shop_front');
+    expect(error).toContain('slug');
+    expect(error).toContain('не обязателен');
+    expect(error).toContain('дефис');
+  });
+
+  it('не навязывает префикс harness- и не добавляет его в заявку', () => {
+    expect(validateRepositoryName('shop')).toBeNull();
+    expect(validateRepositoryName('fah-tools')).toBeNull();
+    expect(validateRepositoryName('harness-shop')).toBeNull();
+    const issue = buildCreateRepoIssue({ name: 'shop', template: 'vite', description: 'x' });
+    expect(issue.title).toBe('create_repo: shop');
+    expect(issue.body).not.toContain('harness-');
   });
 });
 
 describe('repository task validation and deterministic body', () => {
-  it('требует vite/leaf и короткое непустое описание', () => {
+  it('требует vite и короткое непустое описание', () => {
+    expect(REPOSITORY_TEMPLATES).toEqual(['vite']);
     expect(validateRepositoryTask({ name: 'bad name', template: 'next', description: ' ' })).toEqual({
-      name: expect.stringContaining('harness-<slug>'),
-      template: expect.stringContaining('vite или leaf'),
+      name: expect.stringContaining('slug'),
+      template: expect.stringContaining('vite'),
       description: expect.stringContaining('короткое описание'),
     });
+    expect(validateRepositoryTask({ ...validDraft, template: 'leaf' }).template).toBe(
+      'Выберите template: vite.',
+    );
     expect(validateRepositoryTask({
       ...validDraft,
       description: 'x'.repeat(MAX_REPOSITORY_DESCRIPTION_LENGTH + 1),
@@ -67,16 +90,17 @@ describe('repository task validation and deterministic body', () => {
     expect(validateRepositoryTask(validDraft)).toEqual({});
   });
 
-  it('строит create_repo текст без labels и не выдаёт репозиторий за созданный', () => {
-    expect(buildCreateRepoIssue({ ...validDraft, template: 'leaf' })).toEqual({
-      title: 'create_repo: harness-shop_front-2',
-      body: 'создай репо `harness-shop_front-2`\n\ntemplate: leaf\n\nОписание: Витрина для проверки create_repo.',
+  it('строит заявку с маркером create_repo и явным template', () => {
+    expect(buildCreateRepoIssue({ ...validDraft, name: 'console-f2', template: 'vite' })).toEqual({
+      title: 'create_repo: console-f2',
+      body: 'создай репо `console-f2`\n\ntemplate: vite\n\nОписание: Витрина для проверки create_repo.',
     });
+    expect(buildCreateRepoIssue(validDraft).body).toContain('template: vite');
   });
 });
 
 describe('createRepositoryTask', () => {
-  it('создаёт только issue в harness-core OAuth-токеном пользователя', async () => {
+  it('создаёт только issue в fah-core OAuth-токеном пользователя', async () => {
     const fetchImpl = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
       jsonResponse(createdIssue()),
     );
@@ -85,13 +109,13 @@ describe('createRepositoryTask', () => {
     expect(result).toEqual({
       ok: true,
       issueNumber: 101,
-      issueUrl: 'https://github.com/free-autonomy-harness/harness-core/issues/101',
-      repositoryName: 'harness-shop_front-2',
-      repositoryUrl: 'https://github.com/free-autonomy-harness/harness-shop_front-2',
+      issueUrl: 'https://github.com/free-autonomy-harness/fah-core/issues/101',
+      repositoryName: 'shop-front-2',
+      repositoryUrl: 'https://github.com/free-autonomy-harness/shop-front-2',
     });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     const [url, init] = fetchImpl.mock.calls[0] ?? [];
-    expect(String(url)).toBe('https://api.github.com/repos/free-autonomy-harness/harness-core/issues');
+    expect(String(url)).toBe('https://api.github.com/repos/free-autonomy-harness/fah-core/issues');
     expect(init?.method).toBe('POST');
     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer oauth-user-token');
     expect(String(url)).not.toContain('oauth-user-token');
@@ -101,6 +125,16 @@ describe('createRepositoryTask', () => {
       template: 'vite',
     }));
     expect(JSON.parse(String(init?.body))).not.toHaveProperty('labels');
+  });
+
+  it('имя заявки уходит как есть: без префикса и без переименования', async () => {
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      jsonResponse(createdIssue()),
+    );
+    await createRepositoryTask('token', { ...validDraft, name: 'fah-tools' }, { fetchImpl });
+    const body = String(fetchImpl.mock.calls[0]?.[1]?.body);
+    expect(body).toContain('создай репо `fah-tools`');
+    expect(body).not.toContain('harness-fah-tools');
   });
 
   it('не обращается к сети при невалидной форме', async () => {
@@ -145,10 +179,10 @@ describe('createRepositoryTask', () => {
   });
 
   it('показывает не-JSON текст ошибки GitHub', async () => {
-    const fetchImpl = vi.fn(async () => new Response('duplicate: harness-shop_front-2', { status: 422 }));
+    const fetchImpl = vi.fn(async () => new Response('duplicate: shop-front-2', { status: 422 }));
     const result = await createRepositoryTask('token', validDraft, { fetchImpl });
     expect(result).toMatchObject({ ok: false, status: 422 });
-    if (!result.ok) expect(result.message).toContain('duplicate: harness-shop_front-2');
+    if (!result.ok) expect(result.message).toContain('duplicate: shop-front-2');
   });
 
   it('не считает malformed 2xx подтверждением создания issue', async () => {

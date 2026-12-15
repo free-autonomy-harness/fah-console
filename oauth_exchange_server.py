@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Серверный обменный endpoint для входа в harness-console через GitHub web flow.
+"""Серверный обменный endpoint для входа в fah-console через GitHub web flow.
 
 Консоль (GitHub Pages, статический сайт) не может хранить client_secret:
 после редиректа на github.com/login/oauth/authorize она получает одноразовый
@@ -139,7 +139,7 @@ def exchange_code(code: str, redirect_uri: str) -> tuple[int, dict]:
 
 
 class ExchangeHandler(BaseHTTPRequestHandler):
-    server_version = "harness-console-oauth-exchange/1.0"
+    server_version = "fah-console-oauth-exchange/1.0"
     protocol_version = "HTTP/1.1"
 
     def _cors_origin(self) -> str | None:

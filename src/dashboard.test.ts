@@ -21,7 +21,7 @@ function issue(
     title: `Task ${number}`,
     state: 'open',
     labels: Array.isArray(labels) ? labels.map((name) => ({ name })) : labels,
-    html_url: `https://github.com/free-autonomy-harness/harness-core/issues/${number}`,
+    html_url: `https://github.com/free-autonomy-harness/fah-core/issues/${number}`,
     updated_at: '2026-12-11T10:00:00Z',
     closed_at: null,
     comments: 0,
@@ -55,7 +55,7 @@ describe('target manifest mapping', () => {
 
   it('поддерживает quoted scalar и явную chronicle_url, но не требует live', () => {
     const project = parseTargetManifest(
-      "alias: 'core'\nrepo: free-autonomy-harness/harness-core\nchronicle_url: 'https://example.test/chronicle/#core'\n",
+      "alias: 'core'\nrepo: free-autonomy-harness/fah-core\nchronicle_url: 'https://example.test/chronicle/#core'\n",
     );
     expect(project.liveUrl).toBeNull();
     expect(project.name).toBe('core');
@@ -104,7 +104,7 @@ describe('issues → projects and states', () => {
     expect(tasks.map((task) => task.number)).toEqual([2, 1]);
     expect(tasks[0]).toMatchObject({
       projectAlias: 'fain',
-      issueUrl: 'https://github.com/free-autonomy-harness/harness-core/issues/2',
+      issueUrl: 'https://github.com/free-autonomy-harness/fah-core/issues/2',
       updatedAt: '2026-12-11T00:00:00Z',
       prUrl: null,
     });
@@ -161,7 +161,7 @@ describe('issue comments → PR and outcome', () => {
         body: '## Harness: состояние итерации\n\n- Завершено: **нет — работа продолжается**\n\nСделано: промежуточный итог\n\n<!-- harness-state v1 -->\n```json\n{"iteration": 1, "finished": false, "summary": "Изучены OAuth-сессии", "next": "реализовать mapping"}\n```',
       },
       {
-        body: '## Harness: что происходит\n\n- ✅ **[Pull request](https://github.com/free-autonomy-harness/harness-console/pull/72)**: done — патч и проверки зелёные',
+        body: '## Harness: что происходит\n\n- ✅ **[Pull request](https://github.com/free-autonomy-harness/fah-console/pull/72)**: done — патч и проверки зелёные',
       },
       {
         body: '## Harness: состояние итерации\n\n- Завершено: **да ✅**\n\nСделано: устаревшая строка\n\n<!-- harness-state v1 -->\n```json\n{"iteration": 2, "finished": true, "summary": "Live dashboard и ссылки", "next": ""}\n```',
@@ -170,7 +170,7 @@ describe('issue comments → PR and outcome', () => {
     ]);
     expect(details).toEqual({
       summary: 'Live dashboard и ссылки',
-      prUrl: 'https://github.com/free-autonomy-harness/harness-console/pull/72',
+      prUrl: 'https://github.com/free-autonomy-harness/fah-console/pull/72',
       prNumber: 72,
     });
   });

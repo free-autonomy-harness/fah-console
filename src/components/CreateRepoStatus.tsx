@@ -107,12 +107,14 @@ export function CreateRepoStatusPanel({
         <p className="repository-status" role="status">
           Issue #{issueNumber} ждёт triage харнеса. Обычно ответ появляется за несколько минут;
           страница обновляется автоматически (раз в 15 секунд). Если статус висит долго —
-          откройте issue и проверьте, что on-open автоматика повесила нужные labels.
+          откройте issue и проверьте labels triage (<code>{'target:<alias>'}</code>,
+          <code>harness:task</code>) и его комментарии.
         </p>
       )}
       {status?.phase === 'active' && (
         <p className="repository-status" role="status">
-          Харнес выполняет задачу (manage/repo-new). Ссылка на репозиторий появится здесь после завершения.
+          Харнес выполняет задачу: create_repo-заявка ушла в manage/repo-new.
+          Ссылка на репозиторий появится здесь после завершения.
         </p>
       )}
       {status?.phase === 'done' && (

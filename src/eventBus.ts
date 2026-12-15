@@ -13,9 +13,9 @@ import {
  *
  * Контракт ленты (append-only JSONL, новые строки дописываются в конец):
  *   {"type":"task.done","title":"...","detail":"...","url":"https://...",
- *    "received_at":"2026-12-11T10:00:00Z","source":"harness-core"}
+ *    "received_at":"2026-12-11T10:00:00Z","source":"fah-core"}
  * Контракт реестра — JSON-массив объектов:
- *   {"name":"harness-console","kind":"console","enabled":true,
+ *   {"name":"fah-console","kind":"console","enabled":true,
  *    "healthcheck":"https://...","repo":"owner/name",
  *    "readme":"README.md","entrypoint":"src/main.tsx"}
  */

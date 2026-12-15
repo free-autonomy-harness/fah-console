@@ -1,5 +1,6 @@
 import { KEY_AUDIT_ISSUE_NUMBER, KEY_OPERATOR_LOGINS, KEY_VAULT_REPO } from './config';
 import { sealToBase64 } from './keySealing';
+import { scopeList } from './permissions';
 
 const GITHUB_API_URL = 'https://api.github.com';
 
@@ -28,8 +29,21 @@ export function keySlotSecretName(slot: number): string {
 /** Классический scope, без которого GitHub отвечает 403 на secrets/variables API. */
 export const ACTIONS_ADMIN_SCOPE = 'repo';
 
+/** Scope из строки GitHub (раздёлены запятыми и/или пробелами). */
 export function hasScope(scopes: string, scope: string): boolean {
-  return scopes.split(',').some((part) => part.trim() === scope);
+  return scopeList(scopes).includes(scope);
+}
+
+/**
+ * true, если сбой записи — 403 из-за отсутствия scope `repo` (kind 'permission'
+ * возникает только у 403). UI по этому флагу сохраняет введённые значения и
+ * предлагает повторный вход с repo.
+ */
+export function isScopePermissionFailure(failure: {
+  kind: string;
+  status?: number;
+}): boolean {
+  return failure.kind === 'permission' && (failure.status === undefined || failure.status === 403);
 }
 
 /**

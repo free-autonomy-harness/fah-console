@@ -31,3 +31,14 @@ export function scopeList(scopes: string): string[] {
     .map((scope) => scope.trim())
     .filter((scope) => scope !== '');
 }
+
+/** Есть ли требуемый scope в выданных GitHub scopes (comma/space-separated). */
+export function hasScope(scopes: string, required: string): boolean {
+  return scopeList(scopes).includes(required);
+}
+
+/** Каких из требуемых scope не хватает (пустой список — всё есть). */
+export function missingScopes(scopes: string, required: readonly string[]): string[] {
+  const granted = new Set(scopeList(scopes));
+  return required.filter((scope) => !granted.has(scope));
+}

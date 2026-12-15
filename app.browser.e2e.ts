@@ -1,7 +1,7 @@
 import { expect, test, type Locator, type Page, type Route } from '@playwright/test';
 
 /**
- * Дымовой браузерный тест console поверх `vite preview` (base /harness-console/).
+ * Дымовой браузерный тест console поверх `vite preview` (base /fah-console/).
  * GitHub API и OAuth-сторона Authorization Code Flow подменяются маршрутами
  * Playwright: реальные записи в секреты не выполняются, токен — фиктивный.
  * Мок состояния (какие секреты существуют, значение переменной слотов) ведётся
@@ -16,16 +16,22 @@ import { expect, test, type Locator, type Page, type Route } from '@playwright/t
  * github.com/login/oauth/authorize (client_id, redirect_uri, scope, state),
  * callback с code, серверный обмен на токен, сессия по GitHub user id, смена
  * аккаунта, отказ (access_denied) и неверный state — без client_secret в
- * запросах, DOM и localStorage. Повторный вход оператора остаётся на Device
- * Flow (код устройства + поллинг) и тоже покрыт.
+ * запросах, DOM и localStorage. Повторный вход оператора идёт тем же web flow
+ * с расширенным scope `repo` (редирект на authorize + обмен; перехода на
+ * настоящий GitHub нет — authorize перехвачен моком). Отдельный сценарий
+ * покрывает одноразовую legacy-миграцию localStorage
+ * `harness-console:` → `fah-console:`.
  *
  * Имена секретов собираются из частей, как в src/keyVault.ts, чтобы статический
  * guard no-client-secrets не видел канонический литерал в исходнике.
  */
 
-const REPO = 'free-autonomy-harness/harness-core';
+const REPO = 'free-autonomy-harness/fah-core';
 // Сравнивать нужно pathname (без origin): URL(route).pathname не содержит хост.
 const PATH = `/repos/${REPO}`;
+// Runbook живёт в fah-docs (primary runbooks/operator-runbook.md), не в key vault.
+const RUNBOOK_REPO = 'free-autonomy-harness/fah-docs';
+const RUNBOOK_PATH = `/repos/${RUNBOOK_REPO}`;
 const SLOT_NAME_1 = ['N', 'VIDIA'].join('') + '_' + ['API', 'KEY'].join('_') + '_1';
 const SLOT_NAME_2 = ['N', 'VIDIA'].join('') + '_' + ['API', 'KEY'].join('_') + '_2';
 const SLOTS_VARIABLE = ['HARNESS', 'KEY', 'SLOTS'].join('_');
@@ -36,17 +42,17 @@ const E2E_RENAME_VALUE = 'e2e-rename-value-abcde';
 // Хранилище шины (P8.1): публичные файлы events.jsonl / modules.json читаются
 // консолью без токена. Приложение пробует оба кандидата из src/config.ts
 // (raw main-ветки, затем Pages), поэтому в e2e мокаются оба хоста.
-const BUS_RAW_BASE = 'https://raw.githubusercontent.com/free-autonomy-harness/harness-core/main/data/';
-const BUS_PAGES_BASE = 'https://free-autonomy-harness.github.io/harness-core/data/';
+const BUS_RAW_BASE = 'https://raw.githubusercontent.com/free-autonomy-harness/fah-core/main/data/';
+const BUS_PAGES_BASE = 'https://free-autonomy-harness.github.io/fah-core/data/';
 
 function busEventLine(overrides: Record<string, unknown> = {}): string {
   return JSON.stringify({
     type: 'task.done',
     title: 'console: лента событий из шины',
     detail: 'Итог задачи опубликован в state-комментарии',
-    url: 'https://github.com/free-autonomy-harness/harness-core/issues/77',
+    url: 'https://github.com/free-autonomy-harness/fah-core/issues/77',
     received_at: '2026-12-11T10:00:00Z',
-    source: 'harness-core',
+    source: 'fah-core',
     ...overrides,
   });
 }
@@ -54,11 +60,11 @@ function busEventLine(overrides: Record<string, unknown> = {}): string {
 function busModulesBody(overrides: Record<string, unknown> = {}): string {
   return JSON.stringify([
     {
-      name: 'harness-console',
+      name: 'fah-console',
       kind: 'console',
       enabled: true,
-      healthcheck: 'https://free-autonomy-harness.github.io/harness-console/',
-      repo: 'free-autonomy-harness/harness-console',
+      healthcheck: 'https://free-autonomy-harness.github.io/fah-console/',
+      repo: 'free-autonomy-harness/fah-console',
       readme: 'README.md',
       entrypoint: 'src/main.tsx',
       ...overrides,
@@ -104,7 +110,7 @@ function targetListingBody(aliases: string[]): Array<Record<string, unknown>> {
 }
 
 function targetManifestBody(alias: string): string {
-  const repo = alias === 'fain' ? 'fain' : `harness-${alias}`;
+  const repo = alias === 'fain' ? 'fain' : `fah-${alias}`;
   const live =
     alias === 'fain' || alias === 'console'
       ? `deployment:\n  url: https://free-autonomy-harness.github.io/${repo}/\n`
@@ -128,20 +134,20 @@ const SESSION = {
 // endpoint (единственного держателя client_secret). Оба значения публичные.
 const EXCHANGE_URL = 'https://oauth-exchange.e2e.test/token';
 // Тот же адрес возврата, что у приложения в e2e (origin + base path).
-const REDIRECT_URI = 'http://localhost:4173/harness-console/';
+const REDIRECT_URI = 'http://localhost:4173/fah-console/';
 const OAUTH_CONFIG = {
   clientId: 'e2e-client-id',
   exchangeUrl: EXCHANGE_URL,
 };
 // Тот же ключ, что OAUTH_CONFIG_KEY + STORE_PREFIX в src/auth (литерал здесь,
 // чтобы тест не зависел от сборки приложения).
-const OAUTH_CONFIG_STORAGE_KEY = 'harness-console:oauth:app-config';
-const SESSION_STORAGE_KEY = 'harness-console:session';
+const OAUTH_CONFIG_STORAGE_KEY = 'fah-console:oauth:app-config';
+const SESSION_STORAGE_KEY = 'fah-console:session';
 
 // Два «живых» GitHub-аккаунта для сценария смены аккаунта: разные user id,
 // логины, токены и выданные scopes (у B дополнительно запрошен repo).
-// Привязка к токену: web flow получает его обменом code, Device Flow —
-// по коду устройства, выданному моком.
+// Привязка к токену: web flow получает его обменом одноразового code
+// на мок-обменном endpoint.
 interface MockAccount {
   token: string;
   scopes: string;
@@ -239,9 +245,9 @@ async function mockGithub(
         type: 'publish.daily',
         title: 'Ежедневный прогон шины',
         detail: 'publish завершён без ошибок',
-        url: 'https://github.com/free-autonomy-harness/harness-core/actions/runs/123',
+        url: 'https://github.com/free-autonomy-harness/fah-core/actions/runs/123',
         received_at: '2026-12-12T06:00:00Z',
-        source: 'harness-core',
+        source: 'fah-core',
       })].join('\n'),
       eventsStatus: options.bus?.eventsStatus ?? 200,
       modulesBody: options.bus?.modulesBody ?? busModulesBody(),
@@ -303,12 +309,15 @@ async function mockGithub(
       });
     }
 
-    if (pathname === `${PATH}` && method === 'GET') {
+    if ((pathname === `${PATH}` || pathname === `${RUNBOOK_PATH}`) && method === 'GET') {
       return fulfillJson(route, 200, {
         permissions: { admin: options.admin, push: options.admin, pull: true },
       });
     }
-    if (pathname === `${PATH}/actions/secrets` && method === 'GET') {
+    if (
+      (pathname === `${PATH}/actions/secrets` || pathname === `${RUNBOOK_PATH}/actions/secrets`) &&
+      method === 'GET'
+    ) {
       return fulfillJson(route, 200, {
         total_count: existingSecrets.size,
         secrets: [...existingSecrets].map((name) => ({
@@ -391,7 +400,7 @@ async function mockGithub(
       return fulfillJson(route, 200, {
         number: 777,
         state: createRepo.issueState ?? 'open',
-        title: 'create_repo: harness-console-e2e',
+        title: 'create_repo: fah-console-e2e',
         labels: (createRepo.labels ?? []).map((name) => ({ name })),
         html_url: `https://github.com/${REPO}/issues/777`,
       });
@@ -428,8 +437,9 @@ async function mockGithub(
         body: targetManifestBody(manifestMatch[1]),
       });
     }
-    // Runbook P6.5: первый кандидат пути — 404, второй отдаёт fixture.
-    if (pathname.startsWith(`${PATH}/contents/`) && pathname.endsWith('operator-runbook.md')) {
+    // Runbook P6.5: primary fah-docs/runbooks/operator-runbook.md отдаёт fixture;
+    // legacy-кандидат core/docs/... — 404 (после C2 файла в core нет).
+    if (pathname.startsWith(`${RUNBOOK_PATH}/contents/`) && pathname.endsWith('operator-runbook.md')) {
       if (pathname.endsWith('/core/docs/operator-runbook.md')) {
         return fulfillJson(route, 404, { message: 'Not Found' });
       }
@@ -475,90 +485,6 @@ async function seedOAuthConfig(page: Page): Promise<void> {
 async function openCreateRepositoryForm(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Создать репозиторий', exact: true }).click();
   await expect(page.locator('.repository-card')).toBeVisible();
-}
-
-interface DeviceFlowGateway {
-  /** Тела POST github.com/login/device/code (form-encoded client_id+scope). */
-  deviceCodeRequests: string[];
-  /** Тела POST github.com/login/oauth/access_token (поллинг Device Flow). */
-  tokenRequests: string[];
-  /** Какой аккаунт GitHub «вернёт» для следующего кода устройства (по умолчанию A). */
-  nextAccount: 'a' | 'b';
-  /** Сколько опросов подряд отвечать authorization_pending перед выдачей токена. */
-  pendingRounds: number;
-  /** Если задано, access_token всегда отвечает этой ошибкой вместо токена. */
-  denyError?: string;
-}
-
-/**
- * Мок OAuth-стороны GitHub Device Flow: github.com/login/device/code и
- * github.com/login/oauth/access_token. Как на GitHub, ошибки поллинга
- * приходят с HTTP 200 в теле (authorization_pending и т.д.), токен выдаётся
- * по device_code, а успешный ответ содержит access_token и scope.
- */
-async function mockDeviceFlowGateway(page: Page): Promise<DeviceFlowGateway> {
-  const gateway: DeviceFlowGateway = {
-    deviceCodeRequests: [],
-    tokenRequests: [],
-    nextAccount: 'a',
-    pendingRounds: 1,
-  };
-  const accountByDevice = new Map<string, MockAccount>();
-  const pollsByDevice = new Map<string, number>();
-  let deviceCounter = 0;
-
-  await page.route('https://github.com/login/device/code', async (route) => {
-    const request = route.request();
-    if (request.method() !== 'POST') {
-      return fulfillJson(route, 405, { error: 'method_not_allowed' });
-    }
-    const body = request.postData() ?? '';
-    gateway.deviceCodeRequests.push(body);
-    const account = gateway.nextAccount === 'a' ? ACCOUNT_A : ACCOUNT_B;
-    const deviceCode = `e2e-device-${deviceCounter}`;
-    deviceCounter += 1;
-    accountByDevice.set(deviceCode, account);
-    pollsByDevice.set(deviceCode, 0);
-    return fulfillJson(route, 200, {
-      device_code: deviceCode,
-      user_code: `USR-${deviceCounter}-CODE`,
-      verification_uri: 'https://github.com/login/device',
-      expires_in: 900,
-      interval: 1,
-    });
-  });
-
-  await page.route('https://github.com/login/oauth/access_token', async (route) => {
-    const request = route.request();
-    if (request.method() !== 'POST') {
-      return fulfillJson(route, 405, { error: 'method_not_allowed' });
-    }
-    const body = request.postData() ?? '';
-    gateway.tokenRequests.push(body);
-    const deviceCode = new URLSearchParams(body).get('device_code') ?? '';
-    const account = accountByDevice.get(deviceCode);
-    if (account === undefined) {
-      return fulfillJson(route, 200, { error: 'incorrect_device_code' });
-    }
-    if (gateway.denyError !== undefined) {
-      return fulfillJson(route, 200, {
-        error: gateway.denyError,
-        error_description: 'e2e: доступ отклонён моком GitHub',
-      });
-    }
-    const polls = (pollsByDevice.get(deviceCode) ?? 0) + 1;
-    pollsByDevice.set(deviceCode, polls);
-    if (polls <= gateway.pendingRounds) {
-      return fulfillJson(route, 200, { error: 'authorization_pending' });
-    }
-    return fulfillJson(route, 200, {
-      access_token: account.token,
-      token_type: 'bearer',
-      scope: account.scopes,
-    });
-  });
-
-  return gateway;
 }
 
 /** Мок страницы github.com/login/oauth/authorize: запоминает URL перехода. */
@@ -835,7 +761,9 @@ test('чек-лист «Что остаётся руками»: живой runbo
   const blobLink = openList.locator('.runbook-item').first().locator('.runbook-links a').first();
   await expect(blobLink).toHaveAttribute(
     'href',
-    new RegExp(`github\\.com/${REPO.replace('/', '\\/')}\\/blob\\/main\\/docs\\/operator-runbook\\.md#L\\d+`),
+    new RegExp(
+      `github\\.com/${RUNBOOK_REPO.replace('/', '\\/')}\\/blob\\/main\\/runbooks\\/operator-runbook\\.md#L\\d+`,
+    ),
   );
 
   // Локальная отметка: чекбокс переводит пункт в свёрнутые и пишется per-user.
@@ -845,7 +773,7 @@ test('чек-лист «Что остаётся руками»: живой runbo
     .click();
   await expect(section.locator('.runbook-source')).toContainText('актуальных пунктов: 1 из 3');
   await expect(section.locator('.runbook-done > summary')).toHaveText('Выполненные (2)');
-  const marks = await page.evaluate(() => window.localStorage.getItem('harness-console:runbook-marks:42'));
+  const marks = await page.evaluate(() => window.localStorage.getItem('fah-console:runbook-marks:42'));
   expect(marks).not.toBeNull();
   expect(Object.values(JSON.parse(marks ?? '{}') as Record<string, string>)).toContain('done');
 
@@ -1012,7 +940,7 @@ test('вход и смена аккаунта через web flow: хроник�
   await page.getByRole('button', { name: 'Добавить запись' }).click();
   await expect(page.locator('.chronicle-list')).toContainText('запись пользователя A');
   const chronicleA = await page.evaluate(() =>
-    window.localStorage.getItem('harness-console:chronicle:101'),
+    window.localStorage.getItem('fah-console:chronicle:101'),
   );
   expect(chronicleA).toContain('запись пользователя A');
 
@@ -1110,11 +1038,28 @@ test('callback от GitHub: access_denied и неверный state — без �
   expect(consoleErrors).toEqual([]);
 });
 
-test('повторный вход оператора остаётся на Device Flow: код устройства и scope repo', async ({ page }) => {
+test('повторный вход оператора через web flow: редирект с scope repo, обмен, сессия B', async ({ page }) => {
   const consoleErrors: string[] = [];
   page.on('pageerror', (error) => consoleErrors.push(String(error)));
-  const gateway = await mockDeviceFlowGateway(page);
-  gateway.nextAccount = 'b';
+  // authorize перехвачен моком: настоящего перехода на GitHub нет.
+  const authorizeRequests = await mockAuthorizeEndpoint(page);
+  const exchange = await mockExchangeEndpoint(page);
+  exchange.respond = (body) => {
+    if (new URLSearchParams(body).get('code') !== 'e2e-operator-code') {
+      return {
+        status: 400,
+        payload: { error: 'bad_verification_code', error_description: 'e2e: неизвестный code' },
+      };
+    }
+    return {
+      status: 200,
+      payload: {
+        access_token: ACCOUNT_B.token,
+        token_type: 'bearer',
+        scope: ACCOUNT_B.scopes.replace(/,/g, ' '),
+      },
+    };
+  };
   await mockGithub(page, { admin: true, profiles: { [ACCOUNT_B.token]: ACCOUNT_B.profile } });
   // Сессия админа без scope repo: блок ключей требует повторный вход.
   await seedSession(page, { ...SESSION, accessToken: 'e2e-token-a', scopes: 'read:user,public_repo' });
@@ -1125,30 +1070,110 @@ test('повторный вход оператора остаётся на Devic
   await expect(page.getByRole('button', { name: 'Войти с правами оператора' })).toBeVisible();
   await page.getByRole('button', { name: 'Войти с правами оператора' }).click();
 
-  // Device Flow: код устройства запрошен с операторским scope (включая repo).
-  await expect(page.locator('.device-user-code')).toHaveText(/USR-1-CODE/);
-  expect(gateway.deviceCodeRequests).toHaveLength(1);
-  const deviceParams = new URLSearchParams(gateway.deviceCodeRequests[0] ?? '');
-  expect(deviceParams.get('client_id')).toBe(OAUTH_CONFIG.clientId);
-  expect(deviceParams.get('scope')).toBe('read:user public_repo repo');
-  expect((gateway.deviceCodeRequests[0] ?? '').toLowerCase()).not.toContain('secret');
+  // Web flow: редирект на перехваченный authorize с операторским scope (включая repo).
+  await page.waitForURL(/github\.com\/login\/oauth\/authorize/);
+  expect(authorizeRequests).toHaveLength(1);
+  const authorizeUrl = new URL(authorizeRequests[0] ?? '');
+  expect(authorizeUrl.origin + authorizeUrl.pathname).toBe('https://github.com/login/oauth/authorize');
+  expect(authorizeUrl.searchParams.get('client_id')).toBe(OAUTH_CONFIG.clientId);
+  expect(authorizeUrl.searchParams.get('redirect_uri')).toBe(REDIRECT_URI);
+  expect(authorizeUrl.searchParams.get('scope')).toBe('read:user public_repo repo');
+  const state = authorizeUrl.searchParams.get('state') ?? '';
+  expect(state).not.toBe('');
+  expect((authorizeRequests[0] ?? '').toLowerCase()).not.toContain('secret');
 
-  // Поллинг завершился токеном B: сессия заменена, блок ключей разблокирован.
+  // GitHub (мок) возвращает code+state: обмен на токен B, сессия заменена,
+  // блок ключей разблокирован.
+  await returnFromGithub(page, 'e2e-operator-code', state);
   await expect(page.locator('.user-login')).toHaveText('@e2e-user-b');
   await expect(page.locator('section.permissions')).toHaveAttribute('data-user-id', '202');
   await expect(page.getByRole('heading', { name: /Ключи провайдера/ })).toBeVisible();
   await expect(statusOf(slotRow(page, SLOT_NAME_1))).toHaveText('задан');
+
+  expect(exchange.requests).toHaveLength(1);
+  const exchangeParams = new URLSearchParams(exchange.requests[0]?.body ?? '');
+  expect(exchangeParams.get('code')).toBe('e2e-operator-code');
+  expect(exchangeParams.get('redirect_uri')).toBe(REDIRECT_URI);
+  expect((exchange.requests[0]?.body ?? '').toLowerCase()).not.toContain('secret');
+
   const session = JSON.parse(
     (await page.evaluate((key) => window.localStorage.getItem(key), SESSION_STORAGE_KEY)) ?? '{}',
-  ) as { accessToken?: string };
+  ) as { userId?: number; accessToken?: string; scopes?: string };
+  expect(session.userId).toBe(202);
   expect(session.accessToken).toBe('e2e-token-b');
-  expect(gateway.tokenRequests.length).toBeGreaterThanOrEqual(1);
-  for (const body of gateway.tokenRequests) {
-    expect(new URLSearchParams(body).get('grant_type')).toBe(
-      'urn:ietf:params:oauth:grant-type:device_code',
-    );
-    expect(body).not.toContain('client_secret');
-  }
+  expect(session.scopes).toBe('read:user public_repo repo');
+  expect(consoleErrors).toEqual([]);
+});
+
+test('legacy localStorage harness-console:: одноразовая миграция в fah-console: без потери данных', async ({ page }) => {
+  const consoleErrors: string[] = [];
+  page.on('pageerror', (error) => consoleErrors.push(String(error)));
+  await mockGithub(page, { admin: true });
+  // Только legacy-ключи прежнего namespace: нового fah-console: ещё нет.
+  await page.addInitScript(
+    ({ entries }) => {
+      for (const [key, value] of Object.entries(entries)) {
+        window.localStorage.setItem(key, value);
+      }
+    },
+    {
+      entries: {
+        'harness-console:session': JSON.stringify(SESSION),
+        'harness-console:oauth:app-config': JSON.stringify(OAUTH_CONFIG),
+        'harness-console:runbook-marks:42': JSON.stringify({ 'rb-legacy-e2e': 'done' }),
+        'harness-console:chronicle:42': JSON.stringify([
+          {
+            id: 'legacy-entry',
+            userId: 42,
+            text: 'legacy-хроника e2e',
+            createdAt: '2026-12-14T11:00:00.000Z',
+          },
+        ]),
+      },
+    },
+  );
+
+  await page.goto('/');
+
+  // Сессия и хроника ожили из legacy-ключей (функции, а не только байты).
+  await expect(page.locator('.user-login')).toHaveText('@e2e-operator');
+  await expect(page.locator('.chronicle-list')).toContainText('legacy-хроника e2e');
+
+  // Все значения перенесены в новый namespace; legacy убран после записи.
+  const stored = await page.evaluate(() => ({
+    session: window.localStorage.getItem('fah-console:session'),
+    config: window.localStorage.getItem('fah-console:oauth:app-config'),
+    marks: window.localStorage.getItem('fah-console:runbook-marks:42'),
+    chronicle: window.localStorage.getItem('fah-console:chronicle:42'),
+    legacySession: window.localStorage.getItem('harness-console:session'),
+    legacyConfig: window.localStorage.getItem('harness-console:oauth:app-config'),
+    legacyMarks: window.localStorage.getItem('harness-console:runbook-marks:42'),
+    legacyChronicle: window.localStorage.getItem('harness-console:chronicle:42'),
+  }));
+  expect(stored.session).toContain('e2e-operator');
+  expect(stored.session).toContain('e2e-fake-token');
+  expect(stored.config).toContain(OAUTH_CONFIG.clientId);
+  expect(stored.config).toContain(EXCHANGE_URL);
+  expect(stored.marks).toBe('{"rb-legacy-e2e":"done"}');
+  expect(stored.chronicle).toContain('legacy-хроника e2e');
+  expect(stored.legacySession).toBeNull();
+  expect(stored.legacyConfig).toBeNull();
+  expect(stored.legacyMarks).toBeNull();
+  expect(stored.legacyChronicle).toBeNull();
+
+  // Конфигурация не потеряна функционально: после выхода кнопка web-входа
+  // активна сразу (мигрировавшие clientId+exchangeUrl сохранены), а сессия убрана.
+  await page.getByRole('button', { name: 'Выйти' }).click();
+  await expect(page.getByRole('heading', { name: 'Вход в консоль' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Войти через GitHub' })).toBeEnabled();
+  const afterSignOut = await page.evaluate(() => ({
+    session: window.localStorage.getItem('fah-console:session'),
+    config: window.localStorage.getItem('fah-console:oauth:app-config'),
+    marks: window.localStorage.getItem('fah-console:runbook-marks:42'),
+  }));
+  expect(afterSignOut.session).toBeNull();
+  expect(afterSignOut.config).toContain(OAUTH_CONFIG.clientId);
+  expect(afterSignOut.marks).toBe('{"rb-legacy-e2e":"done"}');
   expect(consoleErrors).toEqual([]);
 });
 
@@ -1157,7 +1182,7 @@ const STATE_COMMENT_DONE =
   JSON.stringify({
     iteration: 3,
     finished: true,
-    summary: 'Репозиторий free-autonomy-harness/harness-console-e2e создан из template leaf',
+    summary: 'Репозиторий free-autonomy-harness/fah-console-e2e создан из template vite',
     next: '',
   }) +
   '\n```';
@@ -1175,8 +1200,8 @@ test('create_repo: цепочка issue → харнес → ссылка на �
 
   await page.goto('/');
   await openCreateRepositoryForm(page);
-  await page.locator('#repository-name').fill('harness-console-e2e');
-  await page.locator('#repository-template').selectOption('leaf');
+  await page.locator('#repository-name').fill('fah-console-e2e');
+  await page.locator('#repository-template').selectOption('vite');
   await page.locator('#repository-description').fill('Тестовое репо для P6.2');
   await page.getByRole('button', { name: 'Создать репозиторий' }).click();
 
@@ -1184,14 +1209,14 @@ test('create_repo: цепочка issue → харнес → ссылка на �
   await expect(track).toBeVisible();
   await expect(track).toContainText('Репозиторий создан харнесом');
   await expect(
-    track.locator('a[href="https://github.com/free-autonomy-harness/harness-console-e2e"]'),
+    track.locator('a[href="https://github.com/free-autonomy-harness/fah-console-e2e"]'),
   ).toBeVisible();
 
   // Заявка ушла без labels, с детерминированным текстом create_repo.
   expect(mock.issuePosts).toHaveLength(1);
   expect(mock.issuePosts[0]?.labels).toBeUndefined();
-  expect(String(mock.issuePosts[0]?.body)).toContain('создай репо `harness-console-e2e`');
-  expect(String(mock.issuePosts[0]?.body)).toContain('template: leaf');
+  expect(String(mock.issuePosts[0]?.body)).toContain('создай репо `fah-console-e2e`');
+  expect(String(mock.issuePosts[0]?.body)).toContain('template: vite');
 });
 
 test('create_repo: кнопка на карточке issue создаёт репозиторий и обновляет список targets', async ({
@@ -1238,8 +1263,8 @@ test('create_repo: кнопка на карточке issue создаёт ре�
   await expect(form).toBeVisible();
   await expect(form).toContainText('target:console');
   await expect(form).toContainText('#180');
-  await page.locator('#repository-name').fill('harness-console-e2e');
-  await page.locator('#repository-template').selectOption('leaf');
+  await page.locator('#repository-name').fill('fah-console-e2e');
+  await page.locator('#repository-template').selectOption('vite');
   await page.locator('#repository-description').fill('Тестовое репо с карточки issue #180');
   await form.getByRole('button', { name: 'Создать репозиторий', exact: true }).click();
 
@@ -1253,11 +1278,11 @@ test('create_repo: кнопка на карточке issue создаёт ре�
   const newProject = cards.filter({ hasText: 'target:console-e2e' });
   await expect(newProject).toHaveCount(1);
   await expect(
-    newProject.locator('a[href="https://github.com/free-autonomy-harness/harness-console-e2e"]'),
+    newProject.locator('a[href="https://github.com/free-autonomy-harness/fah-console-e2e"]'),
   ).toBeVisible();
   expect(mock.issuePosts).toHaveLength(1);
-  expect(String(mock.issuePosts[0]?.body)).toContain('создай репо `harness-console-e2e`');
-  expect(String(mock.issuePosts[0]?.body)).toContain('template: leaf');
+  expect(String(mock.issuePosts[0]?.body)).toContain('создай репо `fah-console-e2e`');
+  expect(String(mock.issuePosts[0]?.body)).toContain('template: vite');
   expect(pageErrors).toEqual([]);
 });
 
@@ -1282,8 +1307,8 @@ test('create_repo: блокировка харнесом показываетс�
 
   await page.goto('/');
   await openCreateRepositoryForm(page);
-  await page.locator('#repository-name').fill('harness-console-e2e');
-  await page.locator('#repository-template').selectOption('leaf');
+  await page.locator('#repository-name').fill('fah-console-e2e');
+  await page.locator('#repository-template').selectOption('vite');
   await page.locator('#repository-description').fill('Тестовое репо для P6.2');
   await page.getByRole('button', { name: 'Создать репозиторий' }).click();
 
@@ -1292,7 +1317,7 @@ test('create_repo: блокировка харнесом показываетс�
   const failure = track.locator('.repository-error');
   await expect(failure).toContainText('Харнес остановился с ошибкой');
   await expect(failure).toContainText('HARNESS_AUTOCREATE_REPOS');
-  await expect(track.locator('a[href="https://github.com/free-autonomy-harness/harness-console-e2e"]')).toHaveCount(0);
+  await expect(track.locator('a[href="https://github.com/free-autonomy-harness/fah-console-e2e"]')).toHaveCount(0);
 });
 
 test('create_repo: 422 от GitHub при создании issue — честная ошибка без ложного успеха', async ({ page }) => {
@@ -1310,8 +1335,8 @@ test('create_repo: 422 от GitHub при создании issue — честн�
 
   await page.goto('/');
   await openCreateRepositoryForm(page);
-  await page.locator('#repository-name').fill('harness-console-e2e');
-  await page.locator('#repository-template').selectOption('leaf');
+  await page.locator('#repository-name').fill('fah-console-e2e');
+  await page.locator('#repository-template').selectOption('vite');
   await page.locator('#repository-description').fill('Тестовое репо для P6.2');
   await page.getByRole('button', { name: 'Создать репозиторий' }).click();
 
@@ -1334,25 +1359,25 @@ test('шина: лента событий и реестр модулей вид�
   await expect(events.first()).toContainText('publish.daily');
   await expect(events.first()).toContainText('Ежедневный прогон шины');
   await expect(
-    events.first().locator('a[href="https://github.com/free-autonomy-harness/harness-core/actions/runs/123"]'),
+    events.first().locator('a[href="https://github.com/free-autonomy-harness/fah-core/actions/runs/123"]'),
   ).toBeVisible();
-  await expect(events.nth(1)).toContainText('harness-core');
+  await expect(events.nth(1)).toContainText('fah-core');
 
   // Реестр: включённый модуль со ссылками README/entrypoint/healthcheck…
   const modules = bus.locator('.module-list .module-item');
   await expect(modules).toHaveCount(2);
-  await expect(modules.nth(0)).toContainText('harness-console');
+  await expect(modules.nth(0)).toContainText('fah-console');
   await expect(modules.nth(0).locator('.bus-status')).toHaveText('включён');
   await expect(
-    modules.nth(0).locator('a[href="https://github.com/free-autonomy-harness/harness-console/blob/HEAD/README.md"]'),
+    modules.nth(0).locator('a[href="https://github.com/free-autonomy-harness/fah-console/blob/HEAD/README.md"]'),
   ).toContainText('README');
   await expect(
     modules
       .nth(0)
-      .locator('a[href="https://github.com/free-autonomy-harness/harness-console/blob/HEAD/src/main.tsx"]'),
+      .locator('a[href="https://github.com/free-autonomy-harness/fah-console/blob/HEAD/src/main.tsx"]'),
   ).toContainText('entrypoint');
   await expect(
-    modules.nth(0).locator('a[href^="https://free-autonomy-harness.github.io/harness-console/"]'),
+    modules.nth(0).locator('a[href^="https://free-autonomy-harness.github.io/fah-console/"]'),
   ).toContainText('healthcheck');
 
   // …и отключённый модуль отображается со статусом, страница не падает.

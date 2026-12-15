@@ -36,6 +36,7 @@ export interface OAuthError {
     | /** Пользователь отклонил запрос на github.com. */ 'access_denied'
     | /** Код устройства истёк до подтверждения. */ 'device_code_expired'
     | /** Сбой запросов Device Flow (сеть, неожиданный ответ). */ 'device_flow_failed'
+    | /** Сбой запуска web flow (например, недоступна криптослучайность). */ 'web_flow_failed'
     | /** state из callback не совпал с сохранённым при старте входа. */ 'state_mismatch'
     | /** Обмен code на токен не удался (endpoint, сеть, ответ GitHub). */ 'token_exchange_failed'
     | /** Профиль /user недоступен по полученному токену. */ 'profile_failed'

@@ -7,7 +7,7 @@ export const CHRONICLE_URL = 'https://free-autonomy-harness.github.io/fah-chroni
 
 /**
  * Список target-алиасов не хардкодится: он читается из листинга каталога
- * `targets/` в harness-core (contents API), поэтому новые leaf-проекты
+ * `targets/` в fah-core (contents API), поэтому новые leaf-проекты
  * появляются в дашборде без правки кода консоли.
  */
 export type ProjectAlias = string;
@@ -290,7 +290,7 @@ const PR_URL_PATTERN =
 /**
  * Итог задачи harness пишет в state-комментарий: `<!-- harness-state v1 -->`
  * с JSON-блоком (`summary`) либо строкой `Сделано: ...` (см. scripts/common.py
- * harness-core). Поздние комментарии перезаписывают ранние.
+ * fah-core). Поздние комментарии перезаписывают ранние.
  */
 function stateCommentSummary(body: string): string | null {
   const fromJson = stateJsonSummary(body);

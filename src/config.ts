@@ -1,16 +1,16 @@
-export const APP_NAME = 'harness-console';
+export const APP_NAME = 'fah-console';
 
 /** Base path приложения на GitHub Pages. */
-export const BASE_PATH = '/harness-console/';
+export const BASE_PATH = '/fah-console/';
 
 /** Итоговый URL после deploy-workflow. */
-export const LIVE_URL = 'https://free-autonomy-harness.github.io/harness-console/';
+export const LIVE_URL = 'https://free-autonomy-harness.github.io/fah-console/';
 
 /**
  * Репозиторий, в Actions secrets/variables которого живут ключи провайдера
  * (слоты + HARNESS_KEY_SLOTS) и где ведётся issue-дневник harness.
  */
-export const KEY_VAULT_REPO = 'free-autonomy-harness/harness-core';
+export const KEY_VAULT_REPO = 'free-autonomy-harness/fah-core';
 
 /** Номер issue-дневника, в который пишутся audit-комментарии операций с ключами. */
 export const KEY_AUDIT_ISSUE_NUMBER = 15;
@@ -24,18 +24,24 @@ export const KEY_AUDIT_ISSUE_NUMBER = 15;
 export const KEY_OPERATOR_LOGINS: readonly string[] = [];
 
 /**
- * Runbook оператора живёт в том же репозитории, что и key vault
- * (единственный источник ручных шагов P4.3 — консоль его не дублирует).
+ * Runbook оператора живёт в fah-docs — отдельный репозиторий документации,
+ * НЕ key vault. Отдельная константа (не alias KEY_VAULT_REPO): после удаления
+ * docs из fah-core (C2) runbook в core перестал бы существовать, и чек-лист
+ * в консоли получал бы 404. Консоль runbook не дублирует — это единственный
+ * источник ручных шагов P4.3.
  */
-export const RUNBOOK_REPO = KEY_VAULT_REPO;
+export const RUNBOOK_REPO = 'free-autonomy-harness/fah-docs';
 
 /**
  * Кандидаты пути runbook внутри RUNBOOK_REPO: первое существующее
- * (не 404) выигрывает, чтобы UI не зависел от раскладки файлов в core.
+ * (не 404) выигрывает. Primary — `runbooks/operator-runbook.md` в fah-docs.
+ * Legacy `core/docs/operator-runbook.md` оставлен вторым кандидатом: после
+ * C2 файла в core нет, поэтому запрос по нему честно вернёт 404 и не
+ * замаскирует primary — отсутствующий вторичный путь допустим.
  */
 export const RUNBOOK_PATH_CANDIDATES = [
+  'runbooks/operator-runbook.md',
   'core/docs/operator-runbook.md',
-  'docs/operator-runbook.md',
 ] as const;
 
 /** Заголовок секции runbook с инвентарём ручных касаний P4.3. */
@@ -56,7 +62,7 @@ export const EVENT_BUS_REPO = KEY_VAULT_REPO;
  */
 export const EVENT_BUS_BASE_URL_CANDIDATES = [
   `https://raw.githubusercontent.com/${EVENT_BUS_REPO}/main/data/`,
-  `https://free-autonomy-harness.github.io/harness-core/data/`,
+  `https://free-autonomy-harness.github.io/fah-core/data/`,
 ] as const;
 
 /** Имя файла ленты событий внутри хранилища шины. */

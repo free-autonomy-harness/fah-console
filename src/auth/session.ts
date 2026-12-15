@@ -1,11 +1,11 @@
 import type { KVStore } from './storage';
-import { browserLocalStore, prefixedStore } from './storage';
+import { browserLocalPrefixedStore } from './storage';
 import type { Session } from './types';
 
 const SESSION_KEY = 'session';
 
 function defaultLocal(): KVStore {
-  return prefixedStore(browserLocalStore());
+  return browserLocalPrefixedStore();
 }
 
 export function loadSession(store: KVStore = defaultLocal()): Session | null {

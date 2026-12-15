@@ -7,7 +7,7 @@ import {
 } from './dashboard';
 
 const GITHUB_API_URL = 'https://api.github.com';
-const CORE_REPO = 'free-autonomy-harness/harness-core';
+const CORE_REPO = 'free-autonomy-harness/fah-core';
 const TARGETS_DIR = 'targets';
 const PAGE_SIZE = 100;
 const MAX_PAGES = 10;
@@ -81,7 +81,7 @@ export async function loadDashboard(
   );
 }
 
-/** Листинг каталога targets в harness-core: единственный источник алиасов. */
+/** Листинг каталога targets в fah-core: единственный источник алиасов. */
 async function listTargetAliases(
   accessToken: string,
   fetchImpl: typeof fetch,

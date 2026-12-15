@@ -1,12 +1,12 @@
-# harness-console
+# fah-console
 
-Target-репозиторий harness; задачи и надзор — в `harness-core` (target:console).
+Target-репозиторий harness; задачи и надзор — в `fah-core` (target:console).
 
 ## Разработка
 
 Vite-приложение (React + TypeScript) с входом через GitHub OAuth, base path
-`/harness-console/`. После deploy-workflow страница доступна на
-https://free-autonomy-harness.github.io/harness-console/
+`/fah-console/`. После deploy-workflow страница доступна на
+https://free-autonomy-harness.github.io/fah-console/
 
 ```bash
 npm ci                  # установка строго по package-lock.json
@@ -15,7 +15,7 @@ npm test                # vitest run (однократный прогон)
 npm run test:coverage   # vitest run --coverage (провайдер @vitest/coverage-v8)
 npm run build           # production-сборка в dist/
 npm run preview         # vite preview (учитывает base path)
-npm run test:e2e        # Playwright-smoke против vite preview (base /harness-console/)
+npm run test:e2e        # Playwright-smoke против vite preview (base /fah-console/)
 ```
 
 Браузерный smoke (`app.browser.e2e.ts`, `@playwright/test` в devDependencies)
@@ -38,18 +38,18 @@ npm run test:e2e        # Playwright-smoke против vite preview (base /harn
 access token текущей сессии в `Authorization` header (отдельный операторский
 блок ключей описан ниже и использует запись):
 
-- `GET /repos/free-autonomy-harness/harness-core/contents/targets` — листинг
+- `GET /repos/free-autonomy-harness/fah-core/contents/targets` — листинг
   каталога targets (contents API), единственный источник списка проектов:
   алиас — имя файла `*.yml` без расширения, посторонние записи (каталоги,
   README, `.yaml`) пропускаются, список сортируется. Новый leaf-проект
   появляется в дашборде сам, без правки кода консоли; сбой листинга — явная
   ошибка всего дашборда (остальные блоки работают);
-- `GET /repos/free-autonomy-harness/harness-core/contents/targets/<alias>.yml`
+- `GET /repos/free-autonomy-harness/fah-core/contents/targets/<alias>.yml`
   для каждого алиаса из листинга; из манифеста читаются `alias`, `repo`,
   опциональные `name`, `deployment.url` и `chronicle_url`;
-- `GET /repos/free-autonomy-harness/harness-core/issues?state=all&labels=target:<alias>`
+- `GET /repos/free-autonomy-harness/fah-core/issues?state=all&labels=target:<alias>`
   с пагинацией; pull request'ы из смешанного issues API отфильтровываются;
-- `GET /repos/free-autonomy-harness/harness-core/issues/<number>/comments` для
+- `GET /repos/free-autonomy-harness/fah-core/issues/<number>/comments` для
   связанных PR (progress-комментарий) и итога задачи: state-комментарий
   harness (`<!-- harness-state v1 -->` с JSON `summary`, fallback на строку
   «Сделано: …»).
@@ -80,11 +80,11 @@ dashboard-issues. Данные публичные: консоль выполня
 
 - `data/events.jsonl` — append-only JSONL-лог, новые события дописываются в конец:
   `{"type":"task.done","title":"…","detail":"…","url":"https://… (issue/run/PR)",
-  "received_at":"2026-12-11T10:00:00Z","source":"harness-core"}`. Консоль показывает
+  "received_at":"2026-12-11T10:00:00Z","source":"fah-core"}`. Консоль показывает
   последние `EVENT_FEED_LIMIT` (20) событий, новые сверху, со ссылкой на issue/run/PR,
   временем `received_at` и источником.
 - `data/modules.json` — реестр независимых модулей-репозиториев:
-  `{"name":"harness-console","kind":"console","enabled":true,
+  `{"name":"fah-console","kind":"console","enabled":true,
   "healthcheck":"https://…","repo":"owner/name","readme":"README.md",
   "entrypoint":"src/main.tsx"}`. Для каждого модуля показывается статус
   «включён/отключён» (отсутствие `enabled` = включён), ссылки на репозиторий,
@@ -92,7 +92,7 @@ dashboard-issues. Данные публичные: консоль выполня
   со статусом и не ломает страницу.
 
 Хранилище ищется по кандидатам `EVENT_BUS_BASE_URL_CANDIDATES` (raw main-ветки
-`harness-core`, затем GitHub Pages репозитория): первое успешное чтение выигрывает,
+`fah-core`, затем GitHub Pages репозитория): первое успешное чтение выигрывает,
 как в `RUNBOOK_PATH_CANDIDATES`. Ответ 404 от всех кандидатов означает «шина пока
 ничего не публиковала» — это пустое состояние, а не ошибка. Обновление: вручную по
 кнопке «Обновить» и автоматически раз в `EVENT_BUS_REFRESH_INTERVAL_MS` (60 с).
@@ -106,26 +106,32 @@ error state внутри своего блока (лента и реестр н�
 событие остаётся.
 
 Публикация самих файлов `data/events.jsonl` и `data/modules.json` — обязанность
-шины в `harness-core` (родительская задача P8): до публикации консоль показывает
+шины в `fah-core` (родительская задача P8): до публикации консоль показывает
 пустые состояния, после — реальные события daily/publish и реестр модулей. Живая
 проверка UI на проде возможна только после merge+deploy (external verifier).
 
 ## Создание репозитория через задачу харнесу
 
 Кнопка «Создать репозиторий» есть на карточке каждой issue и в общей шапке
-дашборда. Она открывает одну и ту же форму: имя (`harness-<slug>`, только
-`a-z`, `0-9`, дефис и подчёркивание, не длиннее 100 символов), target/template
-(`vite` или `leaf`) и короткое описание. При открытии с issue форма показывает
+дашборда. Она открывает одну и ту же форму: имя — произвольный slug 2–31
+символа (только `a-z`, `0-9` и дефис; обязательный префикс `harness-` не нужен
+и не добавляется, правило зеркалит `AUTO_SLUG_RE` из fah-core), template
+(`vite`) и короткое описание. При открытии с issue форма показывает
 её номер, ссылку и исходный `target:<alias>`.
 
-По submit консоль создаёт **только issue** в `free-autonomy-harness/harness-core`
-OAuth-токеном текущей сессии (`POST /repos/free-autonomy-harness/harness-core/issues`)
-с детерминированным текстом `создай репо \`harness-<slug>\``, `template: …` и
-описанием. Прямого создания репозитория из браузера нет и не было; запуск
-выполняет существующий контур issue → triage → manage/repo-new. Issue создаётся
-без labels: GitHub может молча отбросить labels у пользователя без push-доступа,
-поэтому запуск возможен по тексту тела, а лейбл (если нужен) вешает on-open
-automation.
+По submit консоль создаёт **только issue** в `free-autonomy-harness/fah-core`
+OAuth-токеном текущей сессии (`POST /repos/free-autonomy-harness/fah-core/issues`)
+с детерминированным текстом `создай репо \`<slug>\``, целой строкой
+`template: …` (triage её сейчас не читает) и описанием. Прямого создания репозитория из браузера нет и не
+было. Дальше работает существующий контур: issue → triage харнеса →
+manage/repo-new. Текст `create_repo` в теле — только маркер для triage-ветки
+создания; запуск задачи выполняется по labels, которые triage вешает сам
+(`target:<alias>`, `harness:task` и т.п.). Issue создаётся без labels: GitHub
+может молча отбросить labels у пользователя без push-доступа, поэтому
+классификация — работа triage, а не консоли. Форма предлагает только template
+`vite` (target-репо под задачу): `_dispatch_repo_new` всегда создаёт
+vite-репозиторий. `leaf` (служебный лист) консоль не создаёт вовсе — только
+ручной trusted dispatch.
 
 После ответа консоль показывает ссылку на созданную issue, статус «отправлено
 харнесу» и панель отслеживания цепочки (`src/createRepoStatus.ts`,
@@ -152,20 +158,20 @@ manage/repo-new), `done` (репозиторий создан — ссылка �
 
 ### Живой прогон (выполняет оператор / external verifier после merge+deploy)
 
-1. Подготовить `harness-core`: `HARNESS_AUTOCREATE_REPOS` включён, дневной лимит
+1. Подготовить `fah-core`: `HARNESS_AUTOCREATE_REPOS` включён, дневной лимит
    не исчерпан, on-open automation вешает labels.
 2. В live-консоли под оператором нажать «Создать репозиторий» на карточке issue,
-   выбрать target `leaf` и ввести имя `harness-console-e2e`; убедиться, что
-   labels при создании не отправляются (запуск по тексту `create_repo`).
+   выбрать template `vite` и ввести имя `console-e2e`; убедиться, что
+   labels при создании не отправляются (labels вешает triage харнеса, а не консоль).
 3. Наблюдать панель статуса до фазы `done`; сверить ссылку на репозиторий
-   `free-autonomy-harness/harness-console-e2e`. После автоматического
+   `free-autonomy-harness/console-e2e`. После автоматического
    перечитывания `contents/targets` проверить появление его target-карточки в
    списке проектов; при более поздней публикации манифеста нажать «Обновить
    список проектов». Если цепочка встала — причина и следующий шаг видны в
    панели (failed/needs-approval), false success не показывается.
 4. Удалить тестовый репозиторий только доверенным процессом: `manage /
    repo-new` с `mode=delete` (не вручную), и зафиксировать удаление в дневнике
-   (issue #15 в harness-core).
+   (issue #15 в fah-core).
 5. Записать результат живого прогона в дневник #15; браузерный verify против
    деплоя выполняет внешний verifier.
 
@@ -178,7 +184,7 @@ manage/repo-new), `done` (репозиторий создан — ссылка �
   `work / agent`: статус/conclusion, время, ссылка на run и target/issue,
   распознанные из `display_title` (`console #66`, `[console] …`, `#66`).
   Репозитории workflow берутся из target-манифестов алиасов `core` и `work`
-  (плюс `harness-core` как кандидат), а сами workflow ищутся точным совпадением
+  (плюс `fah-core` как кандидат), а сами workflow ищутся точным совпадением
   имени через `GET /actions/workflows` — пути и id файлов не хардкодятся.
 - **Ручной запуск** `core / dispatch`, `core / publish` и `work / test-user`
   через `workflow_dispatch` на default branch. Поля формы читаются из
@@ -191,7 +197,7 @@ manage/repo-new), `done` (репозиторий создан — ссылка �
 - **Retry** выполняется комментарием `/harness retry` к задаче из
   `display_title` — запускается существующий контур харнеса, ничего нового
   консоль не выдумывает.
-- **Только оператор**: права определяются по `GET /repos/free-autonomy-harness/harness-core`
+- **Только оператор**: права определяются по `GET /repos/free-autonomy-harness/fah-core`
   (`permissions.push`/`admin`) для OAuth-токена текущей сессии. Не-оператор видит
   историю, но кнопки действий скрыты с объяснением; GitHub остаётся источником
   истины — 401/403/404/409/422 показываются как есть.
@@ -207,7 +213,7 @@ manage/repo-new), `done` (репозиторий создан — ссылка �
 ## Операторский блок: ключи провайдера (только для admin)
 
 На дашборде есть блок «Ключи провайдера» для репозитория
-`free-autonomy-harness/harness-core` (константы в `src/config.ts`). Обычным
+`free-autonomy-harness/fah-core` (константы в `src/config.ts`). Обычным
 пользователям блок не показывается; показывается только после подтверждения
 GitHub, что у сессии есть admin-доступ к репозиторию (`GET /repos/...`,
 `permissions.admin`), плюс необязательный allowlist логинов
@@ -227,7 +233,10 @@ GitHub, что у сессии есть admin-доступ к репозитор
   шифруется sealed box (libsodium, `crypto_box_seal`) публичным ключом
   репозитория (`GET .../actions/secrets/public-key`) перед отправкой
   (`PUT .../actions/secrets/<name>`). Открытый текст никуда, кроме libsodium
-  в памяти, не попадает; поле очищается до отправки запроса.
+  в памяти, не попадает; поле очищается только после успешной записи. При
+  ошибке (например, 403 без scope `repo`) значение остаётся в форме на текущей
+  странице; повторный вход перезагружает страницу, поэтому после входа его
+  нужно ввести снова.
 - Переименование: GitHub не умеет переименовывать секреты — создаётся новый
   секрет и удаляется старый; если удаление не удалось, результат помечается
   как частичный, а не как успех.
@@ -238,10 +247,13 @@ GitHub, что у сессии есть admin-доступ к репозитор
   audit не создался, изменение считается применённым, а UI предлагает
   повторить audit.
 - При ответе 403 блок сообщает, какой scope/право нужен (классический scope
-  `repo` либо fine-grained токен с Secrets: write и Variables: write) и не
-  делает вид, что запись удалась. Обычная сессия входа запрашивает только
-  `read:user public_repo`, поэтому оператору показывается кнопка повторного
-  входа с `repo` («Войти с правами оператора»).
+  `repo` либо fine-grained токен с Secrets: write и Variables: write), показывает
+  фактические scope текущей сессии, не очищает введённое значение, пока страница
+  не перезагружена, и предлагает повторный вход с `repo` («Войти с правами
+  оператора»);
+  без `repo` GitHub возвращает 403 на secrets/variables API, поэтому повторный
+  вход идёт через web flow с расширенным scope. Обычная сессия входа
+  запрашивает только `read:user public_repo`.
 ## Вход через GitHub OAuth (Authorization Code Flow)
 
 Вход без паролей через стандартный GitHub web flow (`src/auth/webFlow.ts`):
@@ -250,7 +262,10 @@ GitHub возвращает пользователя на адрес прило�
 `?code=…&state=…`, серверный обменный endpoint меняет code на access token
 (client_secret есть только у него), сессия привязывается к неизменяемому
 GitHub user id; личная хроника и права владельца ключуются по нему (логин
-может смениться — данные не теряются).
+может смениться — данные не теряются). В блоке оператора и на экране ошибки
+403 показываются фактические scope текущей сессии и причина отказа (не
+хватает классического `repo` для Actions secrets/variables); введённое в
+форму значение при 403 не сбрасывается, пока страница не перезагружена.
 
 После входа в шапке консоли виден блок «Ваши права»: привязка данных к GitHub
 user id, выданные сессии OAuth-scopes и доступ к личной хронике (чтение и
@@ -265,7 +280,7 @@ user id, выданные сессии OAuth-scopes и доступ к личн�
    `window.location.assign` на
    `https://github.com/login/oauth/authorize?client_id=…&redirect_uri=…&scope=read:user public_repo&state=…&allow_signup=true`.
    `redirect_uri` — origin страницы плюс base path
-   (`https://free-autonomy-harness.github.io/harness-console/` в проде); он
+   (`https://free-autonomy-harness.github.io/fah-console/` в проде); он
    обязан совпадать с Callback URL OAuth-приложения. В authorize-запросе
    секрета нет и быть не может.
 2. GitHub возвращает пользователя на `redirect_uri` с `code` и `state`, либо
@@ -286,14 +301,37 @@ user id, выданные сессии OAuth-scopes и доступ к личн�
    (user id, логин, имя, аватар, scope) и сохраняется в localStorage этого
    браузера. Выход удаляет сессию.
 
+Ключи хранятся с префиксом `fah-console:`. При первом чтении после
+переименования `harness-console` → `fah-console` срабатывает одноразовая
+legacy-миграция: если нового ключа нет, значение читается из
+`harness-console:` (сессия, `oauth:app-config` с client_id и exchangeUrl,
+отметки runbook, хроника и прочие ключи), копируется в новый префикс, а
+legacy-ключ удаляется только после подтверждённой записи. Существующий
+новый ключ всегда имеет приоритет над legacy.
+
 В UI нет client_secret и он не может там появиться: клиентская сборка не
 содержит секрета (guard `no-client-secrets` в CI харнеса), обмен выполняется
 только через настроенный серверный endpoint. Если client_id или адрес
 обменного endpoint не заданы, кнопка входа неактивна и на странице входа
-показана понятная инструкция. Повторный вход оператора блока ключей («Войти
-с правами оператора») идёт через Device Flow с scope
-`read:user public_repo repo` (`runDeviceFlow`, экран `DeviceCodePage`) —
-Device Flow секретов не требует и остаётся только для этого сценария.
+показана понятная инструкция.
+
+### Повторный вход оператора блока ключей
+
+Кнопка «Войти с правами оператора» (блок «Ключи провайдера») в первую
+очередь использует web flow: если в настройках заданы client_id и обменный
+endpoint, консоль делает обычный редирект на `authorized`-адрес с scope
+`read:user public_repo repo` — возврат и обмен идут по тому же пути, что и
+обычный вход (`startWebFlowLogin` → callback → новый токен с `repo`).
+Device flow остаётся только явным запасным вариантом, когда обменный endpoint
+не настроен: из браузера запросы к `github.com/login/device/code`
+блокируются CORS — GitHub не отдаёт соответствующие заголовки, поэтому fetch
+падает с «Failed to fetch» (`device_flow_failed`); экран `DeviceCodePage`
+предупреждает об этом честно и предлагает настроить обменный endpoint.
+Scope `repo` нужен GitHub для Actions secrets/variables: без него запись
+ключей возвращает 403, а консоль показывает фактические scope сессии и
+оставляет введённое значение в форме до ухода со страницы. После возврата
+из повторного входа страница перезагружена, поэтому значение нужно ввести
+заново.
 
 ### Обменный endpoint: референсная реализация
 
@@ -325,9 +363,10 @@ PORT=8787 python3 oauth_exchange_server.py
 ### Настройка (один раз, оператором)
 
 1. OAuth App `fah-console` (Settings → Developer settings → OAuth Apps →
-   fah-console): Callback URL = `https://free-autonomy-harness.github.io/harness-console/`
-   — совпадает с `redirect_uri`, который шлёт консоль. Device Flow оставьте
-   включённым: он нужен повторному входу оператора.
+   fah-console): Callback URL = `https://free-autonomy-harness.github.io/fah-console/`
+   — совпадает с `redirect_uri`, который шлёт консоль. Device Flow включать не
+   обязательно: повторный вход оператора идёт тем же web flow с scope `repo`
+   (Device Flow — только запасной вариант и из браузера падает на CORS).
 2. Развернуть обменный endpoint (см. выше) с `GITHUB_CLIENT_ID` /
    `GITHUB_CLIENT_SECRET` и allowlist origin Pages.
 3. На странице входа консоли ввести client_id и адрес обменного endpoint —
@@ -336,7 +375,7 @@ PORT=8787 python3 oauth_exchange_server.py
 ### Безопасность
 
 - Запрашиваются минимальные scope `read:user public_repo`: профиль плюс
-  создание issue в публичном harness-core; доступ к приватным репозиториям
+  создание issue в публичном fah-core; доступ к приватным репозиториям
   не запрашивается (операторский повторный вход дополнительно запрашивает
   `repo` осознанно).
 - `state` — 16 случайных байт в sessionStorage, сверяется при callback и
@@ -357,7 +396,7 @@ PORT=8787 python3 oauth_exchange_server.py
 endpoint, поэтому живой вход проверяется против деплоя: настроить OAuth App
 и endpoint по шагам выше, в консоли нажать «Войти через GitHub» — редирект на
 github.com, после подтверждения возврат на
-`/harness-console/` и дашборд под своим аккаунтом (user id в блоке «Ваши
+`/fah-console/` и дашборд под своим аккаунтом (user id в блоке «Ваши
 права» соответствует аккаунту GitHub). Отказ на github.com и истёкший code
 показывают явную ошибку без сессии.
 
@@ -377,10 +416,12 @@ access_token/scope, ошибки endpoint — 4xx с error, не-JSON, сете�
 без сети; access_denied; сбой обмена; сбой профиля; config_missing).
 Конфигурация (`src/auth/appConfig.test.ts`): roundtrip client_id +
 exchangeUrl с обрезкой пробелов, чтение legacy-настроек эпохи Device Flow
-(без exchangeUrl), null/битый JSON/объект не той формы. Device Flow
-(`src/auth/oauth.test.ts`) остаётся покрытым — он обслуживает повторный вход
-оператора, а также создание create_repo-задач, опрос цепочки, операторский
-блок ключей и блоки шины (см. соответствующие разделы выше).
+(без exchangeUrl), null/битый JSON/объект не той формы. Legacy-миграция
+namespace localStorage (`src/auth/storage.test.ts`): сессия, конфиг,
+отметки runbook и хроника переносятся в `fah-console:` без потери, legacy
+удаляется только после подтверждённой записи, при неудачной записи
+fallback-чтение из legacy продолжается. Device Flow
+(`src/auth/oauth.test.ts`) остаётся покрытым как запасной вариант входа.
 
 Сквозной браузерный сценарий `npm run test:e2e` (замоканные GitHub API,
 authorize и обменный endpoint): понятная инструкция при отсутствии client_id
@@ -393,11 +434,15 @@ user id из GitHub-профиля, URL очищается от code/state; см
 и scopes соответствуют B → возврат к A; каждый вход — новый state и свой
 code, обмен по code как на настоящем endpoint); отказ `access_denied` и
 подменённый `state` — явная ошибка без сессии и без единого запроса на
-обмен. Повторный вход оператора покрыт end-to-end: Device Flow с операторским
-scope (`read:user public_repo repo`), показ user_code, поллинг
-`authorization_pending` → токен, сессия заменяется, блок ключей разблокируется;
-в запросах Device Flow нет client_secret. Отдельный create_repo-сценарий
-открывает форму кнопкой на карточке issue, выбирает target, отправляет заявку,
+обмен. Повторный вход оператора идёт через web flow с операторским
+scope (`read:user public_repo repo`): редирект на перехваченный authorize,
+возврат по тому же пути, блок ключей разблокируется; при недоступном обменном endpoint остаётся
+запасной Device Flow (`DeviceCodePage`) с честным предупреждением про CORS —
+в браузере запросы к github.com/login/device/code падают с «Failed to fetch».
+Legacy-миграция `harness-console:` → `fah-console:` покрыта отдельным
+сценарием: сессия, client_id+exchangeUrl, отметки runbook и хроника
+переносятся без потери. Отдельный create_repo-сценарий
+открывает форму кнопкой на карточке issue, выбирает template, отправляет заявку,
 получает `harness:done` и проверяет появление нового target в повторном листинге.
 Операторский блок ключей и шина также покрыты; реальный вход в живом деплое —
 шаг оператора / external verifier (см. выше).

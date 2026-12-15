@@ -34,8 +34,8 @@ jobs:
             echo "::error::production bundle still references /src/main.tsx - deploy dist, not source"
             exit 1
           fi
-          if ! grep -q "/harness-console/" dist/index.html; then
-            echo "::error::production bundle does not use the Pages base path /harness-console/ - set base in the Vite config"
+          if ! grep -q "/fah-console/" dist/index.html; then
+            echo "::error::production bundle does not use the Pages base path /fah-console/ - set base in the Vite config"
             exit 1
           fi
       - uses: actions/configure-pages@v5

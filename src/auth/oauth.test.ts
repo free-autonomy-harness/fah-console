@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEVICE_FLOW_CORS_NOTE,
   DEVICE_GRANT_TYPE,
   DeviceFlowError,
   GITHUB_DEVICE_CODE_URL,
@@ -403,6 +404,41 @@ describe('runDeviceFlow', () => {
 
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.code).toBe('profile_failed');
+  });
+});
+
+describe('CORS-сообщение Device Flow', () => {
+  it('сетевой сбой device/code честно объясняется CORS-блокировкой браузера', async () => {
+    const failed = recordingFetch(() => {
+      throw new TypeError('Failed to fetch');
+    });
+
+    await expect(requestDeviceCode(config, OAUTH_SCOPE, failed.fetchImpl)).rejects.toMatchObject({
+      oauthCode: 'device_flow_failed',
+      message: expect.stringContaining('CORS'),
+    });
+    await expect(requestDeviceCode(config, OAUTH_SCOPE, failed.fetchImpl)).rejects.toMatchObject({
+      message: expect.stringContaining('Failed to fetch'),
+    });
+  });
+
+  it('сетевой сбой access_token тоже объясняется CORS-блокировкой', async () => {
+    const failed = recordingFetch(() => {
+      throw new TypeError('Failed to fetch');
+    });
+
+    await expect(
+      pollForAccessToken(config, device, { fetchImpl: failed.fetchImpl }),
+    ).rejects.toMatchObject({
+      oauthCode: 'device_flow_failed',
+      message: expect.stringContaining('CORS'),
+    });
+  });
+
+  it('DEVICE_FLOW_CORS_NOTE объясняет причину и указывает на основной web flow', () => {
+    expect(DEVICE_FLOW_CORS_NOTE).toContain('CORS');
+    expect(DEVICE_FLOW_CORS_NOTE).toContain('Failed to fetch');
+    expect(DEVICE_FLOW_CORS_NOTE).toContain('обменный endpoint');
   });
 });
 

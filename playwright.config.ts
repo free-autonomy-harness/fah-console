@@ -9,7 +9,7 @@ const executablePath = env?.PLAYWRIGHT_CHROMIUM_EXECUTABLE;
 
 const PORT = 4173;
 // vite preview слушает localhost (может резолвиться в ::1), 127.0.0.1 не подходит.
-const BASE_URL = `http://localhost:${PORT}/harness-console/`;
+const BASE_URL = `http://localhost:${PORT}/fah-console/`;
 
 export default defineConfig({
   testDir: '.',

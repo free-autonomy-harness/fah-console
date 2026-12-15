@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Session } from '../auth/types';
 import { loadOAuthConfig } from '../auth/appConfig';
+import { WebFlowError } from '../auth/webFlow';
 import { KEY_AUDIT_ISSUE_NUMBER, KEY_VAULT_REPO } from '../config';
 import {
   ACTIONS_ADMIN_SCOPE,
   createKeyAuditComment,
   describeKeyAction,
   hasScope,
+  isScopePermissionFailure,
   KEY_SLOTS_VARIABLE,
   loadKeyVaultState,
   MAX_KEY_SLOTS,
@@ -16,6 +18,7 @@ import {
   validateSecretName,
   validateSecretValue,
 } from '../keyVault';
+import { scopeList } from '../permissions';
 import type {
   KeyActionInput,
   KeyActionResultSuccess,
@@ -27,7 +30,7 @@ import { repositoryUrl } from '../dashboard';
 
 interface KeyVaultPanelProps {
   session: Session;
-  /** Запускает повторный вход с операторским scope (Device Flow на уровне App). */
+  /** Запускает повторный вход с операторским scope (web flow; Device Flow — запасной вариант). */
   onOperatorReauth: () => void;
 }
 
@@ -49,7 +52,8 @@ type ResultView =
   | { phase: 'idle' }
   | { phase: 'busy' }
   | { phase: 'validation'; message: string }
-  | { phase: 'error'; message: string }
+  /** permission — GitHub ответил 403 (нет scope repo): форму не очищаем, предлагаем повторный вход. */
+  | { phase: 'error'; message: string; permission?: boolean }
   | { phase: 'done'; result: KeyActionResultSuccess };
 
 const dateFormatter = new Intl.DateTimeFormat('ru-RU', {
@@ -94,9 +98,18 @@ export function KeyVaultPanel({ session, onOperatorReauth }: KeyVaultPanelProps)
       setReauthError('OAuth-приложение не настроено: укажите client_id на странице входа.');
       return;
     }
-    // Повторный вход идёт через тот же Device Flow с расширенным scope
-    // (экран кода устройства открывается на уровне App).
-    onOperatorReauth();
+    // Повторный вход идёт через web flow с расширенным scope (Device Flow —
+    // только запасной вариант; App сам выбирает поток).
+    try {
+      onOperatorReauth();
+    } catch (cause) {
+      // Сбой запуска web flow показываем в блоке, а не роняем клик-обработчик.
+      if (cause instanceof WebFlowError) {
+        setReauthError(cause.message);
+        return;
+      }
+      throw cause;
+    }
   }
 
   function startAction(next: PendingAction): void {
@@ -151,8 +164,6 @@ export function KeyVaultPanel({ session, onOperatorReauth }: KeyVaultPanelProps)
         setResult({ phase: 'validation', message: valueError });
         return;
       }
-      // Значение чистим из поля до await: в DOM и состоянии оно дольше не живёт.
-      if (secretInputRef.current) secretInputRef.current.value = '';
       await runAction({ kind: 'rename', fromName: pending.secretName, toName, value: rawValue });
       return;
     }
@@ -162,7 +173,6 @@ export function KeyVaultPanel({ session, onOperatorReauth }: KeyVaultPanelProps)
       setResult({ phase: 'validation', message: valueError });
       return;
     }
-    if (secretInputRef.current) secretInputRef.current.value = '';
     await runAction(
       pending.kind === 'add'
         ? { kind: 'add', slot: pending.slot, value: rawValue }
@@ -175,11 +185,21 @@ export function KeyVaultPanel({ session, onOperatorReauth }: KeyVaultPanelProps)
     setResult({ phase: 'busy' });
     const outcome = await performKeyAction(session.accessToken, session.login, input);
     setBusy(false);
-    setPending(null);
     if (outcome.ok) {
+      // Значение удаляется из DOM только после успешной записи; при сбое
+      // без ухода со страницы форма и значение остаются для повторной попытки
+      // (гарантии после web-редиректа повторного входа нет — страница перезагружается).
+      if (secretInputRef.current) secretInputRef.current.value = '';
+      setPending(null);
       setResult({ phase: 'done', result: outcome });
     } else {
-      setResult({ phase: 'error', message: outcome.message });
+      // 403 (нет scope repo): пока страница остаётся открытой, pending и поле
+      // значения не сбрасываем. Сам повторный вход перезагрузит страницу.
+      setResult({
+        phase: 'error',
+        message: outcome.message,
+        permission: isScopePermissionFailure(outcome),
+      });
     }
     reload();
   }
@@ -221,10 +241,13 @@ export function KeyVaultPanel({ session, onOperatorReauth }: KeyVaultPanelProps)
         <p className="eyebrow">Оператор · GitHub Actions</p>
         <h3 id="key-vault-title">Ключи провайдера</h3>
         <p className="key-vault-note">
-          У вас admin-доступ к <code>{KEY_VAULT_REPO}</code>, но текущая OAuth-сессия запрошена
-          без scope <code>repo</code>, который нужен GitHub для чтения статуса и записи
-          Actions secrets/variables. Повторный вход запросит <code>read:user public_repo repo</code>.
+          У вас admin-доступ к <code>{KEY_VAULT_REPO}</code>, но GitHub отвечает 403 на
+          Actions secrets/variables API: нужен классический scope <code>repo</code>,
+          которого текущая OAuth-сессия не имеет. Повторный вход запросит{' '}
+          <code>read:user public_repo repo</code> (<code>repo</code> — именно он открывает
+          secrets/variables; <code>public_repo</code> оставлен для совместимости).
         </p>
+        <ActualScopes scopes={session.scopes} />
         {reauthError !== null && <p className="field-error" role="alert">{reauthError}</p>}
         <button type="button" className="btn btn-primary" onClick={handleOperatorReauth}>
           Войти с правами оператора
@@ -361,8 +384,10 @@ export function KeyVaultPanel({ session, onOperatorReauth }: KeyVaultPanelProps)
                 disabled={busy}
               />
               <span className="field-hint">
-                Поле очищается сразу при подтверждении. Значение не попадает в состояние
-                компонента, localStorage и логи — только в шифротекст запроса к GitHub.
+                Поле очищается после успешной записи. При ошибке значение остаётся
+                на этой странице; повторный вход перезагрузит её, и значение нужно
+                ввести снова. Значение не попадает в состояние компонента,
+                localStorage и логи — только в шифротекст запроса к GitHub.
               </span>
             </label>
           )}
@@ -416,6 +441,21 @@ export function KeyVaultPanel({ session, onOperatorReauth }: KeyVaultPanelProps)
         <div className="repository-error" role="alert">
           <strong>Действие не выполнено.</strong>
           <p>{result.message}</p>
+          {result.permission === true && (
+            <>
+              <ActualScopes scopes={session.scopes} />
+              <p>
+                Запись не выполнена. Пока вы не ушли со страницы, введённое значение
+                остаётся в форме. Actions secrets/variables требуют классический scope{' '}
+                <code>repo</code> — повторный вход перезагрузит страницу, поэтому после
+                входа введите значение заново и повторите действие.
+              </p>
+              <button type="button" className="btn btn-primary" onClick={handleOperatorReauth}>
+                Войти с правами оператора
+              </button>
+              {reauthError !== null && <p className="field-error" role="alert">{reauthError}</p>}
+            </>
+          )}
         </div>
       )}
       {result.phase === 'done' && (
@@ -558,6 +598,23 @@ function DoneReport({
         не отдаёт и в UI оно не показывается.
       </p>
     </div>
+  );
+}
+
+/** Фактические scope текущей OAuth-сессии (как их выдаёт GitHub, через запятую/пробел). */
+function ActualScopes({ scopes }: { scopes: string }) {
+  const list = scopeList(scopes);
+  return (
+    <p className="key-vault-note">
+      Фактические scope сессии:{' '}
+      {list.length === 0
+        ? 'GitHub не выдал ни одного scope'
+        : list.map((scope) => (
+            <code key={scope} className="permission-scope">
+              {scope}
+            </code>
+          ))}
+    </p>
   );
 }
 

@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { loadOAuthConfig, saveOAuthConfig } from '../auth/appConfig';
 import { OAUTH_SCOPE } from '../auth/oauth';
-import { startWebFlowLogin } from '../auth/webFlow';
+import { startWebFlowLogin, WebFlowError } from '../auth/webFlow';
 import type { OAuthAppConfig } from '../auth/types';
 
 export function LoginPage() {
@@ -15,6 +15,7 @@ export function LoginPage() {
       stored.clientId.trim() === '' ||
       (stored.exchangeUrl ?? '').trim() === '',
   );
+  const [loginError, setLoginError] = useState<string | null>(null);
 
   const clientReady = clientId.trim() !== '';
   // Web flow требует оба публичных значения: client_id приложения и адрес
@@ -36,7 +37,21 @@ export function LoginPage() {
     // Сохраняем использованную конфигурацию и редиректим на GitHub: страница
     // перезагрузится с ?code=…&state=…, вход завершит OAuthCallbackPage.
     saveOAuthConfig(config);
-    startWebFlowLogin(config);
+    try {
+      const started = startWebFlowLogin(config);
+      if (!started.ok) {
+        setLoginError(started.error.message);
+        return;
+      }
+    } catch (cause) {
+      // Сбой запуска web flow показываем на странице входа, а не роняем обработчик.
+      if (cause instanceof WebFlowError) {
+        setLoginError(cause.message);
+        return;
+      }
+      throw cause;
+    }
+    setLoginError(null);
   };
 
   return (
@@ -51,6 +66,7 @@ export function LoginPage() {
       <button type="button" className="btn btn-primary" onClick={handleLogin} disabled={!ready}>
         Войти через GitHub
       </button>
+      {loginError !== null && <p className="field-error" role="alert">{loginError}</p>}
       {!ready && (
         <p className="login-hint">
           Кнопка станет активной после настройки OAuth-приложения: нужен публичный client_id и адрес
@@ -99,8 +115,8 @@ export function LoginPage() {
           {saved && (
             <p className="login-hint">
               Прошлые настройки были сохранены в этом браузере и будут перезаписаны. Вход выполняется
-              через Authorization Code Flow: Device Flow остаётся только для повторного входа
-              оператора с расширенными правами.
+              через Authorization Code Flow: Device Flow остаётся только запасным вариантом
+              повторного входа оператора, когда web flow недоступен.
             </p>
           )}
         </section>
