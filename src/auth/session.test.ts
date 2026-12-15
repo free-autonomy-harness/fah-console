@@ -48,4 +48,16 @@ describe('isSession', () => {
     expect(isSession({ ...session, accessToken: '' })).toBe(false);
     expect(isSession({ ...session, createdAt: 5 })).toBe(false);
   });
+
+  it('сессия без валидного createdAt не считается входом', () => {
+    expect(isSession({ ...session, createdAt: '' })).toBe(false);
+    expect(isSession({ ...session, createdAt: 'not-a-date' })).toBe(false);
+    expect(loadSession(storeWith(JSON.stringify({ ...session, createdAt: 'вчера' })))).toBeNull();
+  });
 });
+
+function storeWith(value: string) {
+  const store = memoryStore();
+  store.set('session', value);
+  return store;
+}

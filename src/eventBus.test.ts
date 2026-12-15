@@ -78,14 +78,33 @@ describe('parseEventFeed', () => {
     expect(parsed.malformedCount).toBe(2);
   });
 
-  it('строки без type и title/detail считаются некорректными', () => {
+  it('строки без type и title/detail считаются некорректными, но не роняют файл', () => {
     const parsed = parseEventFeed([JSON.stringify({ source: 'x' }), line()].join('\n'));
     expect(parsed.events).toHaveLength(1);
     expect(parsed.malformedCount).toBe(1);
+    // Валидный JSONL без type/title не фатален: это пропущенные строки.
+    expect(parseEventFeed(JSON.stringify({ source: 'x' }))).toEqual({
+      events: [],
+      malformedCount: 1,
+    });
+    expect(
+      parseEventFeed([JSON.stringify({ source: 'x' }), JSON.stringify({ n: 1 })].join('\n')),
+    ).toEqual({ events: [], malformedCount: 2 });
+  });
+
+  it('id события берётся из записи, иначе из позиции строки; дубли не схлопываются', () => {
+    const parsed = parseEventFeed(
+      [
+        line({ id: 'evt-7' }),
+        line({}, 2),
+        line({ id: 'evt-7' }),
+      ].join('\n'),
+    );
+    expect(parsed.events.map((event) => event.id)).toEqual(['evt-7', 'event-2', 'evt-7#3']);
   });
 
   it('файл из одних malformed-строк — ошибка формата (не тихая пустая лента)', () => {
-    expect(() => parseEventFeed('garbage\n{"broken": true')).toThrow(/некорректны/);
+    expect(() => parseEventFeed('garbage\n[1,2]')).toThrow(/некорректны/);
   });
 
   it('не-https url и битая дата отбрасываются, но событие остаётся', () => {
@@ -198,6 +217,17 @@ describe('fetchEventFeed / fetchModuleRegistry', () => {
       fetchImpl: mockFetch({ bodyByBase: { [RAW_BASE]: line() } }),
     });
     expect(result.ok && result.value.events).toHaveLength(1);
+  });
+
+  it('лента запрашивается с cache: no-store', async () => {
+    const inits: RequestInit[] = [];
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      inits.push(init ?? {});
+      return new Response(line(), { status: 200 });
+    }) as typeof fetch;
+    const result = await fetchEventFeed({ baseUrlCandidates: [RAW_BASE], fetchImpl });
+    expect(result.ok).toBe(true);
+    expect(inits[0]?.cache).toBe('no-store');
   });
 
   it('200 с пустым телом — пустая лента (ok)', async () => {

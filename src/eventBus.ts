@@ -70,13 +70,16 @@ export interface BusFetchOptions {
 
 /**
  * Разбирает текст ленты. Пустой/пробельный файл — валидная пустая лента;
- * отдельные malformed-строки пропускаются с подсчётом; файл, в котором нет
- * ни одной корректной строки (и была хотя бы одна непустая), — ошибка формата.
+ * отдельные malformed-строки пропускаются с подсчётом. Ошибка формата — только
+ * когда ни одна строка не оказалась JSON-объектом: валидный JSON без type/title
+ * не фатален (строка уходит в malformedCount).
  */
 export function parseEventFeed(text: string): ParsedEventFeed {
   const events: BusEvent[] = [];
   let malformedCount = 0;
   let total = 0;
+  let parsedObjects = 0;
+  const seenIds = new Map<string, number>();
 
   for (const rawLine of text.replace(/^\uFEFF/, '').split(/\r?\n/)) {
     const line = rawLine.trim();
@@ -93,15 +96,17 @@ export function parseEventFeed(text: string): ParsedEventFeed {
       malformedCount += 1;
       continue;
     }
+    parsedObjects += 1;
     const title = optionalNonEmptyString(payload.title) ?? optionalNonEmptyString(payload.detail);
     const type = optionalNonEmptyString(payload.type);
     if (title === null && type === null) {
-      // Строка без типа и заголовка не несёт смысла для ленты.
+      // Валидный JSON-объект без типа и заголовка: пропускаем строку, но
+      // файл не считаем битым.
       malformedCount += 1;
       continue;
     }
     events.push({
-      id: `event-${total}`,
+      id: eventId(payload.id, total, seenIds),
       type: type ?? 'unknown',
       title: title ?? type ?? 'событие',
       detail: optionalNonEmptyString(payload.detail),
@@ -111,10 +116,23 @@ export function parseEventFeed(text: string): ParsedEventFeed {
     });
   }
 
-  if (total > 0 && events.length === 0) {
+  if (total > 0 && parsedObjects === 0) {
     throw new Error('все строки ленты событий некорректны (ожидался JSONL: объект в каждой строке)');
   }
   return { events, malformedCount };
+}
+
+/**
+ * Устойчивый ключ события: id из самой записи, если он есть, иначе позиция
+ * строки в append-only файле. Повторный id получает суффикс позиции, чтобы
+ * React-key оставался уникальным и события не схлопывались.
+ */
+function eventId(value: unknown, index: number, seen: Map<string, number>): string {
+  const id = optionalNonEmptyString(value);
+  if (id === null) return `event-${index}`;
+  const count = seen.get(id) ?? 0;
+  seen.set(id, count + 1);
+  return count === 0 ? id : `${id}#${index}`;
 }
 
 /**
@@ -205,6 +223,8 @@ async function fetchBusFile<T>(
       response = await fetchImpl(new URL(file, base).toString(), {
         method: 'GET',
         headers: { Accept: 'application/json, text/plain' },
+        // Лента append-only: кеш браузера/CDN не должен отдавать старый хвост.
+        cache: 'no-store',
         signal,
       });
     } catch (cause) {

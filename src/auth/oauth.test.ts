@@ -32,6 +32,7 @@ interface RecordedRequest {
   url: string;
   method: string;
   body: string;
+  signal: AbortSignal | null;
 }
 
 function recordingFetch(
@@ -46,6 +47,7 @@ function recordingFetch(
       method: init?.method ?? 'GET',
       // Тело запроса — URLSearchParams (form-encoded, как в приложении).
       body: rawBody instanceof URLSearchParams ? rawBody.toString() : '',
+      signal: init?.signal ?? null,
     };
     requests.push(request);
     return handle(url, request);
@@ -341,6 +343,10 @@ describe('runDeviceFlow', () => {
     expect(new URLSearchParams(tokenBody).get('grant_type')).toBe(DEVICE_GRANT_TYPE);
     expect(tokenBody.toLowerCase()).not.toContain('secret');
     expect((requests[2]?.body ?? '')).toBe('');
+    // Каждый сетевой запрос входа отменяем и ограничиваем по времени.
+    for (const request of requests) {
+      expect(request.signal).toBeInstanceOf(AbortSignal);
+    }
   });
 
   it('без конфигурации — config_missing и ни одного сетевого запроса', async () => {
@@ -404,6 +410,55 @@ describe('runDeviceFlow', () => {
 
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.error.code).toBe('profile_failed');
+  });
+
+  it('исключение в onDeviceCode не отменяет вход', async () => {
+    const { fetchImpl } = recordingFetch((url) => {
+      if (url === GITHUB_DEVICE_CODE_URL) {
+        return jsonResponse({ device_code: 'dc', user_code: 'UC', verification_uri: 'https://g/d', interval: 1 });
+      }
+      if (url === GITHUB_TOKEN_URL) return jsonResponse({ access_token: 'tok', scope: '' });
+      return jsonResponse({ id: 1, login: 'octo' });
+    });
+
+    const result = await runDeviceFlow(config, {
+      fetchImpl,
+      sleep: async () => undefined,
+      onDeviceCode: () => {
+        throw new Error('ui boom');
+      },
+    });
+
+    expect(result.ok).toBe(true);
+  });
+
+  it('таймаут запроса даёт DeviceFlowError, а не вечное ожидание', async () => {
+    const hangingFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      })) as typeof fetch;
+
+    await expect(
+      requestDeviceCode(config, OAUTH_SCOPE, hangingFetch, { timeoutMs: 5 }),
+    ).rejects.toMatchObject({
+      oauthCode: 'device_flow_failed',
+      message: expect.stringContaining('5 мс'),
+    });
+  });
+
+  it('внешний AbortSignal отменяет запрос (AbortError пробрасывается)', async () => {
+    const controller = new AbortController();
+    const hangingFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      })) as typeof fetch;
+
+    const promise = requestDeviceCode(config, OAUTH_SCOPE, hangingFetch, {
+      signal: controller.signal,
+    });
+    controller.abort(new DOMException('aborted by user', 'AbortError'));
+
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
   });
 });
 
