@@ -112,6 +112,13 @@ export type TestUserLoadResult =
       /** Страница прогонов workflow (GitHub UI), если workflow найден. */
       workflowRunsUrl: string | null;
       warnings: string[];
+      /**
+       * Дневник не загрузился: отсутствие сводок при этом нельзя выдавать
+       * за «свежих сводок нет» — показываются только warning.
+       */
+      diaryUnavailable?: boolean;
+      /** Прогоны не загрузились: аналогично, «прогоны не найдены» не утверждается. */
+      runsUnavailable?: boolean;
     }
   | { ok: false; message: string };
 
@@ -412,7 +419,15 @@ export async function loadTestUserResults(
     }
   }
 
-  return { ok: true, verdicts, runs: runs ?? [], workflowRunsUrl, warnings };
+  return {
+    ok: true,
+    verdicts,
+    runs: runs ?? [],
+    workflowRunsUrl,
+    warnings,
+    diaryUnavailable: diaryComments === null,
+    runsUnavailable: runs === null,
+  };
 }
 
 async function enrichVerdicts(
@@ -440,12 +455,19 @@ async function enrichVerdicts(
         }
       }
       if (latestBody !== null) {
-        const reason = extractVerdictReason(latestBody);
-        const prLinks = extractPrLinks(latestBody);
+        // Причина/PR — только самой свежей сводке этого issue: старые сводки
+        // того же issue не должны выглядеть так, будто описываются последним
+        // полным вердиктом.
+        let freshest = entries[0]!;
         for (const entry of entries) {
-          entry.reason = reason;
-          entry.prLinks = prLinks;
+          const entryTime = Date.parse(entry.createdAt);
+          const freshestTime = Date.parse(freshest.createdAt);
+          if (Number.isFinite(entryTime) && (!Number.isFinite(freshestTime) || entryTime > freshestTime)) {
+            freshest = entry;
+          }
         }
+        freshest.reason = extractVerdictReason(latestBody);
+        freshest.prLinks = extractPrLinks(latestBody);
       }
     } catch (cause) {
       throwIfAborted(signal, cause);
@@ -455,7 +477,48 @@ async function enrichVerdicts(
   return { failed };
 }
 
-/** Все комментарии issue по страницам (новые страницы — дальше), срез maxPages. */
+/** Последняя страница из Link-заголовка GitHub (`rel="last"`); null — нет/не распарсился. */
+export function parseLastPageFromLinkHeader(linkHeader: string | null): number | null {
+  if (linkHeader === null || linkHeader === '') return null;
+  for (const segment of linkHeader.split(',')) {
+    if (!/;\s*rel="last"/.test(segment)) continue;
+    const urlMatch = /<([^>]+)>/.exec(segment);
+    if (urlMatch === null) continue;
+    try {
+      const page = Number(new URL(urlMatch[1]!).searchParams.get('page'));
+      if (Number.isInteger(page) && page > 0) return page;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+function dedupeComments(comments: unknown[]): unknown[] {
+  const seen = new Set<string>();
+  const result: unknown[] = [];
+  for (const comment of comments) {
+    const id = isRecord(comment) ? comment.id : undefined;
+    if (typeof id === 'number' || typeof id === 'string') {
+      const key = String(id);
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    result.push(comment);
+  }
+  return result;
+}
+
+/**
+ * Комментарии issue с конца: сначала страница 1 (full-page → нужен хвост),
+ * последняя страница — по Link (`rel="last"`), а если заголовка нет — по
+ * `comments` из карточки issue. Читаются только последние maxPages страниц:
+ * дневник #15 давно перевалил за 1000 комментариев, и чтение с начала
+ * теряло бы свежие сводки. Порядок — хронологический по страницам,
+ * дубли по id (дрейф пагинации/перекрытие страниц) отсекаются.
+ * Ошибка пробы `comments` не роняет загрузку — fallback на последовательное
+ * чтение с первой страницы в пределах maxPages.
+ */
 async function fetchAllComments(
   accessToken: string,
   repo: string,
@@ -464,19 +527,68 @@ async function fetchAllComments(
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
 ): Promise<unknown[]> {
-  const all: unknown[] = [];
-  for (let page = 1; page <= maxPages; page += 1) {
-    const payload = await requestJson(
+  const fetchPage = async (page: number): Promise<{ items: unknown[]; link: string | null }> => {
+    const { payload, link } = await requestJsonWithLink(
       `${GITHUB_API_URL}/repos/${repo}/issues/${issueNumber}/comments?per_page=${COMMENTS_PAGE_SIZE}&page=${page}`,
       accessToken,
       fetchImpl,
       signal,
     );
     if (!Array.isArray(payload)) throw new Error('GitHub comments response must be an array');
-    all.push(...payload);
-    if (payload.length < COMMENTS_PAGE_SIZE) break;
+    return { items: payload, link };
+  };
+
+  const first = await fetchPage(1);
+  if (first.items.length < COMMENTS_PAGE_SIZE) return dedupeComments(first.items);
+
+  let lastPage = parseLastPageFromLinkHeader(first.link);
+  if (lastPage === null) {
+    const total = await probeIssueCommentCount(accessToken, repo, issueNumber, fetchImpl, signal);
+    if (total !== null) lastPage = Math.ceil(total / COMMENTS_PAGE_SIZE);
   }
-  return all;
+
+  if (lastPage === null || lastPage <= 1) {
+    const all = [...first.items];
+    for (let page = 2; page <= maxPages; page += 1) {
+      const { items } = await fetchPage(page);
+      all.push(...items);
+      if (items.length < COMMENTS_PAGE_SIZE) break;
+    }
+    return dedupeComments(all);
+  }
+
+  const startPage = Math.max(1, lastPage - maxPages + 1);
+  const all: unknown[] = startPage === 1 ? [...first.items] : [];
+  for (let page = Math.max(2, startPage); page <= lastPage; page += 1) {
+    const { items } = await fetchPage(page);
+    all.push(...items);
+    if (items.length < COMMENTS_PAGE_SIZE) break;
+  }
+  return dedupeComments(all);
+}
+
+/** Число комментариев из карточки issue; null при любой недоступности пробы. */
+async function probeIssueCommentCount(
+  accessToken: string,
+  repo: string,
+  issueNumber: number,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal | undefined,
+): Promise<number | null> {
+  try {
+    const payload = await requestJson(
+      `${GITHUB_API_URL}/repos/${repo}/issues/${issueNumber}`,
+      accessToken,
+      fetchImpl,
+      signal,
+    );
+    if (!isRecord(payload)) return null;
+    const count = payload.comments;
+    return typeof count === 'number' && Number.isFinite(count) && count >= 0 ? count : null;
+  } catch (cause) {
+    throwIfAborted(signal, cause);
+    return null;
+  }
 }
 
 async function requestJson(
@@ -485,6 +597,15 @@ async function requestJson(
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
 ): Promise<unknown> {
+  return (await requestJsonWithLink(url, accessToken, fetchImpl, signal)).payload;
+}
+
+async function requestJsonWithLink(
+  url: string,
+  accessToken: string,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal | undefined,
+): Promise<{ payload: unknown; link: string | null }> {
   signal?.throwIfAborted();
   let response: Response;
   try {
@@ -502,9 +623,10 @@ async function requestJson(
     throw new Error('GitHub API недоступен. Проверьте соединение и попробуйте ещё раз.');
   }
   if (!response.ok) throw new Error(getStatusMessage(response.status));
+  const link = response.headers?.get?.('link') ?? response.headers?.get?.('Link') ?? null;
   const text = await safeText(response);
   try {
-    return JSON.parse(text) as unknown;
+    return { payload: JSON.parse(text) as unknown, link };
   } catch {
     throw new Error('GitHub вернул некорректный JSON.');
   }

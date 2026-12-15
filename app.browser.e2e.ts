@@ -522,6 +522,8 @@ async function seedOAuthConfig(page: Page): Promise<void> {
 async function openCreateRepositoryForm(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Создать репозиторий', exact: true }).click();
   await expect(page.locator('.repository-card')).toBeVisible();
+  // Кнопка дашборда синхронизирует стартовый radio-выбор (P6.5).
+  await expect(page.locator('input[name="console-main-section"][value="create-repository"]')).toBeChecked();
 }
 
 /** Мок страницы github.com/login/oauth/authorize: запоминает URL перехода. */
@@ -1304,7 +1306,20 @@ test('create_repo: кнопка на карточке issue создаёт ре�
   await expect(form).toBeVisible();
   await expect(form).toContainText('target:console');
   await expect(form).toContainText('#180');
+  // Открытие по карточке проекта синхронизирует стартовый выбор (P6.5):
+  // radio «Создать репозиторий» отмечен, хотя клик был не по пункту nav.
+  await expect(page.locator('input[name="console-main-section"][value="create-repository"]')).toBeChecked();
   await page.locator('#repository-name').fill('fah-console-e2e');
+  // Уход на «Обзор» и возврат к пункту создания не сбрасывает ни контекст
+  // задачи (#180/target:console), ни уже введённое имя репозитория.
+  await page.locator('.choice-option').nth(0).click();
+  await expect(page.locator('input[name="console-main-section"][value="overview"]')).toBeChecked();
+  await page.locator('.choice-option').nth(1).click();
+  await expect(page.locator('input[name="console-main-section"][value="create-repository"]')).toBeChecked();
+  await expect(form).toBeVisible();
+  await expect(form).toContainText('target:console');
+  await expect(form).toContainText('#180');
+  await expect(page.locator('#repository-name')).toHaveValue('fah-console-e2e');
   await page.locator('#repository-template').selectOption('vite');
   await page.locator('#repository-description').fill('Тестовое репо с карточки issue #180');
   await form.getByRole('button', { name: 'Создать репозиторий', exact: true }).click();

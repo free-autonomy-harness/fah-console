@@ -72,14 +72,26 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
     if (add(draft)) setDraft('');
   };
 
+  // Единственная точка открытия формы: radio-выбор и контекст источника
+  // синхронизируются всегда — кнопкой дашборда, карточкой проекта и nav.
   const openRepositoryForm = (task: DashboardTask | null): void => {
     setRepositorySource(task);
     setRepositoryFormOpen(true);
+    setActiveSection('create-repository');
+  };
+
+  const closeRepositoryForm = (): void => {
+    setRepositoryFormOpen(false);
+    setRepositorySource(null);
+    if (activeSection === 'create-repository') setActiveSection('overview');
   };
 
   const handleSelectSection = (id: ConsoleSectionId): void => {
     setActiveSection(id);
-    if (id === 'create-repository') openRepositoryForm(null);
+    // Уже открытую форму повторный выбор пункта не пересоздаёт: иначе сброс
+    // в openRepositoryForm(null) молча терял бы repositorySource и введённые
+    // поля формы, открытой по конкретной задаче проекта.
+    if (id === 'create-repository' && !repositoryFormOpen) openRepositoryForm(null);
     scrollToSection(navItemById(id).anchorId);
   };
 
@@ -170,10 +182,7 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => {
-                  setActiveSection('create-repository');
-                  openRepositoryForm(null);
-                }}
+                onClick={() => openRepositoryForm(null)}
               >
                 Создать репозиторий
               </button>
@@ -190,10 +199,7 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
               key={repositorySource === null ? 'dashboard' : `${repositorySource.projectAlias}-${repositorySource.number}`}
               accessToken={session.accessToken}
               sourceTask={repositorySource}
-              onClose={() => {
-                setRepositoryFormOpen(false);
-                setRepositorySource(null);
-              }}
+              onClose={closeRepositoryForm}
               onRepositoryCreated={refreshDashboard}
             />
           </div>

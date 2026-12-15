@@ -73,6 +73,14 @@ export function TestUserResultsView({ state, onRetry }: TestUserResultsViewProps
 function TestUserReady({ result }: { result: Extract<TestUserLoadResult, { ok: true }> }) {
   const { verdicts, runs, warnings, workflowRunsUrl } = result;
   const nothing = verdicts.length === 0 && runs.length === 0;
+  // Упавший источник нельзя описывать как пустой: «нет свежих сводок» верно,
+  // только если дневник загрузился и сводок действительно нет (и наоборот
+  // для прогонов). Флаги ставит загрузчик; fallback по тексту warning —
+  // для результатов, собранных вручную (SSR-тесты).
+  const diaryUnavailable =
+    result.diaryUnavailable ?? warnings.some((warning) => warning.includes('дневник'));
+  const runsUnavailable =
+    result.runsUnavailable ?? warnings.some((warning) => warning.includes('Прогоны'));
 
   return (
     <>
@@ -82,7 +90,7 @@ function TestUserReady({ result }: { result: Extract<TestUserLoadResult, { ok: t
         </p>
       ))}
 
-      {nothing && (
+      {nothing && !diaryUnavailable && !runsUnavailable && (
         <p className="empty-state test-user-empty">
           Результатов test-user пока нет: в дневнике #{TEST_USER_DIARY_ISSUE_NUMBER} нет свежих
           сводок вердиктов, а последние прогоны <code>work / test-user</code> не найдены. Это
@@ -91,7 +99,21 @@ function TestUserReady({ result }: { result: Extract<TestUserLoadResult, { ok: t
         </p>
       )}
 
-      {verdicts.length === 0 && runs.length > 0 && (
+      {nothing && diaryUnavailable && !runsUnavailable && (
+        <p className="empty-state test-user-empty">
+          Последние прогоны <code>work / test-user</code> не найдены, а сводки из дневника
+          сейчас недоступны — см. предупреждение выше.
+        </p>
+      )}
+
+      {nothing && runsUnavailable && !diaryUnavailable && (
+        <p className="empty-state test-user-empty">
+          В дневнике #{TEST_USER_DIARY_ISSUE_NUMBER} свежих сводок вердиктов пока нет, а
+          последние прогоны сейчас недоступны — см. предупреждение выше.
+        </p>
+      )}
+
+      {verdicts.length === 0 && runs.length > 0 && !diaryUnavailable && (
         <p className="empty-state test-user-empty">
           Сводок вердиктов в дневнике пока нет (возможно, test-user на паузе), но последние
           прогоны workflow уже видны ниже.

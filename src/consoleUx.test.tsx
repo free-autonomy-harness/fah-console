@@ -114,6 +114,86 @@ describe('P6.5: раздел результатов test-user (состояни�
     expect(html).not.toContain('test-user-item');
   });
 
+  it('warning дневника + пусто: не утверждаем «в дневнике нет сводок», только предупреждение', () => {
+    const html = renderToStaticMarkup(
+      <TestUserResultsView
+        state={{
+          phase: 'ready',
+          result: {
+            ok: true,
+            verdicts: [],
+            runs: [],
+            workflowRunsUrl: null,
+            warnings: ['Сводки test-user из дневника #15 не загрузились: GitHub API вернул ошибку 500.'],
+            diaryUnavailable: true,
+            runsUnavailable: false,
+          },
+        }}
+      />,
+    );
+    expect(html).toContain('не загрузились');
+    expect(html).not.toContain('нет свежих сводок');
+    expect(html).not.toContain('В дневнике #15 свежих сводок вердиктов пока нет');
+    expect(html).not.toContain('Сводок вердиктов в дневнике пока нет');
+    // Прогоны при этом честно пустые — это можно утверждать.
+    expect(html).toContain('Последние прогоны');
+    expect(html).toContain('не найдены');
+  });
+
+  it('warning прогонов + пусто: не утверждаем «прогоны не найдены», только предупреждение', () => {
+    const html = renderToStaticMarkup(
+      <TestUserResultsView
+        state={{
+          phase: 'ready',
+          result: {
+            ok: true,
+            verdicts: [],
+            runs: [],
+            workflowRunsUrl: null,
+            warnings: ['Прогоны work / test-user не загрузились: GitHub API вернул ошибку 500.'],
+            diaryUnavailable: false,
+            runsUnavailable: true,
+          },
+        }}
+      />,
+    );
+    expect(html).toContain('не загрузились');
+    expect(html).toContain('В дневнике #15 свежих сводок вердиктов пока нет');
+    expect(html).not.toContain('не найдены');
+  });
+
+  it('warning дневника при видимых прогонах: плашки «сводок пока нет» нет, прогоны видны', () => {
+    const html = renderToStaticMarkup(
+      <TestUserResultsView
+        state={{
+          phase: 'ready',
+          result: {
+            ok: true,
+            verdicts: [],
+            runs: [
+              {
+                id: 777,
+                runNumber: 9,
+                status: 'completed',
+                conclusion: 'success',
+                htmlUrl: 'https://github.com/free-autonomy-harness/fah-work/actions/runs/777',
+                createdAt: '2026-12-14T14:58:18Z',
+                failureReason: null,
+              },
+            ],
+            workflowRunsUrl: null,
+            warnings: ['Сводки test-user из дневника #15 не загрузились: GitHub API вернул ошибку 500.'],
+            diaryUnavailable: true,
+            runsUnavailable: false,
+          },
+        }}
+      />,
+    );
+    expect(html).toContain('не загрузились');
+    expect(html).not.toContain('Сводок вердиктов в дневнике пока нет');
+    expect(html).toContain('work / test-user · run #9');
+  });
+
   it('data: проект, вердикт, причина, ссылки issue/PR/живого сайта и прогон с failure-причиной', () => {
     const html = renderToStaticMarkup(
       <TestUserResultsView

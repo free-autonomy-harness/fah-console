@@ -8,6 +8,7 @@ import {
   mapDiaryVerdict,
   normalizeVerdictToken,
   parseIssueRef,
+  parseLastPageFromLinkHeader,
   parseTestUserDiaryFields,
   runFailureReason,
   verdictLabel,
@@ -208,6 +209,72 @@ function mockFetch(options: MockOptions): typeof fetch {
   }) as typeof fetch;
 }
 
+/**
+ * Пагинированный дневник: 12 страниц по 100 комментариев (> лимита дневника
+ * в 10 страниц), свежая сводка — на последней. Старое чтение с первой
+ * страницы упиралось в page=10 и её не видело.
+ */
+function paginatedDiaryMock(options: { withLink: boolean; duplicateFreshOnLastPage?: boolean }): {
+  fetchImpl: typeof fetch;
+  diaryPages: number[];
+} {
+  const fresh = diaryNote({ id: 9999 });
+  const all: Array<Record<string, unknown>> = [];
+  for (let id = 1; id <= 1100; id += 1) {
+    all.push({
+      id,
+      html_url: `https://github.com/free-autonomy-harness/fah-core/issues/15#issuecomment-${id}`,
+      created_at: new Date(Date.UTC(2020, 0, 1) + id * 60_000).toISOString(),
+      body: 'очередной комментарий дневника без маркера',
+    });
+  }
+  all.push(fresh);
+  const perPage = 100;
+  const lastPage = Math.ceil(all.length / perPage);
+  const diaryPages: number[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (url.includes('/contents/targets/core.yml')) {
+      return text('alias: core\nrepo: free-autonomy-harness/fah-core\n');
+    }
+    if (url.includes('/contents/targets/work.yml')) {
+      return text('alias: work\nrepo: free-autonomy-harness/fah-work\n');
+    }
+    if (url.includes('/issues/15/comments')) {
+      const page = Number(new URL(url).searchParams.get('page') ?? '1');
+      diaryPages.push(page);
+      const items = all.slice((page - 1) * perPage, page * perPage);
+      const pageItems =
+        page === lastPage && options.duplicateFreshOnLastPage === true ? [...items, { ...fresh }] : items;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (options.withLink) {
+        headers.Link =
+          `<https://api.github.com/repos/free-autonomy-harness/fah-core/issues/15/comments?per_page=100&page=2>; rel="next", ` +
+          `<https://api.github.com/repos/free-autonomy-harness/fah-core/issues/15/comments?per_page=100&page=${lastPage}>; rel="last"`;
+      }
+      return new Response(JSON.stringify(pageItems), { status: 200, headers });
+    }
+    if (url.includes('/issues/15')) {
+      return json({ number: 15, comments: all.length });
+    }
+    if (url.includes('/issues/25/comments')) {
+      return json([]);
+    }
+    if (url.includes('/actions/workflows/440/runs')) {
+      return json({ workflow_runs: [], total_count: 0 });
+    }
+    if (url.includes('/actions/workflows?')) {
+      return json({
+        workflows: [
+          { id: 440, name: 'work / test-user', path: '.github/workflows/test-user.yml', state: 'active' },
+        ],
+      });
+    }
+    return json({ message: 'unmocked' }, 404);
+  }) as typeof fetch;
+  return { fetchImpl, diaryPages };
+}
+
 describe('testUser: загрузка результатов', () => {
   it('данные: сводки дневника + обогащение полным вердиктом + прогоны', async () => {
     const consoleNote = diaryNote({
@@ -268,6 +335,81 @@ describe('testUser: загрузка результатов', () => {
     expect(result.verdicts).toEqual([]);
     expect(result.runs).toHaveLength(1);
     expect(result.warnings.join(' ')).toContain('дневника');
+    // Флаги недоступности — чтобы вид не утверждал «в дневнике нет сводок».
+    expect(result.diaryUnavailable).toBe(true);
+    expect(result.runsUnavailable).toBe(false);
+  });
+
+  it('пагинация по Link: свежая сводка на последней (>10-й) странице дневника находится, дубли по id отсечены', async () => {
+    expect(
+      parseLastPageFromLinkHeader(
+        '<https://api.github.com/x?page=2>; rel="next", <https://api.github.com/x?page=12>; rel="last"',
+      ),
+    ).toBe(12);
+    expect(parseLastPageFromLinkHeader(null)).toBeNull();
+    expect(parseLastPageFromLinkHeader('<https://api.github.com/x?page=2>; rel="next"')).toBeNull();
+
+    const mock = paginatedDiaryMock({ withLink: true, duplicateFreshOnLastPage: true });
+    const result = await loadTestUserResults(TOKEN, { fetchImpl: mock.fetchImpl });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    // Читали с конца: страница 12 запрошена, страницы 2 (вне хвоста) — нет.
+    expect(mock.diaryPages).toContain(12);
+    expect(mock.diaryPages).not.toContain(2);
+    expect(result.verdicts).toHaveLength(1);
+    expect(result.verdicts[0]).toMatchObject({
+      project: 'fain',
+      verdictToken: 'continue',
+      commentUrl: 'https://github.com/free-autonomy-harness/fah-core/issues/15#issuecomment-555',
+    });
+  });
+
+  it('пагинация по issue.comments без Link: последняя страница вычисляется из счётчика', async () => {
+    const mock = paginatedDiaryMock({ withLink: false });
+    const result = await loadTestUserResults(TOKEN, { fetchImpl: mock.fetchImpl });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(mock.diaryPages).toContain(12);
+    expect(result.verdicts).toHaveLength(1);
+    expect(result.verdicts[0]?.project).toBe('fain');
+  });
+
+  it('причина/PR из полного вердикта — только самой свежей сводке issue, старой не достаются', async () => {
+    const older = diaryNote({
+      id: 557,
+      created_at: '2026-12-13T14:59:39Z',
+      html_url: 'https://github.com/free-autonomy-harness/fah-core/issues/15#issuecomment-557',
+      body: [
+        TEST_USER_DIARY_MARKER,
+        '- Проект: console',
+        '- Вердикт: continue ⚠️',
+        '- Ишью: https://github.com/free-autonomy-harness/fah-core/issues/48',
+      ].join('\n'),
+    });
+    const freshest = diaryNote({
+      id: 556,
+      created_at: '2026-12-14T14:59:39Z',
+      html_url: 'https://github.com/free-autonomy-harness/fah-core/issues/15#issuecomment-556',
+      body: [
+        TEST_USER_DIARY_MARKER,
+        '- Проект: console',
+        '- Вердикт: continue ⚠️',
+        '- Ишью: https://github.com/free-autonomy-harness/fah-core/issues/48',
+      ].join('\n'),
+    });
+    const result = await loadTestUserResults(TOKEN, {
+      fetchImpl: mockFetch({ diary: [older, freshest], runs: [], issueComments: { '48': [{ body: FULL_VERDICT }] } }),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.verdicts).toHaveLength(2);
+    // Порядок — свежие сверху; причина/PR у свежей, у старой остаются пустыми.
+    expect(result.verdicts[0]?.reason).toContain('Кнопка сломана');
+    expect(result.verdicts[0]?.prLinks).toEqual([
+      { url: 'https://github.com/free-autonomy-harness/fah-console/pull/21', number: 21 },
+    ]);
+    expect(result.verdicts[1]?.reason).toBeNull();
+    expect(result.verdicts[1]?.prLinks).toEqual([]);
   });
 
   it('упали оба источника — явная ошибка, а не пустой список', async () => {
