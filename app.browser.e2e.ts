@@ -229,6 +229,14 @@ async function mockGithub(
       manifests?: boolean;
       issues?: Array<Record<string, unknown>>;
     };
+    /** P6.5 test-user: сводки дневника, прогоны work / test-user, полные вердикты issue. */
+    testUser?: {
+      diaryComments?: Array<Record<string, unknown>>;
+      diaryStatus?: number;
+      runs?: Array<Record<string, unknown>>;
+      issueComments?: Record<string, Array<Record<string, unknown>>>;
+      workflowsStatus?: number;
+    };
   },
 ): Promise<MockState> {
   const state: MockState = {
@@ -436,6 +444,35 @@ async function mockGithub(
         contentType: 'text/plain; charset=utf-8',
         body: targetManifestBody(manifestMatch[1]),
       });
+    }
+    // P6.5 test-user: сводки дневника GET /issues/15/comments (POST audit — ниже отдельно).
+    if (pathname === `${PATH}/issues/15/comments` && method === 'GET') {
+      const status = options.testUser?.diaryStatus ?? 200;
+      return fulfillJson(route, status, status === 200 ? (options.testUser?.diaryComments ?? []) : { message: 'error' });
+    }
+    // P6.5: каталог workflow (общий для fah-core и мока fah-work) и прогоны test-user.
+    if (pathname.endsWith('/actions/workflows') && method === 'GET') {
+      const status = options.testUser?.workflowsStatus ?? 200;
+      if (status !== 200) return fulfillJson(route, status, { message: 'error' });
+      return fulfillJson(route, 200, {
+        workflows: [
+          { id: 101, name: 'core / dispatch', path: '.github/workflows/dispatch.yml', state: 'active' },
+          { id: 102, name: 'core / publish', path: '.github/workflows/publish.yml', state: 'active' },
+          { id: 440, name: 'work / test-user', path: '.github/workflows/test-user.yml', state: 'active' },
+        ],
+      });
+    }
+    if (/\/actions\/workflows\/440\/runs$/.test(pathname) && method === 'GET') {
+      const runs = options.testUser?.runs ?? [];
+      return fulfillJson(route, 200, { workflow_runs: runs, total_count: runs.length });
+    }
+    if (pathname.endsWith('/actions/runs') && method === 'GET') {
+      return fulfillJson(route, 200, { workflow_runs: [], total_count: 0 });
+    }
+    // P6.5 обогащение: полные вердикты учредительных issue (GET comments прочих ишью).
+    const tuComments = /\/issues\/(\d+)\/comments$/.exec(pathname);
+    if (tuComments !== null && method === 'GET' && tuComments[1] !== '15' && tuComments[1] !== '777') {
+      return fulfillJson(route, 200, options.testUser?.issueComments?.[tuComments[1]] ?? []);
     }
     // Runbook P6.5: primary fah-docs/runbooks/operator-runbook.md отдаёт fixture;
     // legacy-кандидат core/docs/... — 404 (после C2 файла в core нет).
@@ -732,7 +769,11 @@ test('не-оператор не видит блок ключей', async ({ pag
 
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Проекты и задачи FAH' })).toBeVisible();
-  await expect(page.getByText('Ключи провайдера')).toHaveCount(0);
+  // P6.5: пункт «Ключи провайдера» есть в стартовом выборе у всех, но сам
+  // операторский раздел не-оператору не рендерится (заголовка и блока нет).
+  await expect(page.locator('input[name="console-main-section"][value="keys"]')).toHaveCount(1);
+  await expect(page.locator('section.key-vault')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: /Ключи провайдера/ })).toHaveCount(0);
 });
 
 test('чек-лист «Что остаётся руками»: живой runbook, актуальные сверху, отметки локальны', async ({
@@ -1530,4 +1571,180 @@ test('дашборд: сбой листинга targets — явная ошиб�
   await expect(page.locator('.projects-grid .project-card')).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Локальная демо-хроника' })).toBeVisible();
   expect(busErrors).toEqual([]);
+});
+
+const TEST_USER_MARKER_E2E = '<!-- test-user:verdict -->';
+const TEST_USER_FULL_E2E = [
+  '## ⚠️ Тестовый пользователь: у изначального ишью остались пробелы',
+  '',
+  '### Сломано/раздражает',
+  '- Стартовый экран перегружен операторскими карточками',
+  '',
+  '### Работает хорошо',
+  '- Вход работает',
+  '',
+  '<!-- harness-test-user v1 -->',
+  'PR: https://github.com/free-autonomy-harness/fah-console/pull/21',
+].join('\n');
+
+function diaryVerdictFixture(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: 556,
+    html_url: 'https://github.com/free-autonomy-harness/fah-core/issues/15#issuecomment-556',
+    created_at: '2026-12-14T14:59:39Z',
+    body: [
+      TEST_USER_MARKER_E2E,
+      '- Проект: console',
+      '- Вердикт: continue ⚠️',
+      '- Дата: 2026-12-14',
+      '- Расхождений: 6',
+      '- Новых задач: 1',
+      '- Живой URL: https://free-autonomy-harness.github.io/fah-console/',
+      '- Ишью: https://github.com/free-autonomy-harness/fah-core/issues/48',
+    ].join('\n'),
+    ...overrides,
+  };
+}
+
+function testUserRunFixture(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: 777,
+    run_number: 9,
+    name: 'work / test-user',
+    status: 'completed',
+    conclusion: 'success',
+    display_title: 'work / test-user',
+    html_url: 'https://github.com/free-autonomy-harness/fah-core/actions/runs/777',
+    created_at: '2026-12-14T14:58:18Z',
+    event: 'workflow_dispatch',
+    ...overrides,
+  };
+}
+
+test('P6.5 навигация: стартовый radio-выбор, порядок пунктов, стрелки клавиатуры, раздел «Оператору»', async ({ page }) => {
+  await mockGithub(page, { admin: true });
+  await seedSession(page);
+
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Что хотите сделать?' })).toBeVisible();
+
+  const options = page.locator('.choice-option');
+  await expect(options).toHaveCount(5);
+  const labels = [
+    'Обзор',
+    'Создать репозиторий',
+    'Ключи провайдера',
+    'Прогоны',
+    'Результаты test-user',
+  ];
+  for (let index = 0; index < labels.length; index += 1) {
+    await expect(options.nth(index)).toContainText(labels[index]);
+    expect((await options.nth(index).innerText()).length).toBeGreaterThan(labels[index].length);
+  }
+  // По умолчанию выбрана первая карточка; клик по всей карточке меняет radio.
+  await expect(page.locator('input[name="console-main-section"][value="overview"]')).toBeChecked();
+  await options.nth(4).click();
+  await expect(page.locator('input[name="console-main-section"][value="test-user-results"]')).toBeChecked();
+  await expect(page.locator('#section-test-user-results')).toBeVisible();
+
+  // Нативная клавиатура radio-группы: фокус + стрелка вниз двигает выбор.
+  const overviewRadio = page.locator('input[name="console-main-section"][value="overview"]');
+  await overviewRadio.focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(page.locator('input[name="console-main-section"][value="create-repository"]')).toBeChecked();
+  await expect(page.locator('.repository-card')).toBeVisible();
+
+  // Операторские функции — отдельной ссылкой в нижний раздел, а не карточкой выбора.
+  await page.locator('a.choice-operator-link').click();
+  await expect(page.locator('#section-operator')).toBeVisible();
+  await expect(page.locator('#section-operator').getByRole('heading', { name: 'Оператору' })).toBeVisible();
+});
+
+test('P6.5 адаптив: без горизонтального скролла при 320/375/768, сетка выбора 1 → 2 колонки', async ({ page }) => {
+  await mockGithub(page, { admin: true });
+  await seedSession(page);
+
+  for (const width of [320, 375, 768]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto('/');
+    await expect(page.getByRole('heading', { name: 'Что хотите сделать?' })).toBeVisible();
+    const layout = await page.evaluate(() => {
+      const grid = document.querySelector('.choice-grid');
+      const columns = grid === null ? 0 : getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length;
+      return {
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+        columns,
+        optionOverflow: [...document.querySelectorAll('.choice-option')].some(
+          (element) => element.scrollWidth > element.clientWidth + 1 && element.clientWidth === 0,
+        ),
+      };
+    });
+    expect(layout.scrollWidth).toBeLessThanOrEqual(layout.innerWidth + 1);
+    if (width <= 375) {
+      expect(layout.columns).toBe(1);
+    } else {
+      expect(layout.columns).toBeGreaterThanOrEqual(2);
+    }
+  }
+});
+
+test('P6.5 test-user: сводки дневника, причина и PR из полного вердикта, прогоны с failure', async ({ page }) => {
+  const mock = await mockGithub(page, {
+    admin: false,
+    testUser: {
+      diaryComments: [diaryVerdictFixture()],
+      runs: [
+        testUserRunFixture({ id: 778, run_number: 10, conclusion: 'failure', created_at: '2026-12-13T20:37:25Z', html_url: 'https://github.com/free-autonomy-harness/fah-core/actions/runs/778' }),
+        testUserRunFixture(),
+      ],
+      issueComments: { '48': [{ body: TEST_USER_FULL_E2E }] },
+    },
+  });
+  await seedSession(page);
+
+  await page.goto('/');
+  const section = page.locator('#section-test-user-results');
+  await expect(section).toBeVisible();
+  await expect(section).toContainText('console');
+  await expect(section).toContainText('continue · остались пробелы');
+  await expect(section).toContainText('расхождений: 6');
+  await expect(section).toContainText('Стартовый экран перегружен операторскими карточками');
+  await expect(section.locator('a[href="https://github.com/free-autonomy-harness/fah-core/issues/48"]')).toBeVisible();
+  await expect(section.locator('a[href="https://github.com/free-autonomy-harness/fah-console/pull/21"]')).toBeVisible();
+  await expect(section.locator('a[href="https://free-autonomy-harness.github.io/fah-console/"]')).toBeVisible();
+  await expect(section.locator('a[href="https://github.com/free-autonomy-harness/fah-core/actions/runs/777"]')).toBeVisible();
+  await expect(section).toContainText('Прогон завершился с ошибкой.');
+  // Раздел только читает: никаких не-GET записей загрузка не делает.
+  expect(mock.nonGetRequests).toEqual([]);
+});
+
+test('P6.5 test-user: empty при паузе — честное пустое состояние без фейковых результатов', async ({ page }) => {
+  await mockGithub(page, { admin: false, testUser: { diaryComments: [], runs: [] } });
+  await seedSession(page);
+
+  await page.goto('/');
+  const section = page.locator('#section-test-user-results');
+  await expect(section.locator('.test-user-empty')).toBeVisible();
+  await expect(section.locator('.test-user-empty')).toContainText('Результатов test-user пока нет');
+  await expect(section.locator('.test-user-empty')).toContainText('паузе');
+  await expect(section.locator('.test-user-item')).toHaveCount(0);
+  await expect(section.locator('a[href="https://github.com/free-autonomy-harness/fah-core/issues/15"]')).toBeVisible();
+});
+
+test('P6.5 test-user: ошибка обоих источников — alert с причиной и кнопка повтора', async ({ page }) => {
+  await mockGithub(page, {
+    admin: false,
+    testUser: { diaryComments: [], diaryStatus: 500, workflowsStatus: 500, runs: [] },
+  });
+  await seedSession(page);
+
+  await page.goto('/');
+  const section = page.locator('#section-test-user-results');
+  await expect(section.locator('.test-user-error')).toBeVisible();
+  await expect(section.locator('.test-user-error')).toContainText('Не удалось загрузить результаты test-user');
+  const retry = section.getByRole('button', { name: 'Повторить' });
+  await expect(retry).toBeVisible();
+  await retry.click();
+  await expect(section.locator('.test-user-error')).toBeVisible();
 });

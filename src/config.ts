@@ -76,3 +76,22 @@ export const EVENT_FEED_LIMIT = 20;
 
 /** Интервал автообновления блоков шины, мс. */
 export const EVENT_BUS_REFRESH_INTERVAL_MS = 60_000;
+
+/**
+ * Результаты test-user (P6.5): сводки вердиктов ежедневного test-user
+ * пишутся в дневник fah-core (тот же issue #15, что audit/дайджест) с
+ * маркером `<!-- test-user:verdict -->` — каноничный источник дневного
+ * дайджеста (`collect_test_user_verdicts` в fah-core). Отдельного
+ * endpoint не выдумываем: консоль читает комментарии дневника и прогоны
+ * существующего workflow `work / test-user` в fah-work.
+ */
+export const TEST_USER_DIARY_ISSUE_NUMBER = 15;
+
+/** Репозиторий дневника и issue проекта (где живут маркеры вердиктов). */
+export const TEST_USER_REPO = 'free-autonomy-harness/fah-core';
+
+/** Сколько последних сводок вердиктов показывает раздел test-user. */
+export const TEST_USER_VERDICT_LIMIT = 10;
+
+/** Сколько последних прогонов `work / test-user` показывает раздел. */
+export const TEST_USER_RUNS_LIMIT = 5;

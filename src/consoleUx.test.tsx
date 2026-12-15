@@ -1,0 +1,153 @@
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import { MAIN_NAV_ITEMS, OPERATOR_SECTION_ANCHOR_ID, navItemById } from './consoleNav';
+import { StartNavigation } from './components/StartNavigation';
+import { TestUserResultsView } from './components/TestUserResults';
+import type { TestUserVerdictEntry } from './testUser';
+
+/**
+ * P6.5 в jsdom-независимом виде: React рендерится в статическую разметку
+ * (node-окружение vitest без jsdom), интерактив и реальные ширины 320/375/768
+ * проверяет Playwright e2e в настоящем Chromium. Здесь — порядок пунктов,
+ * доступная структура контрола выбора, checked-состояние и состояния
+ * раздела test-user.
+ */
+
+describe('P6.5: стартовый выбор основного сценария', () => {
+  it('пять основных действий в порядке владельца, с якорями разделов', () => {
+    expect(MAIN_NAV_ITEMS.map((item) => item.label)).toEqual([
+      'Обзор',
+      'Создать репозиторий',
+      'Ключи провайдера',
+      'Прогоны',
+      'Результаты test-user',
+    ]);
+    expect(MAIN_NAV_ITEMS.map((item) => item.anchorId)).toEqual([
+      'section-overview',
+      'section-create-repository',
+      'section-keys',
+      'section-runs',
+      'section-test-user-results',
+    ]);
+    expect(new Set(MAIN_NAV_ITEMS.map((item) => item.id)).size).toBe(5);
+    for (const item of MAIN_NAV_ITEMS) {
+      expect(item.description.length).toBeGreaterThan(10);
+      expect(navItemById(item.id)).toBe(item);
+    }
+    expect(OPERATOR_SECTION_ANCHOR_ID).toBe('section-operator');
+  });
+
+  it('рендерит доступную radio-группу: один label-контрол на пункт, ровно один checked', () => {
+    const html = renderToStaticMarkup(<StartNavigation value="runs" onSelect={() => undefined} />);
+    expect(html).toContain('role="radiogroup"');
+    expect(html).toContain('Что хотите сделать?');
+    // Порядок пунктов в разметке совпадает с заявленным.
+    let cursor = -1;
+    for (const item of MAIN_NAV_ITEMS) {
+      const at = html.indexOf(item.label);
+      expect(at).toBeGreaterThan(cursor);
+      cursor = at;
+      expect(html).toContain(item.description);
+    }
+    const radios = html.match(/type="radio"/g) ?? [];
+    expect(radios).toHaveLength(5);
+    expect(html.match(/checked=""/g) ?? []).toHaveLength(1);
+    expect(html).toMatch(/checked="" value="runs"/);
+    expect(html).toContain('name="console-main-section"');
+    // Все пункты в одной группе одного имени — нативные стрелки клавиатуры работают.
+    expect(new Set(html.match(/name="console-main-section"/g) ?? []).size).toBe(1);
+  });
+
+  it('операторский раздел предлагается отдельной ссылкой вне основной группы', () => {
+    const html = renderToStaticMarkup(<StartNavigation value="overview" onSelect={() => undefined} />);
+    expect(html).toContain(`href="#${OPERATOR_SECTION_ANCHOR_ID}"`);
+    expect(html).toContain('>Оператору<');
+    const operatorAt = html.indexOf('Оператору<');
+    const groupEnd = html.indexOf('</div>', html.indexOf('choice-grid'));
+    expect(operatorAt).toBeGreaterThan(groupEnd);
+  });
+});
+
+const verdictEntry: TestUserVerdictEntry = {
+  project: 'console',
+  verdictToken: 'continue',
+  verdictRaw: 'continue ⚠️',
+  dateLabel: '2026-12-14',
+  mismatches: 6,
+  tasks: 1,
+  liveUrl: 'https://free-autonomy-harness.github.io/fah-console/',
+  issueUrl: 'https://github.com/free-autonomy-harness/fah-core/issues/48',
+  issueRepo: 'free-autonomy-harness/fah-core',
+  issueNumber: 48,
+  commentUrl: 'https://github.com/free-autonomy-harness/fah-core/issues/15#issuecomment-556',
+  createdAt: '2026-12-14T14:59:39Z',
+  reason: 'Кнопка «Создать репозиторий» не открывается в мобильной вёрстке.',
+  prLinks: [{ url: 'https://github.com/free-autonomy-harness/fah-console/pull/21', number: 21 }],
+};
+
+describe('P6.5: раздел результатов test-user (состояния)', () => {
+  it('loading: статус загрузки, без данных', () => {
+    const html = renderToStaticMarkup(<TestUserResultsView state={{ phase: 'loading' }} />);
+    expect(html).toContain('role="status"');
+    expect(html).toContain('Загружаем результаты test-user');
+    expect(html).not.toContain('test-user-item');
+  });
+
+  it('error: явная причина и кнопка повтора', () => {
+    const html = renderToStaticMarkup(
+      <TestUserResultsView state={{ phase: 'error', message: 'GitHub вернул ошибку 500.' }} onRetry={() => undefined} />,
+    );
+    expect(html).toContain('role="alert"');
+    expect(html).toContain('GitHub вернул ошибку 500.');
+    expect(html).toContain('Повторить');
+  });
+
+  it('empty: понятное пустое состояние со ссылкой на дневник, без фейковых результатов', () => {
+    const html = renderToStaticMarkup(
+      <TestUserResultsView
+        state={{ phase: 'ready', result: { ok: true, verdicts: [], runs: [], workflowRunsUrl: null, warnings: [] } }}
+      />,
+    );
+    expect(html).toContain('Результатов test-user пока нет');
+    expect(html).toContain('паузе');
+    expect(html).toContain('href="https://github.com/free-autonomy-harness/fah-core/issues/15"');
+    expect(html).not.toContain('test-user-item');
+  });
+
+  it('data: проект, вердикт, причина, ссылки issue/PR/живого сайта и прогон с failure-причиной', () => {
+    const html = renderToStaticMarkup(
+      <TestUserResultsView
+        state={{
+          phase: 'ready',
+          result: {
+            ok: true,
+            verdicts: [verdictEntry],
+            runs: [
+              {
+                id: 777,
+                runNumber: 9,
+                status: 'completed',
+                conclusion: 'failure',
+                htmlUrl: 'https://github.com/free-autonomy-harness/fah-work/actions/runs/777',
+                createdAt: '2026-12-14T14:58:18Z',
+                failureReason: 'Прогон завершился с ошибкой.',
+              },
+            ],
+            workflowRunsUrl: 'https://github.com/free-autonomy-harness/fah-work/actions/workflows/test-user.yml',
+            warnings: ['Сводки дневника недоступны: mocked'],
+          },
+        }}
+      />,
+    );
+    expect(html).toContain('console');
+    expect(html).toContain('continue · остались пробелы');
+    expect(html).toContain('Кнопка «Создать репозиторий» не открывается');
+    expect(html).toContain('href="https://github.com/free-autonomy-harness/fah-core/issues/48"');
+    expect(html).toContain('href="https://github.com/free-autonomy-harness/fah-console/pull/21"');
+    expect(html).toContain('href="https://free-autonomy-harness.github.io/fah-console/"');
+    expect(html).toContain('href="https://github.com/free-autonomy-harness/fah-work/actions/runs/777"');
+    expect(html).toContain('Прогон завершился с ошибкой.');
+    expect(html).toContain('mocked');
+    expect(html).toContain('расхождений: 6');
+  });
+});
