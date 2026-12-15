@@ -12,7 +12,7 @@ import { RUNBOOK_PATH_CANDIDATES, RUNBOOK_REPO } from './config';
 
 /**
  * Fixture повторяет форму реальной таблицы P4.3 из operator-runbook
- * (fah-core): секция «Что остаётся руками», подзаголовок «Инвентарь»
+ * (fah-docs, runbooks/operator-runbook.md): секция «Что остаётся руками», подзаголовок «Инвентарь»
  * и таблица из 5 колонок. Имена секретов — плейсхолдеры, чтобы статический
  * guard no-client-secrets не ловил настоящие имена в исходнике.
  */
@@ -72,8 +72,8 @@ describe('parseRunbookManualTouches', () => {
       expect(lines[item.line - 1]).toContain(item.action.split('`')[0]!.slice(0, 12));
     }
     expect(items[0]!.line).toBe(13);
-    expect(runbookBlobUrl(RUNBOOK_REPO, 'docs/operator-runbook.md', items[0]!.line)).toBe(
-      `https://github.com/${RUNBOOK_REPO}/blob/main/docs/operator-runbook.md#L13`,
+    expect(runbookBlobUrl(RUNBOOK_REPO, 'runbooks/operator-runbook.md', items[0]!.line)).toBe(
+      'https://github.com/free-autonomy-harness/fah-docs/blob/main/runbooks/operator-runbook.md#L13',
     );
   });
 
@@ -184,6 +184,9 @@ describe('loadRunbook', () => {
     expect(result.items).toHaveLength(6);
     expect(requested).toHaveLength(2);
     expect(requested[0]).toContain(`/repos/${RUNBOOK_REPO}/contents/${RUNBOOK_PATH_CANDIDATES[0]}`);
+    expect(requested[0]).toContain(
+      '/repos/free-autonomy-harness/fah-docs/contents/runbooks/operator-runbook.md',
+    );
   });
 
   it('шлёт токен только в Authorization header и просит raw-текст', async () => {

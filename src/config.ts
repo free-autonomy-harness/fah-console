@@ -24,18 +24,24 @@ export const KEY_AUDIT_ISSUE_NUMBER = 15;
 export const KEY_OPERATOR_LOGINS: readonly string[] = [];
 
 /**
- * Runbook оператора живёт в том же репозитории, что и key vault
- * (единственный источник ручных шагов P4.3 — консоль его не дублирует).
+ * Runbook оператора живёт в fah-docs — отдельный репозиторий документации,
+ * НЕ key vault. Отдельная константа (не alias KEY_VAULT_REPO): после удаления
+ * docs из fah-core (C2) runbook в core перестал бы существовать, и чек-лист
+ * в консоли получал бы 404. Консоль runbook не дублирует — это единственный
+ * источник ручных шагов P4.3.
  */
-export const RUNBOOK_REPO = KEY_VAULT_REPO;
+export const RUNBOOK_REPO = 'free-autonomy-harness/fah-docs';
 
 /**
  * Кандидаты пути runbook внутри RUNBOOK_REPO: первое существующее
- * (не 404) выигрывает, чтобы UI не зависел от раскладки файлов в core.
+ * (не 404) выигрывает. Primary — `runbooks/operator-runbook.md` в fah-docs.
+ * Legacy `core/docs/operator-runbook.md` оставлен вторым кандидатом: после
+ * C2 файла в core нет, поэтому запрос по нему честно вернёт 404 и не
+ * замаскирует primary — отсутствующий вторичный путь допустим.
  */
 export const RUNBOOK_PATH_CANDIDATES = [
+  'runbooks/operator-runbook.md',
   'core/docs/operator-runbook.md',
-  'docs/operator-runbook.md',
 ] as const;
 
 /** Заголовок секции runbook с инвентарём ручных касаний P4.3. */

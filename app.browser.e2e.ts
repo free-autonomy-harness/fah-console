@@ -29,6 +29,9 @@ import { expect, test, type Locator, type Page, type Route } from '@playwright/t
 const REPO = 'free-autonomy-harness/fah-core';
 // Сравнивать нужно pathname (без origin): URL(route).pathname не содержит хост.
 const PATH = `/repos/${REPO}`;
+// Runbook живёт в fah-docs (primary runbooks/operator-runbook.md), не в key vault.
+const RUNBOOK_REPO = 'free-autonomy-harness/fah-docs';
+const RUNBOOK_PATH = `/repos/${RUNBOOK_REPO}`;
 const SLOT_NAME_1 = ['N', 'VIDIA'].join('') + '_' + ['API', 'KEY'].join('_') + '_1';
 const SLOT_NAME_2 = ['N', 'VIDIA'].join('') + '_' + ['API', 'KEY'].join('_') + '_2';
 const SLOTS_VARIABLE = ['HARNESS', 'KEY', 'SLOTS'].join('_');
@@ -306,12 +309,15 @@ async function mockGithub(
       });
     }
 
-    if (pathname === `${PATH}` && method === 'GET') {
+    if ((pathname === `${PATH}` || pathname === `${RUNBOOK_PATH}`) && method === 'GET') {
       return fulfillJson(route, 200, {
         permissions: { admin: options.admin, push: options.admin, pull: true },
       });
     }
-    if (pathname === `${PATH}/actions/secrets` && method === 'GET') {
+    if (
+      (pathname === `${PATH}/actions/secrets` || pathname === `${RUNBOOK_PATH}/actions/secrets`) &&
+      method === 'GET'
+    ) {
       return fulfillJson(route, 200, {
         total_count: existingSecrets.size,
         secrets: [...existingSecrets].map((name) => ({
@@ -431,8 +437,9 @@ async function mockGithub(
         body: targetManifestBody(manifestMatch[1]),
       });
     }
-    // Runbook P6.5: первый кандидат пути — 404, второй отдаёт fixture.
-    if (pathname.startsWith(`${PATH}/contents/`) && pathname.endsWith('operator-runbook.md')) {
+    // Runbook P6.5: primary fah-docs/runbooks/operator-runbook.md отдаёт fixture;
+    // legacy-кандидат core/docs/... — 404 (после C2 файла в core нет).
+    if (pathname.startsWith(`${RUNBOOK_PATH}/contents/`) && pathname.endsWith('operator-runbook.md')) {
       if (pathname.endsWith('/core/docs/operator-runbook.md')) {
         return fulfillJson(route, 404, { message: 'Not Found' });
       }
@@ -754,7 +761,9 @@ test('чек-лист «Что остаётся руками»: живой runbo
   const blobLink = openList.locator('.runbook-item').first().locator('.runbook-links a').first();
   await expect(blobLink).toHaveAttribute(
     'href',
-    new RegExp(`github\\.com/${REPO.replace('/', '\\/')}\\/blob\\/main\\/docs\\/operator-runbook\\.md#L\\d+`),
+    new RegExp(
+      `github\\.com/${RUNBOOK_REPO.replace('/', '\\/')}\\/blob\\/main\\/runbooks\\/operator-runbook\\.md#L\\d+`,
+    ),
   );
 
   // Локальная отметка: чекбокс переводит пункт в свёрнутые и пишется per-user.
