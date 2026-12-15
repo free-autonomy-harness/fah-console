@@ -7,6 +7,10 @@ body {
   margin: 0;
   min-height: 100vh;
   display: grid;
+  /* Единственная колонка сетки не должна раздуваться контентом (например,
+     широкой таблицей слотов): иначе на узких экранах появляется горизонтальный
+     скролл. minmax(0, 1fr) фиксирует ширину трека шириной body. */
+  grid-template-columns: minmax(0, 1fr);
   place-items: center;
 }
 
@@ -1695,5 +1699,126 @@ textarea {
 
   .test-user-run-reason {
     color: #ff9b93;
+  }
+}
+
+/* Единый фон консоли: SVG закреплён отдельно от прокручиваемого грунта. */
+:root {
+  --horizon: 25rem;
+  --page-text: #202a28;
+  --sky-top: #dce8e9;
+  --sky-bottom: #c4d3d1;
+  --ground-top: #c7b995;
+  --ground-bottom: #aa9875;
+  --big-ben-color: #526367;
+  --big-ben-opacity: 0.34;
+  --panel-surface: rgba(250, 251, 247, 0.93);
+  --subtle-surface: rgba(250, 251, 247, 0.82);
+  --input-surface: rgba(255, 255, 255, 0.88);
+}
+
+body {
+  min-height: 100vh;
+  min-height: 100svh;
+  color: var(--page-text);
+  background-color: var(--ground-bottom);
+  background-image: linear-gradient(
+    to bottom,
+    var(--sky-top) 0,
+    var(--sky-bottom) var(--horizon),
+    var(--ground-top) var(--horizon),
+    var(--ground-bottom) 100%
+  );
+  background-repeat: no-repeat;
+  background-attachment: scroll;
+}
+
+.console-scenery {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+
+.big-ben {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  display: block;
+  width: auto;
+  height: var(--horizon);
+  max-width: 80vw;
+  color: var(--big-ben-color);
+  opacity: var(--big-ben-opacity);
+  filter: blur(0.22rem);
+  transform: translateX(-50%);
+}
+
+#root {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+}
+
+.dashboard-intro,
+.repository-card,
+.recent-card,
+.project-card,
+.local-chronicle,
+.permissions,
+.key-vault,
+.runs-card,
+.event-bus,
+.runbook,
+.start-nav,
+.test-user-card,
+.operator-region {
+  background: var(--panel-surface);
+}
+
+.recent-list li,
+.run-item,
+.test-user-item,
+.event-bus-card {
+  background: var(--subtle-surface);
+}
+
+.choice-option,
+.dashboard-loading,
+.dashboard-error {
+  background: var(--subtle-surface);
+}
+
+input:not([type='checkbox']):not([type='radio']),
+textarea,
+select {
+  background: var(--input-surface);
+}
+
+@media (max-width: 50rem) {
+  :root {
+    --horizon: 21rem;
+    --big-ben-opacity: 0.28;
+  }
+
+  .big-ben {
+    filter: blur(0.18rem);
+  }
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page-text: #edf2eb;
+    --sky-top: #25353c;
+    --sky-bottom: #35494b;
+    --ground-top: #515144;
+    --ground-bottom: #34372e;
+    --big-ben-color: #c0cdca;
+    --big-ben-opacity: 0.24;
+    --panel-surface: rgba(20, 29, 30, 0.92);
+    --subtle-surface: rgba(20, 29, 30, 0.82);
+    --input-surface: rgba(12, 20, 22, 0.8);
   }
 }
