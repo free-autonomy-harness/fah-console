@@ -644,6 +644,76 @@ test('логин-страница рендерится без ошибок', asy
   expect(consoleErrors).toEqual([]);
 });
 
+test('фон: один размытый Биг-Бен закреплён сверху, грунт и контент скроллятся', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (error) => pageErrors.push(String(error)));
+  await mockGithub(page, { admin: true });
+  await seedSession(page);
+
+  for (const width of [1280, 375]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto('/');
+    await expect(page.locator('.console')).toBeVisible();
+    await expect(page.locator('.event-bus')).toBeVisible();
+    await page.evaluate(() => window.scrollTo(0, 0));
+
+    const scenery = page.locator('.console-scenery');
+    const bigBen = page.locator('.big-ben');
+    await expect(scenery).toHaveCount(1);
+    await expect(bigBen).toHaveCount(1);
+    await expect(bigBen).toBeVisible();
+
+    const initial = await page.evaluate(() => {
+      const tower = document.querySelector('.big-ben');
+      const layer = document.querySelector('.console-scenery');
+      if (tower === null || layer === null) throw new Error('background layer is missing');
+      const layerStyle = getComputedStyle(layer);
+      const towerStyle = getComputedStyle(tower);
+      const scrolling = document.scrollingElement;
+      if (scrolling === null) throw new Error('scrolling element is missing');
+      return {
+        towerTop: tower.getBoundingClientRect().top,
+        bodyTop: document.body.getBoundingClientRect().top,
+        position: layerStyle.position,
+        pointerEvents: layerStyle.pointerEvents,
+        filter: towerStyle.filter,
+        backgroundRepeat: getComputedStyle(document.body).backgroundRepeat,
+        backgroundAttachment: getComputedStyle(document.body).backgroundAttachment,
+        overflow: scrolling.scrollWidth - scrolling.clientWidth,
+      };
+    });
+    expect(initial.position).toBe('fixed');
+    expect(initial.pointerEvents).toBe('none');
+    expect(initial.filter).toContain('blur');
+    expect(initial.backgroundRepeat).toBe('no-repeat');
+    expect(initial.backgroundAttachment).toBe('scroll');
+    expect(initial.overflow).toBeLessThanOrEqual(1);
+
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    const scrolled = await page.evaluate(() => {
+      const tower = document.querySelector('.big-ben');
+      const scrolling = document.scrollingElement;
+      if (tower === null || scrolling === null) throw new Error('background layer is missing');
+      return {
+        towerTop: tower.getBoundingClientRect().top,
+        bodyTop: document.body.getBoundingClientRect().top,
+        scrollY: window.scrollY,
+        overflow: scrolling.scrollWidth - scrolling.clientWidth,
+      };
+    });
+    expect(scrolled.scrollY).toBeGreaterThan(0);
+    expect(scrolled.towerTop).toBeCloseTo(initial.towerTop, 1);
+    expect(scrolled.bodyTop).toBeLessThan(initial.bodyTop);
+    expect(scrolled.overflow).toBeLessThanOrEqual(1);
+
+    // Декоративный слой не перехватывает управление даже после прокрутки.
+    await page.getByRole('button', { name: 'Выйти' }).click();
+    await expect(page.getByRole('heading', { name: 'Вход в консоль' })).toBeVisible();
+    await expect(page.locator('.big-ben')).toHaveCount(1);
+  }
+  expect(pageErrors).toEqual([]);
+});
+
 test('операторский блок: слоты видны, добавление ключа не пачкает значение', async ({ page }) => {
   const mock = await mockGithub(page, { admin: true });
   await seedSession(page);
