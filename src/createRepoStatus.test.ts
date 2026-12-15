@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { fetchCreateRepoStatus } from './createRepoStatus';
+import {
+  POLL_BASE_INTERVAL_MS,
+  POLL_MAX_INTERVAL_MS,
+  fetchCreateRepoStatus,
+  isTerminalPhase,
+  pollDelayMs,
+} from './createRepoStatus';
 
 const REPO = 'fah-console-e2e';
 const API = 'https://api.github.com/repos/free-autonomy-harness/fah-core';
@@ -97,7 +103,7 @@ describe('fetchCreateRepoStatus', () => {
 
   it('done без ссылки в комментариях: даёт вычисленный адрес, но помечает его неподтверждённым', async () => {
     const result = await fetchCreateRepoStatus('token', 77, REPO, {
-      fetchImpl: mockFetch({ issue: issuePayload({ state: 'closed' }) }),
+      fetchImpl: mockFetch({ issue: issuePayload({ labels: ['harness:done'] }) }),
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -150,11 +156,61 @@ describe('fetchCreateRepoStatus', () => {
     expect(result.status.reason).toContain('clarify');
   });
 
-  it('закрытый issue без labels считается done (issue закрыл харнес)', async () => {
+  it('закрытый issue без labels и без подтверждения — нейтральный unknown, а не done', async () => {
     const result = await fetchCreateRepoStatus('token', 77, REPO, {
       fetchImpl: mockFetch({ issue: issuePayload({ state: 'closed' }) }),
     });
-    expect(result.ok && result.status.phase).toBe('done');
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.status.phase).toBe('unknown');
+    expect(result.status.repositoryUrl).toBeNull();
+    expect(result.status.repositoryUrlConfirmed).toBe(false);
+  });
+
+  it('закрытый issue со ссылкой на репозиторий в ответе харнеса — done с подтверждением', async () => {
+    const result = await fetchCreateRepoStatus('token', 77, REPO, {
+      fetchImpl: mockFetch({
+        issue: issuePayload({ state: 'closed' }),
+        comments: [{ body: `готово: https://github.com/free-autonomy-harness/${REPO}` }],
+      }),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.status.phase).toBe('done');
+    expect(result.status.repositoryUrl).toBe(`https://github.com/free-autonomy-harness/${REPO}`);
+    expect(result.status.repositoryUrlConfirmed).toBe(true);
+  });
+
+  it('порядок фаз: failed/needs-approval → active → done; закрытие не перебивает явные labels', async () => {
+    const failed = await fetchCreateRepoStatus('token', 77, REPO, {
+      fetchImpl: mockFetch({
+        issue: issuePayload({ state: 'closed', labels: ['harness:failed'] }),
+      }),
+    });
+    expect(failed.ok && failed.status.phase).toBe('failed');
+
+    const approval = await fetchCreateRepoStatus('token', 77, REPO, {
+      fetchImpl: mockFetch({
+        issue: issuePayload({ state: 'closed', labels: ['harness:needs-approval'] }),
+      }),
+    });
+    expect(approval.ok && approval.status.phase).toBe('needs-approval');
+
+    const active = await fetchCreateRepoStatus('token', 77, REPO, {
+      fetchImpl: mockFetch({
+        issue: issuePayload({ state: 'closed', labels: ['harness:active'] }),
+      }),
+    });
+    expect(active.ok && active.status.phase).toBe('active');
+  });
+
+  it('harness:done сильнее закрытия, но не сильнее failed/needs-approval', async () => {
+    const done = await fetchCreateRepoStatus('token', 77, REPO, {
+      fetchImpl: mockFetch({
+        issue: issuePayload({ labels: ['harness:done', 'harness:active'] }),
+      }),
+    });
+    expect(done.ok && done.status.phase).toBe('active');
   });
 
   it('403 на issue — честная ошибка, а не фальшивый статус', async () => {
@@ -191,5 +247,36 @@ describe('fetchCreateRepoStatus', () => {
       fetchImpl: mockFetch({ commentsStatus: 500 }),
     });
     expect(result).toMatchObject({ ok: false, kind: 'github', status: 500 });
+  });
+});
+
+describe('terminal-фазы и backoff опроса', () => {
+  it('терминальны только done и failed: needs-approval и unknown продолжают опрос', () => {
+    expect(isTerminalPhase('done')).toBe(true);
+    expect(isTerminalPhase('failed')).toBe(true);
+    expect(isTerminalPhase('needs-approval')).toBe(false);
+    expect(isTerminalPhase('unknown')).toBe(false);
+    expect(isTerminalPhase('active')).toBe(false);
+    expect(isTerminalPhase('pending')).toBe(false);
+    expect(isTerminalPhase(null)).toBe(false);
+  });
+
+  it('задержка растёт экспоненциально и упирается в потолок', () => {
+    const delays = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((attempt) => pollDelayMs('pending', attempt));
+    for (let index = 1; index < delays.length; index += 1) {
+      expect(delays[index]!).toBeGreaterThanOrEqual(delays[index - 1]!);
+    }
+    expect(delays[0]).toBe(POLL_BASE_INTERVAL_MS);
+    expect(delays.at(-1)).toBe(POLL_MAX_INTERVAL_MS);
+    for (const delay of delays) {
+      expect(delay).toBeGreaterThanOrEqual(POLL_BASE_INTERVAL_MS);
+      expect(delay).toBeLessThanOrEqual(POLL_MAX_INTERVAL_MS);
+    }
+  });
+
+  it('needs-approval опрашивается реже обычного состояния на том же шаге', () => {
+    expect(pollDelayMs('needs-approval', 1)).toBeGreaterThan(pollDelayMs('pending', 1));
+    expect(pollDelayMs('needs-approval', 99)).toBe(POLL_MAX_INTERVAL_MS);
+    expect(pollDelayMs('pending', -1)).toBe(POLL_BASE_INTERVAL_MS);
   });
 });

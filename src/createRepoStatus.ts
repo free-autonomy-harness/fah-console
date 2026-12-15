@@ -1,13 +1,45 @@
+import { CORE_REPO } from './config';
 import { extractTaskDetails } from './dashboard';
 
 const GITHUB_API_URL = 'https://api.github.com';
-const CORE_REPO = 'free-autonomy-harness/fah-core';
 const CORE_HTML_URL = `https://github.com/${CORE_REPO}`;
 const REPO_OWNER = 'free-autonomy-harness';
 const MAX_PAGES = 10;
 const PAGE_SIZE = 100;
 
-export type CreateRepoPhase = 'pending' | 'active' | 'done' | 'failed' | 'needs-approval';
+/** Базовый интервал опроса статуса issue, мс. */
+export const POLL_BASE_INTERVAL_MS = 15_000;
+/** Потолок backoff-опроса: статус может висеть в clarify сутки, чаще не нужно. */
+export const POLL_MAX_INTERVAL_MS = 120_000;
+
+/**
+ * Фазы статуса создания репозитория. `unknown` — нейтральная: issue закрыт,
+ * но харнес не подтвердил создание (нет harness:done и ссылки на репозиторий).
+ */
+export type CreateRepoPhase =
+  | 'pending'
+  | 'active'
+  | 'done'
+  | 'failed'
+  | 'needs-approval'
+  | 'unknown';
+
+/** Опрос продолжается, пока фаза не терминальная: ждём только done или failed. */
+export function isTerminalPhase(phase: CreateRepoPhase | null): boolean {
+  return phase === 'done' || phase === 'failed';
+}
+
+/**
+ * Задержка перед следующим опросом: экспоненциальный backoff с потолком.
+ * needs-approval (clarify) ждёт вдвое дольше обычного: ответа может не быть
+ * часами, частый опрос там бессмысленен.
+ */
+export function pollDelayMs(phase: CreateRepoPhase | null, attempt: number): number {
+  const safeAttempt = Math.max(0, Math.floor(attempt));
+  const base = POLL_BASE_INTERVAL_MS * 2 ** Math.min(safeAttempt, 8);
+  const widened = phase === 'needs-approval' ? base * 2 : base;
+  return Math.min(Math.max(POLL_BASE_INTERVAL_MS, widened), POLL_MAX_INTERVAL_MS);
+}
 
 export interface CreateRepoStatus {
   phase: CreateRepoPhase;
@@ -76,7 +108,7 @@ export async function fetchCreateRepoStatus(
 
   const details = extractTaskDetails(commentsResult.items);
   const confirmedUrl = findRepositoryUrl(commentsResult.items, repositoryName);
-  const phase = phaseFrom(labels, issueState);
+  const phase = phaseFrom(labels, issueState, confirmedUrl);
   const expectedUrl = `https://github.com/${REPO_OWNER}/${repositoryName}`;
 
   return {
@@ -92,11 +124,23 @@ export async function fetchCreateRepoStatus(
   };
 }
 
-function phaseFrom(labels: ReadonlySet<string>, issueState: 'open' | 'closed'): CreateRepoPhase {
-  if (labels.has('harness:done') || issueState === 'closed') return 'done';
+/**
+ * Порядок важен: явные сигналы харнеса (failed/needs-approval) сильнее
+ * активности, активность сильнее done. `done` нельзя вывести из закрытого
+ * issue: только harness:done или ссылка на репозиторий в ответе харнеса
+ * подтверждают создание. Закрытый issue без подтверждения — нейтральный
+ * `unknown`, а не ложный success.
+ */
+function phaseFrom(
+  labels: ReadonlySet<string>,
+  issueState: 'open' | 'closed',
+  confirmedUrl: string | null,
+): CreateRepoPhase {
   if (labels.has('harness:failed') || labels.has('harness:blocked')) return 'failed';
   if (labels.has('harness:needs-approval')) return 'needs-approval';
   if (labels.has('harness:active') || labels.has('harness:continue')) return 'active';
+  if (labels.has('harness:done')) return 'done';
+  if (issueState === 'closed') return confirmedUrl !== null ? 'done' : 'unknown';
   return 'pending';
 }
 
