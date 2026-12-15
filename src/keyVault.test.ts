@@ -4,8 +4,10 @@ import {
   ACTIONS_ADMIN_SCOPE,
   buildKeyAuditBody,
   describeKeyAction,
+  effectiveSlotCount,
   hasScope,
   isOperatorLogin,
+  isProviderSecretName,
   isScopePermissionFailure,
   KEY_SLOTS_VARIABLE,
   keySlotSecretName,
@@ -211,6 +213,25 @@ describe('maskIfAllowed', () => {
   });
 });
 
+describe('isProviderSecretName', () => {
+  it('true только для одиночного имени ключа и имён слотов провайдера', () => {
+    expect(isProviderSecretName(SINGLE_KEY_NAME)).toBe(true);
+    expect(isProviderSecretName(SINGLE_KEY_NAME.toLowerCase())).toBe(true);
+    expect(isProviderSecretName(keySlotSecretName(3))).toBe(true);
+    expect(isProviderSecretName('DATABASE_URL')).toBe(false);
+    expect(isProviderSecretName('OTHER_API_KEY_1')).toBe(false);
+  });
+});
+
+describe('effectiveSlotCount', () => {
+  it('одна формула отображения: max(declared ?? MIN, detected, MIN)', () => {
+    expect(effectiveSlotCount(null, 0)).toBe(1);
+    expect(effectiveSlotCount(3, 0)).toBe(3);
+    expect(effectiveSlotCount(2, 5)).toBe(5);
+    expect(effectiveSlotCount(null, 4)).toBe(4);
+  });
+});
+
 describe('loadKeyVaultState', () => {
   it('не-admin получает ok со скрытым блоком и без обращения к секретам', async () => {
     const { fetchImpl, calls } = routerFetch([{ match: `https://api.github.com/repos/${KEY_VAULT_REPO}`, exact: true, respond: () => repoResponse(false) }]);
@@ -224,9 +245,11 @@ describe('loadKeyVaultState', () => {
         slots: [],
         extraSecrets: [],
         keySource: 'none',
-        orgSecretNames: [],
+        orgSecretNamesAll: [],
+        orgProviderSecretNames: [],
         orgSecretsUnavailable: false,
-        effectiveSlots: 0,
+        // Формула отображения та же, что у admin; без данных она даёт MIN_KEY_SLOTS.
+        effectiveSlots: 1,
       },
     });
     expect(calls).toHaveLength(1);
@@ -339,7 +362,8 @@ describe('loadKeyVaultState', () => {
     expect(result.snapshot.slotCount).toBeNull();
     expect(result.snapshot.keySource).toBe('single');
     expect(result.snapshot.effectiveSlots).toBe(1);
-    expect(result.snapshot.orgSecretNames).toEqual([SINGLE_KEY_NAME]);
+    expect(result.snapshot.orgSecretNamesAll).toEqual([SINGLE_KEY_NAME]);
+    expect(result.snapshot.orgProviderSecretNames).toEqual([SINGLE_KEY_NAME]);
     expect(result.snapshot.orgSecretsUnavailable).toBe(false);
     expect(result.snapshot.slots).toHaveLength(1);
     expect(result.snapshot.slots[0]).toMatchObject({
@@ -396,7 +420,8 @@ describe('loadKeyVaultState', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.snapshot.orgSecretsUnavailable).toBe(true);
-    expect(result.snapshot.orgSecretNames).toEqual([]);
+    expect(result.snapshot.orgSecretNamesAll).toEqual([]);
+    expect(result.snapshot.orgProviderSecretNames).toEqual([]);
     expect(result.snapshot.slots).toHaveLength(1);
     expect(result.snapshot.slots[0]).toMatchObject({ set: true, source: 'repo' });
   });
@@ -420,7 +445,7 @@ describe('loadKeyVaultState', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.snapshot.orgSecretsUnavailable).toBe(true);
-    expect(result.snapshot.orgSecretNames).toEqual([]);
+    expect(result.snapshot.orgSecretNamesAll).toEqual([]);
     expect(result.snapshot.slots).toHaveLength(1);
     expect(result.snapshot.slots[0]).toMatchObject({ set: true, source: 'repo' });
   });
@@ -440,13 +465,135 @@ describe('loadKeyVaultState', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.snapshot.keySource).toBe('numbered');
-    expect(result.snapshot.orgSecretNames).toEqual([]);
+    expect(result.snapshot.orgSecretNamesAll).toEqual([]);
+    expect(result.snapshot.orgProviderSecretNames).toEqual([]);
     expect(result.snapshot.orgSecretsUnavailable).toBe(false);
     expect(result.snapshot.effectiveSlots).toBe(2);
     expect(result.snapshot.slots.map((slot) => [slot.slot, slot.set, slot.source])).toEqual([
       [1, false, null],
       [2, true, 'repo'],
     ]);
+  });
+
+  it('org: неключевые имена остаются в orgSecretNamesAll, бейдж считает только ключи провайдера', async () => {
+    const third = keySlotSecretName(3);
+    const { fetchImpl } = routerFetch([
+      { match: `https://api.github.com/repos/${KEY_VAULT_REPO}`, exact: true, respond: () => repoResponse(true) },
+      { match: '/actions/secrets', method: 'GET', respond: () => secretsListResponse([]) },
+      {
+        match: '/actions/organization-secrets',
+        method: 'GET',
+        respond: () =>
+          orgSecretsListResponse([
+            { name: SINGLE_KEY_NAME },
+            { name: 'DATABASE_URL' },
+            { name: third },
+          ]),
+      },
+      {
+        match: `/actions/variables/${KEY_SLOTS_VARIABLE}`,
+        respond: () => jsonResponse({ message: 'Not Found' }, 404),
+      },
+    ]);
+    const result = await loadKeyVaultState(TOKEN, 'boss', { fetchImpl });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    // В модели — все имена org-секретов (честная диагностика)…
+    expect(result.snapshot.orgSecretNamesAll).toEqual([SINGLE_KEY_NAME, 'DATABASE_URL', third]);
+    // …а бейдж и таблица считают только ключи провайдера.
+    expect(result.snapshot.orgProviderSecretNames).toEqual([SINGLE_KEY_NAME, third]);
+    expect(result.snapshot.effectiveSlots).toBe(3);
+    expect(result.snapshot.slots.map((slot) => [slot.slot, slot.set, slot.source])).toEqual([
+      [1, true, 'org'],
+      [2, false, null],
+      [3, true, 'org'],
+    ]);
+  });
+
+  it('org secrets > 100: читает все страницы по total_count', async () => {
+    const secondPageKey = keySlotSecretName(7);
+    const firstPage = Array.from({ length: 100 }, (_, index) => ({ name: `OTHER_SECRET_${index}` }));
+    const { fetchImpl, calls } = routerFetch([
+      { match: `https://api.github.com/repos/${KEY_VAULT_REPO}`, exact: true, respond: () => repoResponse(true) },
+      { match: '/actions/secrets', method: 'GET', respond: () => secretsListResponse([]) },
+      {
+        match: '/actions/organization-secrets?per_page=100&page=2',
+        method: 'GET',
+        respond: () =>
+          jsonResponse({ total_count: 101, secrets: [{ name: secondPageKey, updated_at: '2026-02-01T00:00:00Z' }] }),
+      },
+      {
+        match: '/actions/organization-secrets',
+        method: 'GET',
+        respond: () => jsonResponse({ total_count: 101, secrets: firstPage }),
+      },
+      {
+        match: `/actions/variables/${KEY_SLOTS_VARIABLE}`,
+        respond: () => jsonResponse({ message: 'Not Found' }, 404),
+      },
+    ]);
+    const result = await loadKeyVaultState(TOKEN, 'boss', { fetchImpl });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.snapshot.orgSecretNamesAll).toHaveLength(101);
+    expect(result.snapshot.orgProviderSecretNames).toEqual([secondPageKey]);
+    expect(result.snapshot.orgSecretsUnavailable).toBe(false);
+    // Ключ со второй страницы не теряется: он попадает в таблицу слотов.
+    expect(result.snapshot.effectiveSlots).toBe(7);
+    expect(result.snapshot.slots[6]).toMatchObject({ slot: 7, set: true, source: 'org' });
+    const orgPages = calls
+      .filter((call) => call.url.includes('/organization-secrets'))
+      .map((call) => new URL(call.url).searchParams.get('page'));
+    expect(orgPages).toEqual(['1', '2']);
+  });
+
+  it('org secrets: вторая страница не запрашивается, если total_count <= 100', async () => {
+    const { fetchImpl, calls } = routerFetch([
+      { match: `https://api.github.com/repos/${KEY_VAULT_REPO}`, exact: true, respond: () => repoResponse(true) },
+      { match: '/actions/secrets', method: 'GET', respond: () => secretsListResponse([]) },
+      {
+        match: '/actions/organization-secrets',
+        method: 'GET',
+        respond: () => orgSecretsListResponse([{ name: SINGLE_KEY_NAME }, { name: 'DATABASE_URL' }]),
+      },
+      {
+        match: `/actions/variables/${KEY_SLOTS_VARIABLE}`,
+        respond: () => jsonResponse({ message: 'Not Found' }, 404),
+      },
+    ]);
+    const result = await loadKeyVaultState(TOKEN, 'boss', { fetchImpl });
+    expect(result.ok).toBe(true);
+    const orgCalls = calls.filter((call) => call.url.includes('/organization-secrets'));
+    expect(orgCalls).toHaveLength(1);
+    expect(new URL(orgCalls[0]?.url ?? '').searchParams.get('page')).toBe('1');
+  });
+
+  it('сбой второй страницы org secrets: прочитанное сохраняется, ставится флаг недоступности', async () => {
+    const firstPage = Array.from({ length: 100 }, (_, index) => ({ name: `OTHER_SECRET_${index}` }));
+    const { fetchImpl } = routerFetch([
+      { match: `https://api.github.com/repos/${KEY_VAULT_REPO}`, exact: true, respond: () => repoResponse(true) },
+      { match: '/actions/secrets', method: 'GET', respond: () => secretsListResponse([]) },
+      {
+        match: '/actions/organization-secrets?per_page=100&page=2',
+        method: 'GET',
+        respond: () => jsonResponse({ message: 'Resource not accessible' }, 403),
+      },
+      {
+        match: '/actions/organization-secrets',
+        method: 'GET',
+        respond: () => jsonResponse({ total_count: 101, secrets: firstPage }),
+      },
+      {
+        match: `/actions/variables/${KEY_SLOTS_VARIABLE}`,
+        respond: () => jsonResponse({ message: 'Not Found' }, 404),
+      },
+    ]);
+    const result = await loadKeyVaultState(TOKEN, 'boss', { fetchImpl });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.snapshot.orgSecretsUnavailable).toBe(true);
+    expect(result.snapshot.orgSecretNamesAll).toHaveLength(100);
+    expect(result.snapshot.effectiveSlots).toBe(1);
   });
 });
 

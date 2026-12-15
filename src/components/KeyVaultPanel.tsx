@@ -309,14 +309,20 @@ export function KeyVaultPanel({ session, onOperatorReauth }: KeyVaultPanelProps)
       </p>
       {snapshot.orgSecretsUnavailable && (
         <p className="key-vault-note">
-          org secrets недоступны: org-секреты не прочитаны (нужен доступ к организации),
-          таблица построена по repo-секретам.
+          org secrets недоступны или прочитаны не полностью (нужен доступ к организации):
+          org-ключи могут отсутствовать в таблице, repo-секреты показаны как есть.
         </p>
       )}
-      {snapshot.orgSecretNames.length > 0 && (
+      {snapshot.orgSecretNamesAll.length > 0 && (
         <p className="key-vault-note">
-          org-секреты ({snapshot.orgSecretNames.length}) в таблице только отображаются:
-          панель их не редактирует.
+          org-ключи провайдера ({snapshot.orgProviderSecretNames.length}) в таблице только
+          отображаются: панель их не редактирует.
+          {snapshot.orgSecretNamesAll.length > snapshot.orgProviderSecretNames.length && (
+            <>
+              {' '}Всего org-секретов: {snapshot.orgSecretNamesAll.length}; остальные не относятся
+              к ключам провайдера и в таблицу не входят.
+            </>
+          )}
         </p>
       )}
 
