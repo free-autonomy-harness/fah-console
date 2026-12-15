@@ -3,12 +3,13 @@ import {
   classifyRunbookStatus,
   extractSecretNames,
   loadRunbook,
+  loadRunbookViewerContext,
   parseRunbookManualTouches,
   runbookBlobUrl,
   runbookItemId,
   splitTableRow,
 } from './runbook';
-import { RUNBOOK_PATH_CANDIDATES, RUNBOOK_REPO } from './config';
+import { KEY_VAULT_REPO, RUNBOOK_PATH_CANDIDATES, RUNBOOK_REPO } from './config';
 
 /**
  * Fixture повторяет форму реальной таблицы P4.3 из operator-runbook
@@ -211,5 +212,80 @@ describe('loadRunbook', () => {
     await expect(loadRunbook('t', { fetchImpl: forbidden })).rejects.toThrow(/403/);
     const bad = (async () => jsonResponse(200, '# нет секции\n')) as typeof fetch;
     await expect(loadRunbook('t', { fetchImpl: bad })).rejects.toThrow(/Что остаётся руками/);
+  });
+});
+
+describe('loadRunbookViewerContext', () => {
+  it('admin fah-core: ровно два запроса к key vault и ноль к fah-docs', async () => {
+    const requested: string[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requested.push(url);
+      if (url.endsWith(`/repos/${KEY_VAULT_REPO}`)) {
+        return jsonResponse(200, JSON.stringify({ permissions: { admin: true } }));
+      }
+      if (url.includes(`/repos/${KEY_VAULT_REPO}/actions/secrets`)) {
+        return jsonResponse(
+          200,
+          JSON.stringify({ secrets: [{ name: 'slot_key_1' }, { name: 'OTHER_SECRET' }] }),
+        );
+      }
+      return jsonResponse(404, '{"message":"Not Found"}');
+    }) as typeof fetch;
+
+    const context = await loadRunbookViewerContext('token-admin', { fetchImpl });
+
+    expect(context.isAdmin).toBe(true);
+    expect(context.secretNames).toEqual(new Set(['SLOT_KEY_1', 'OTHER_SECRET']));
+    expect(requested).toHaveLength(2);
+    for (const url of requested) {
+      expect(url).toContain(`/repos/${KEY_VAULT_REPO}`);
+      expect(url).not.toContain(RUNBOOK_REPO);
+    }
+  });
+
+  it('non-admin fah-core: isAdmin false, секреты не читаются', async () => {
+    const requested: string[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      requested.push(String(input));
+      return jsonResponse(200, JSON.stringify({ permissions: { admin: false, push: false } }));
+    }) as typeof fetch;
+
+    const context = await loadRunbookViewerContext('token-user', { fetchImpl });
+
+    expect(context).toEqual({ isAdmin: false, secretNames: null });
+    expect(requested).toHaveLength(1);
+    expect(requested[0]).toContain(`/repos/${KEY_VAULT_REPO}`);
+    expect(requested[0]).not.toContain(RUNBOOK_REPO);
+  });
+
+  it('404/403 на репозиторий: контекст неизвестен, секреты не читаются', async () => {
+    for (const status of [404, 403]) {
+      const requested: string[] = [];
+      const fetchImpl = (async (input: RequestInfo | URL) => {
+        requested.push(String(input));
+        return jsonResponse(status, '{"message":"denied"}');
+      }) as typeof fetch;
+
+      const context = await loadRunbookViewerContext('token', { fetchImpl });
+
+      expect(context).toEqual({ isAdmin: null, secretNames: null });
+      expect(requested).toHaveLength(1);
+      expect(requested[0]).toContain(`/repos/${KEY_VAULT_REPO}`);
+    }
+  });
+
+  it('secrets 403: isAdmin true, список секретов неизвестен', async () => {
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith(`/repos/${KEY_VAULT_REPO}`)) {
+        return jsonResponse(200, JSON.stringify({ permissions: { admin: true } }));
+      }
+      return jsonResponse(403, '{"message":"Resource not accessible"}');
+    }) as typeof fetch;
+
+    const context = await loadRunbookViewerContext('token-admin', { fetchImpl });
+
+    expect(context).toEqual({ isAdmin: true, secretNames: null });
   });
 });

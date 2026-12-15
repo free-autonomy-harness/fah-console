@@ -1,4 +1,9 @@
-import { RUNBOOK_PATH_CANDIDATES, RUNBOOK_REPO, RUNBOOK_SECTION_TITLE } from './config';
+import {
+  KEY_VAULT_REPO,
+  RUNBOOK_PATH_CANDIDATES,
+  RUNBOOK_REPO,
+  RUNBOOK_SECTION_TITLE,
+} from './config';
 
 const GITHUB_API_URL = 'https://api.github.com';
 
@@ -326,16 +331,18 @@ function runbookStatusMessage(status: number): string {
 }
 
 export interface RunbookViewerContext {
-  /** admin-доступ к RUNBOOK_REPO, подтверждённый ответом GitHub; null — не удалось определить. */
+  /** admin-доступ к KEY_VAULT_REPO, подтверждённый ответом GitHub; null — не удалось определить. */
   isAdmin: boolean | null;
-  /** Имена Actions secrets в RUNBOOK_REPO (значений GitHub не отдаёт); null — список недоступен. */
+  /** Имена Actions secrets в KEY_VAULT_REPO (значений GitHub не отдаёт); null — список недоступен. */
   secretNames: Set<string> | null;
 }
 
 /**
- * Read-only контекст зрителя чек-листа: admin ли он в RUNBOOK_REPO (это
- * решает, «его» ли ручные шаги) и какие секреты там заданы. Любая ошибка
- * здесь — не падение чек-листа: контекст просто становится «неизвестен».
+ * Read-only контекст зрителя чек-листа: admin ли он в KEY_VAULT_REPO (это
+ * решает, «его» ли ручные шаги) и какие секреты там заданы. Права и секреты
+ * живут в key vault, а не в RUNBOOK_REPO: runbook лишь читается из fah-docs.
+ * Любая ошибка здесь — не падение чек-листа: контекст просто становится
+ * «неизвестен».
  */
 export async function loadRunbookViewerContext(
   accessToken: string,
@@ -352,7 +359,7 @@ export async function loadRunbookViewerContext(
   let repoResponse: Response;
   try {
     signal?.throwIfAborted();
-    repoResponse = await fetchImpl(`${GITHUB_API_URL}/repos/${RUNBOOK_REPO}`, {
+    repoResponse = await fetchImpl(`${GITHUB_API_URL}/repos/${KEY_VAULT_REPO}`, {
       method: 'GET',
       headers,
       signal,
@@ -380,7 +387,7 @@ export async function loadRunbookViewerContext(
   try {
     signal?.throwIfAborted();
     const secretsResponse = await fetchImpl(
-      `${GITHUB_API_URL}/repos/${RUNBOOK_REPO}/actions/secrets?per_page=100`,
+      `${GITHUB_API_URL}/repos/${KEY_VAULT_REPO}/actions/secrets?per_page=100`,
       { method: 'GET', headers, signal },
     );
     if (!secretsResponse.ok) return { isAdmin: true, secretNames: null };

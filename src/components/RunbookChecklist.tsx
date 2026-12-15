@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { Session } from '../auth/types';
-import { RUNBOOK_REPO } from '../config';
+import { KEY_VAULT_REPO, RUNBOOK_REPO } from '../config';
 import type { RunbookItem, RunbookStatusKind, RunbookViewerContext } from '../runbook';
 import { loadRunbook, loadRunbookViewerContext, repositorySecretsUrl, runbookBlobUrl } from '../runbook';
 import { RunbookMarksStore } from '../runbookMarks';
@@ -136,8 +136,10 @@ function RunbookList({ items, path, viewer, isDone, onToggle }: RunbookListProps
     <div className="runbook-body">
       <p className="runbook-source">
         Источник: <code>{path}</code> · актуальных пунктов: {open.length} из {items.length}
-        {viewer.isAdmin === true && ' · вы оператор (admin) этого репозитория'}
-        {viewer.isAdmin === false && ' · у вас нет admin-доступа к репозиторию: только чтение'}
+        {viewer.isAdmin === true &&
+          ` · вы оператор (admin): права проверены в репозитории секретов ${KEY_VAULT_REPO}`}
+        {viewer.isAdmin === false &&
+          ` · у вас нет admin-доступа к репозиторию секретов ${KEY_VAULT_REPO}: только чтение`}
       </p>
       {open.length === 0 ? (
         <p className="empty-state">Все ручные шаги отмечены выполненными.</p>
@@ -233,7 +235,7 @@ function RunbookRow({ item, path, viewer, done, onToggle }: RunbookRowProps) {
           runbook · строка {item.line} ↗
         </a>
         {item.secrets.length > 0 && (
-          <a href={repositorySecretsUrl(RUNBOOK_REPO)} target="_blank" rel="noreferrer">
+          <a href={repositorySecretsUrl(KEY_VAULT_REPO)} target="_blank" rel="noreferrer">
             секреты в GitHub ↗
           </a>
         )}
