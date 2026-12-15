@@ -6,11 +6,15 @@ import type { DashboardProjectResult, DashboardTask } from '../dashboard';
 import { CHRONICLE_URL, latestCompletedTasks, repositoryUrl } from '../dashboard';
 import { dashboardErrorMessage, loadDashboard } from '../githubDashboard';
 import { permissionsFor, scopeList } from '../permissions';
+import { navItemById, OPERATOR_SECTION_ANCHOR_ID } from '../consoleNav';
+import type { ConsoleSectionId } from '../consoleNav';
 import { CreateRepositoryForm } from './CreateRepositoryForm';
 import { EventBusPanels } from './EventBusPanels';
 import { KeyVaultPanel } from './KeyVaultPanel';
 import { RunbookChecklist } from './RunbookChecklist';
 import { RunsSection } from './RunsSection';
+import { StartNavigation } from './StartNavigation';
+import { TestUserResults } from './TestUserResults';
 
 interface ConsolePageProps {
   session: Session;
@@ -31,6 +35,7 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
   const [loadError, setLoadError] = useState<string | null>(null);
   const [repositoryFormOpen, setRepositoryFormOpen] = useState(false);
   const [repositorySource, setRepositorySource] = useState<DashboardTask | null>(null);
+  const [activeSection, setActiveSection] = useState<ConsoleSectionId>('overview');
   const dashboardController = useRef<AbortController | null>(null);
 
   const refreshDashboard = useCallback(async (): Promise<void> => {
@@ -67,9 +72,27 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
     if (add(draft)) setDraft('');
   };
 
+  // Единственная точка открытия формы: radio-выбор и контекст источника
+  // синхронизируются всегда — кнопкой дашборда, карточкой проекта и nav.
   const openRepositoryForm = (task: DashboardTask | null): void => {
     setRepositorySource(task);
     setRepositoryFormOpen(true);
+    setActiveSection('create-repository');
+  };
+
+  const closeRepositoryForm = (): void => {
+    setRepositoryFormOpen(false);
+    setRepositorySource(null);
+    if (activeSection === 'create-repository') setActiveSection('overview');
+  };
+
+  const handleSelectSection = (id: ConsoleSectionId): void => {
+    setActiveSection(id);
+    // Уже открытую форму повторный выбор пункта не пересоздаёт: иначе сброс
+    // в openRepositoryForm(null) молча терял бы repositorySource и введённые
+    // поля формы, открытой по конкретной задаче проекта.
+    if (id === 'create-repository' && !repositoryFormOpen) openRepositoryForm(null);
+    scrollToSection(navItemById(id).anchorId);
   };
 
   const completed = latestCompletedTasks(dashboard ?? [], 6);
@@ -103,6 +126,8 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
           </button>
         </div>
       </header>
+
+      <StartNavigation value={activeSection} onSelect={handleSelectSection} />
 
       <section
         className="permissions"
@@ -140,7 +165,12 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
         </ul>
       </section>
 
-      <section className="dashboard" aria-labelledby="dashboard-title" aria-busy={dashboard === null}>
+      <section
+        className="dashboard"
+        id={navItemById('overview').anchorId}
+        aria-labelledby="dashboard-title"
+        aria-busy={dashboard === null}
+      >
         <div className="dashboard-intro">
           <div>
             <p className="eyebrow">GitHub · OAuth-сессия</p>
@@ -164,23 +194,16 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
         </div>
 
         {repositoryFormOpen && (
-          <CreateRepositoryForm
-            key={repositorySource === null ? 'dashboard' : `${repositorySource.projectAlias}-${repositorySource.number}`}
-            accessToken={session.accessToken}
-            sourceTask={repositorySource}
-            onClose={() => {
-              setRepositoryFormOpen(false);
-              setRepositorySource(null);
-            }}
-            onRepositoryCreated={refreshDashboard}
-          />
+          <div id={navItemById('create-repository').anchorId}>
+            <CreateRepositoryForm
+              key={repositorySource === null ? 'dashboard' : `${repositorySource.projectAlias}-${repositorySource.number}`}
+              accessToken={session.accessToken}
+              sourceTask={repositorySource}
+              onClose={closeRepositoryForm}
+              onRepositoryCreated={refreshDashboard}
+            />
+          </div>
         )}
-
-        <KeyVaultPanel session={session} onOperatorReauth={onOperatorReauth} />
-
-        <RunbookChecklist session={session} />
-
-        <RunsSection session={session} />
 
         {loadError !== null && <p className="dashboard-error" role="alert">{loadError}</p>}
         {dashboard === null ? (
@@ -236,6 +259,34 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
             </div>
           </>
         )}
+      </section>
+
+      <div id={navItemById('keys').anchorId}>
+        <KeyVaultPanel session={session} onOperatorReauth={onOperatorReauth} />
+      </div>
+
+      <div id={navItemById('runs').anchorId}>
+        <RunsSection session={session} />
+      </div>
+
+      <TestUserResults session={session} />
+
+      <section
+        className="operator-region"
+        id={OPERATOR_SECTION_ANCHOR_ID}
+        aria-labelledby="operator-title"
+      >
+        <div className="section-heading">
+          <div>
+            <p className="eyebrow">Редкие и ручные функции</p>
+            <h2 id="operator-title">Оператору</h2>
+          </div>
+        </div>
+        <p className="operator-region-note">
+          Runbook и ручные шаги вынесены из основного сценария: выберите их здесь, когда
+          они действительно нужны.
+        </p>
+        <RunbookChecklist session={session} />
       </section>
 
       <EventBusPanels />
@@ -386,4 +437,17 @@ function TaskRow({
 
 function formatDate(value: string): string {
   return dateFormatter.format(new Date(value));
+}
+
+/** Прокрутка к разделу стартового выбора; повтор в rAF — для формы, которая монтируется по выбору. */
+function scrollToSection(anchorId: string): void {
+  const scroll = (): void => {
+    try {
+      document.getElementById(anchorId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } catch {
+      // Окружения без scrollIntoView (jsdom в тестах) — выбор уже отмечен радио-группой.
+    }
+  };
+  scroll();
+  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(scroll);
 }

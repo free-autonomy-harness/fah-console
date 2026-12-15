@@ -86,7 +86,7 @@ label {
   margin: 0.75rem 0;
 }
 
-input,
+input:not([type='checkbox']):not([type='radio']),
 textarea,
 select {
   display: block;
@@ -99,6 +99,24 @@ select {
   background: transparent;
   border: 1px solid rgba(127, 127, 127, 0.55);
   border-radius: 0.4rem;
+}
+
+/* Checkbox/radio — компактные контролы в одной строке с подписью:
+   прежнее глобальное width:100%/display:block растягивало их на всю
+   ширину и отрывало от текста (сломанный контрол на скриншоте владельца). */
+input[type='checkbox'],
+input[type='radio'] {
+  width: 1.1rem;
+  height: 1.1rem;
+  flex: none;
+  margin: 0;
+  accent-color: #1f6feb;
+}
+
+input[type='checkbox']:focus-visible,
+input[type='radio']:focus-visible {
+  outline: 2px solid #1f6feb;
+  outline-offset: 2px;
 }
 
 textarea {
@@ -371,7 +389,7 @@ textarea {
 
 .repository-form-grid {
   display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(8rem, 1fr);
+  grid-template-columns: minmax(0, 2fr) minmax(min(15rem, 100%), 1fr);
   gap: 0.75rem;
 }
 
@@ -1001,7 +1019,8 @@ textarea {
   .repository-form-grid,
   .projects-grid,
   .event-bus-grid,
-  .runs-form-grid {
+  .runs-form-grid,
+  .choice-grid {
     grid-template-columns: minmax(0, 1fr);
   }
 
@@ -1368,5 +1387,313 @@ textarea {
 
   .runbook-badge-you {
     color: #91bdff;
+  }
+}
+
+/* --- P6.5: стартовый выбор, test-user, раздел «Оператору» --- */
+
+[id^='section-'] {
+  scroll-margin-top: 1rem;
+}
+
+.start-nav {
+  margin: 0 0 1rem;
+  padding: 1rem 1.2rem;
+  border: 1px solid rgba(127, 127, 127, 0.35);
+  border-radius: 0.75rem;
+  background: rgba(127, 127, 127, 0.055);
+  min-width: 0;
+}
+
+.start-nav h2 {
+  margin: 0;
+  font-size: 1.45rem;
+}
+
+.start-nav-hint {
+  margin: 0.35rem 0 0.9rem;
+  opacity: 0.75;
+}
+
+.choice-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+  gap: 0.75rem;
+}
+
+.choice-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  min-width: 0;
+  min-height: 3.4rem;
+  margin: 0;
+  padding: 0.8rem 0.9rem;
+  border: 1px solid rgba(127, 127, 127, 0.45);
+  border-radius: 0.6rem;
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.choice-option:hover {
+  border-color: currentColor;
+}
+
+.choice-option:has(input:checked) {
+  border-color: #1f6feb;
+  background: rgba(31, 111, 235, 0.1);
+}
+
+.choice-option:focus-within {
+  outline: 2px solid #1f6feb;
+  outline-offset: 2px;
+}
+
+.choice-input {
+  margin-top: 0.2rem;
+}
+
+.choice-text {
+  display: block;
+  min-width: 0;
+}
+
+.choice-title {
+  display: block;
+  font-size: 1rem;
+  overflow-wrap: break-word;
+}
+
+.choice-description {
+  display: block;
+  margin-top: 0.2rem;
+  font-size: 0.85rem;
+  opacity: 0.75;
+  overflow-wrap: break-word;
+}
+
+.start-nav-operator {
+  margin: 0.9rem 0 0;
+  font-size: 0.9rem;
+  opacity: 0.85;
+}
+
+.choice-operator-link {
+  font-weight: 600;
+}
+
+.test-user-card {
+  margin-top: 1.25rem;
+  padding: 1rem 1.2rem;
+  border: 1px solid rgba(127, 127, 127, 0.35);
+  border-radius: 0.75rem;
+  background: rgba(127, 127, 127, 0.055);
+  min-width: 0;
+}
+
+.test-user-card h3 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+.test-user-intro {
+  margin: 0.5rem 0 1rem;
+  opacity: 0.8;
+  overflow-wrap: break-word;
+}
+
+.test-user-warning {
+  margin: 0.5rem 0;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid #c98226;
+  border-radius: 0.5rem;
+  font-size: 0.9rem;
+  overflow-wrap: break-word;
+}
+
+.test-user-error {
+  margin: 0.75rem 0 0;
+  padding: 0.75rem;
+  border: 1px solid #d92d20;
+  border-radius: 0.5rem;
+  color: #b62324;
+  overflow-wrap: break-word;
+}
+
+.test-user-error p {
+  margin: 0 0 0.6rem;
+}
+
+.test-user-list {
+  list-style: none;
+  margin: 0.75rem 0 0;
+  padding: 0;
+  display: grid;
+  gap: 0.6rem;
+}
+
+.test-user-item {
+  min-width: 0;
+  padding: 0.7rem 0.8rem;
+  border: 1px solid rgba(127, 127, 127, 0.25);
+  border-radius: 0.5rem;
+  background: rgba(127, 127, 127, 0.06);
+}
+
+.test-user-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.75rem;
+}
+
+.test-user-project {
+  font-weight: 700;
+  overflow-wrap: break-word;
+}
+
+.verdict-chip {
+  padding: 0.05rem 0.45rem;
+  border: 1px solid rgba(127, 127, 127, 0.4);
+  border-radius: 1rem;
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.verdict-done {
+  color: #18794e;
+  border-color: #48a078;
+}
+
+.verdict-continue {
+  color: #8a4b0f;
+  border-color: #c98226;
+}
+
+.verdict-new_tasks {
+  color: #175cd3;
+  border-color: #6699ee;
+}
+
+.verdict-unknown {
+  opacity: 0.75;
+}
+
+.test-user-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  margin: 0.35rem 0 0;
+  font-size: 0.8rem;
+  opacity: 0.8;
+}
+
+.test-user-reason {
+  margin: 0.45rem 0 0;
+  font-size: 0.9rem;
+  overflow-wrap: break-word;
+}
+
+.test-user-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.9rem;
+  margin: 0.5rem 0 0;
+  font-size: 0.85rem;
+}
+
+.test-user-runs {
+  margin-top: 1rem;
+}
+
+.test-user-runs-title {
+  margin: 0 0 0.5rem;
+  font-size: 0.95rem;
+}
+
+.test-user-run-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.45rem;
+}
+
+.test-user-run-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.4rem 0.75rem;
+  min-width: 0;
+  font-size: 0.9rem;
+}
+
+.test-user-run-item a {
+  font-weight: 600;
+  overflow-wrap: break-word;
+}
+
+.test-user-run-item time {
+  font-size: 0.8rem;
+  opacity: 0.75;
+}
+
+.test-user-run-reason {
+  color: #b42318;
+  font-size: 0.85rem;
+}
+
+.operator-region {
+  margin-top: 1.25rem;
+  padding: 1rem 1.2rem;
+  border: 1px dashed rgba(127, 127, 127, 0.45);
+  border-radius: 0.75rem;
+  min-width: 0;
+}
+
+.operator-region h2 {
+  margin: 0;
+  font-size: 1.2rem;
+}
+
+.operator-region-note {
+  margin: 0.35rem 0 0;
+  opacity: 0.75;
+}
+
+.operator-region .runbook {
+  margin-top: 0.75rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  .choice-option:has(input:checked) {
+    border-color: #388bfd;
+    background: rgba(56, 139, 253, 0.14);
+  }
+
+  .choice-option:focus-within {
+    outline-color: #388bfd;
+  }
+
+  .verdict-done {
+    color: #7ee2ae;
+  }
+
+  .verdict-continue {
+    color: #f2bd72;
+  }
+
+  .verdict-new_tasks {
+    color: #91bdff;
+  }
+
+  .test-user-error {
+    color: #ff7b72;
+  }
+
+  .test-user-run-reason {
+    color: #ff9b93;
   }
 }
