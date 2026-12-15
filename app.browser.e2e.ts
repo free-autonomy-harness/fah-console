@@ -309,15 +309,14 @@ async function mockGithub(
       });
     }
 
-    if ((pathname === `${PATH}` || pathname === `${RUNBOOK_PATH}`) && method === 'GET') {
+    // Права и секреты зрителя runbook живут в key vault (fah-core), не в
+    // fah-docs: мок отвечает только для key vault.
+    if (pathname === `${PATH}` && method === 'GET') {
       return fulfillJson(route, 200, {
         permissions: { admin: options.admin, push: options.admin, pull: true },
       });
     }
-    if (
-      (pathname === `${PATH}/actions/secrets` || pathname === `${RUNBOOK_PATH}/actions/secrets`) &&
-      method === 'GET'
-    ) {
+    if (pathname === `${PATH}/actions/secrets` && method === 'GET') {
       return fulfillJson(route, 200, {
         total_count: existingSecrets.size,
         secrets: [...existingSecrets].map((name) => ({
@@ -758,12 +757,21 @@ test('чек-лист «Что остаётся руками»: живой runbo
     'задан в репозитории',
   );
   await expect(openList.locator('.runbook-item').first()).toContainText('нужен вам (оператор)');
+  await expect(section.locator('.runbook-source')).toContainText(
+    `права проверены в репозитории секретов ${REPO}`,
+  );
   const blobLink = openList.locator('.runbook-item').first().locator('.runbook-links a').first();
   await expect(blobLink).toHaveAttribute(
     'href',
     new RegExp(
       `github\\.com/${RUNBOOK_REPO.replace('/', '\\/')}\\/blob\\/main\\/runbooks\\/operator-runbook\\.md#L\\d+`,
     ),
+  );
+  // Ссылка «секреты в GitHub» ведёт в key vault, а не в репозиторий runbook.
+  const secretsLink = openList.locator('.runbook-item').first().locator('.runbook-links a').nth(1);
+  await expect(secretsLink).toHaveAttribute(
+    'href',
+    `https://github.com/${REPO}/settings/secrets/actions`,
   );
 
   // Локальная отметка: чекбокс переводит пункт в свёрнутые и пишется per-user.
