@@ -1,5 +1,5 @@
 import type { KVStore } from './auth/storage';
-import { browserLocalStore, prefixedStore } from './auth/storage';
+import { browserLocalPrefixedStore } from './auth/storage';
 
 /** Локальная отметка пункта чек-листа: подтверждена ли рука конкретным пользователем. */
 export type RunbookMark = 'done' | 'open';
@@ -17,7 +17,7 @@ function marksKey(userId: number): string {
 export class RunbookMarksStore {
   private readonly store: KVStore;
 
-  constructor(store: KVStore = prefixedStore(browserLocalStore())) {
+  constructor(store: KVStore = browserLocalPrefixedStore()) {
     this.store = store;
   }
 

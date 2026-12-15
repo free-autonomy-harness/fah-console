@@ -6,7 +6,7 @@ import { LoginPage } from './components/LoginPage';
 import { loadOAuthConfig } from './auth/appConfig';
 import { OPERATOR_OAUTH_SCOPE } from './auth/oauth';
 import { chooseLoginFlow } from './auth/loginFlow';
-import { parseOAuthCallback, startWebFlowLogin } from './auth/webFlow';
+import { parseOAuthCallback, startWebFlowLogin, WebFlowError } from './auth/webFlow';
 import { useSession } from './auth/useSession';
 import type { OAuthAppConfig, Session } from './auth/types';
 
@@ -55,8 +55,14 @@ export function App() {
     // (read:user public_repo repo). Device Flow — только явный запасной вариант:
     // браузерные запросы к github.com/login/device/code падают с «Failed to fetch» (CORS).
     if (chooseLoginFlow(config) === 'web' && config !== null) {
-      const started = startWebFlowLogin(config, { scope: OPERATOR_OAUTH_SCOPE });
-      if (started.ok) return;
+      try {
+        const started = startWebFlowLogin(config, { scope: OPERATOR_OAUTH_SCOPE });
+        if (started.ok) return;
+      } catch (cause) {
+        // WebFlowError запуска не должен ронять click-handler: деградируем
+        // в запасной Device Flow ниже, а не показываем белую страницу.
+        if (!(cause instanceof WebFlowError)) throw cause;
+      }
     }
     setView({ kind: 'device', config, scope: OPERATOR_OAUTH_SCOPE });
   }, []);

@@ -170,6 +170,25 @@ describe('startWebFlowLogin', () => {
     expect(store.get(OAUTH_STATE_KEY)).toBeNull();
   });
 
+  it('WebFlowError при старте возвращается как ошибка без редиректа и записи state', () => {
+    const store = memoryStore();
+    const { redirects, redirect } = recordingRedirect();
+    const result = startWebFlowLogin(config, {
+      stateStore: store,
+      redirect,
+      randomBytes: () => {
+        throw new WebFlowError('web_flow_failed', 'криптослучайность недоступна');
+      },
+    });
+
+    expect(result).toEqual({
+      ok: false,
+      error: { code: 'web_flow_failed', message: 'криптослучайность недоступна' },
+    });
+    expect(redirects).toEqual([]);
+    expect(store.get(OAUTH_STATE_KEY)).toBeNull();
+  });
+
   it('два старта входа дают разные state (случайность)', () => {
     const store = memoryStore();
     const { redirect } = recordingRedirect();

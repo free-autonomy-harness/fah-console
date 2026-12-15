@@ -1,12 +1,12 @@
 import type { KVStore } from './storage';
-import { browserLocalStore, prefixedStore } from './storage';
+import { browserLocalPrefixedStore } from './storage';
 import type { OAuthAppConfig } from './types';
 
 /** Ключ публичной OAuth-конфигурации (client_id + адрес обменного endpoint). */
 export const OAUTH_CONFIG_KEY = 'oauth:app-config';
 
 function defaultLocal(): KVStore {
-  return prefixedStore(browserLocalStore());
+  return browserLocalPrefixedStore();
 }
 
 export function emptyOAuthConfig(): OAuthAppConfig {

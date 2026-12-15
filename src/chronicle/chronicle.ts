@@ -1,5 +1,5 @@
 import type { KVStore } from '../auth/storage';
-import { browserLocalStore, prefixedStore } from '../auth/storage';
+import { browserLocalPrefixedStore } from '../auth/storage';
 
 export interface ChronicleEntry {
   id: string;
@@ -25,7 +25,7 @@ function chronicleKey(userId: number): string {
 export class ChronicleStore {
   private readonly store: KVStore;
 
-  constructor(store: KVStore = prefixedStore(browserLocalStore())) {
+  constructor(store: KVStore = browserLocalPrefixedStore()) {
     this.store = store;
   }
 

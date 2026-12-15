@@ -1,6 +1,6 @@
 import { BASE_PATH } from '../config';
 import type { KVStore } from './storage';
-import { browserSessionStore, prefixedStore } from './storage';
+import { browserSessionStore, legacyMigratingPrefixedStore } from './storage';
 import { fetchGitHubProfile, OAUTH_SCOPE } from './oauth';
 import type { AuthResult, OAuthAppConfig, OAuthError, Session } from './types';
 
@@ -57,13 +57,15 @@ export class WebFlowError extends Error {
 }
 
 function defaultStateStore(): KVStore {
-  return prefixedStore(browserSessionStore());
+  // Та же одноразовая legacy-миграция префикса, что и для localStorage:
+  // state, сохранённый до rename harness→fah посредине входа, не теряется.
+  return legacyMigratingPrefixedStore(browserSessionStore());
 }
 
 function randomBytesDefault(size: number): Uint8Array {
   const crypto = globalThis.crypto;
   if (typeof crypto?.getRandomValues !== 'function') {
-    throw new WebFlowError('device_flow_failed', 'crypto.getRandomValues недоступен в этом браузере');
+    throw new WebFlowError('web_flow_failed', 'crypto.getRandomValues недоступен в этом браузере');
   }
   const bytes = new Uint8Array(size);
   crypto.getRandomValues(bytes);
@@ -132,7 +134,17 @@ export function startWebFlowLogin(
       },
     };
   }
-  const state = bytesToHex((options.randomBytes ?? randomBytesDefault)(STATE_RANDOM_BYTES));
+  let state: string;
+  try {
+    state = bytesToHex((options.randomBytes ?? randomBytesDefault)(STATE_RANDOM_BYTES));
+  } catch (cause) {
+    // Ошибка запуска web flow не должна ронять React-обработчик: возвращаем
+    // такой же типизированный результат, как для отсутствующей конфигурации.
+    if (cause instanceof WebFlowError) {
+      return { ok: false, error: { code: cause.oauthCode, message: cause.message } };
+    }
+    throw cause;
+  }
   const redirectUri = options.redirectUri ?? defaultRedirectUri();
   const authorizeUrl = buildAuthorizeUrl(config, {
     redirectUri,

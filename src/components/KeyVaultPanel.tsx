@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Session } from '../auth/types';
 import { loadOAuthConfig } from '../auth/appConfig';
+import { WebFlowError } from '../auth/webFlow';
 import { KEY_AUDIT_ISSUE_NUMBER, KEY_VAULT_REPO } from '../config';
 import {
   ACTIONS_ADMIN_SCOPE,
@@ -99,7 +100,16 @@ export function KeyVaultPanel({ session, onOperatorReauth }: KeyVaultPanelProps)
     }
     // Повторный вход идёт через web flow с расширенным scope (Device Flow —
     // только запасной вариант; App сам выбирает поток).
-    onOperatorReauth();
+    try {
+      onOperatorReauth();
+    } catch (cause) {
+      // Сбой запуска web flow показываем в блоке, а не роняем клик-обработчик.
+      if (cause instanceof WebFlowError) {
+        setReauthError(cause.message);
+        return;
+      }
+      throw cause;
+    }
   }
 
   function startAction(next: PendingAction): void {
@@ -177,13 +187,14 @@ export function KeyVaultPanel({ session, onOperatorReauth }: KeyVaultPanelProps)
     setBusy(false);
     if (outcome.ok) {
       // Значение удаляется из DOM только после успешной записи; при сбое
-      // форма и введённое значение сохраняются для повторной попытки.
+      // без ухода со страницы форма и значение остаются для повторной попытки
+      // (гарантии после web-редиректа повторного входа нет — страница перезагружается).
       if (secretInputRef.current) secretInputRef.current.value = '';
       setPending(null);
       setResult({ phase: 'done', result: outcome });
     } else {
-      // 403 (нет scope repo): pending и поле значения не сбрасываем — оператор
-      // не должен перепечатывать значение после повторного входа.
+      // 403 (нет scope repo): пока страница остаётся открытой, pending и поле
+      // значения не сбрасываем. Сам повторный вход перезагрузит страницу.
       setResult({
         phase: 'error',
         message: outcome.message,
@@ -373,8 +384,10 @@ export function KeyVaultPanel({ session, onOperatorReauth }: KeyVaultPanelProps)
                 disabled={busy}
               />
               <span className="field-hint">
-                Поле очищается сразу при подтверждении. Значение не попадает в состояние
-                компонента, localStorage и логи — только в шифротекст запроса к GitHub.
+                Поле очищается после успешной записи. При ошибке значение остаётся
+                на этой странице; повторный вход перезагрузит её, и значение нужно
+                ввести снова. Значение не попадает в состояние компонента,
+                localStorage и логи — только в шифротекст запроса к GitHub.
               </span>
             </label>
           )}
@@ -432,9 +445,10 @@ export function KeyVaultPanel({ session, onOperatorReauth }: KeyVaultPanelProps)
             <>
               <ActualScopes scopes={session.scopes} />
               <p>
-                Запись не выполнена, но введённые значения сохранены в форме. Actions
-                secrets/variables требуют классический scope <code>repo</code> — войдите
-                заново с расширенными правами и повторите действие.
+                Запись не выполнена. Пока вы не ушли со страницы, введённое значение
+                остаётся в форме. Actions secrets/variables требуют классический scope{' '}
+                <code>repo</code> — повторный вход перезагрузит страницу, поэтому после
+                входа введите значение заново и повторите действие.
               </p>
               <button type="button" className="btn btn-primary" onClick={handleOperatorReauth}>
                 Войти с правами оператора
