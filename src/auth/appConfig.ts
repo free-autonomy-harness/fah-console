@@ -1,5 +1,6 @@
 import type { KVStore } from './storage';
 import { browserLocalPrefixedStore } from './storage';
+import { bakedOAuthConfig } from './defaultOAuthConfig';
 import type { OAuthAppConfig } from './types';
 
 /** Ключ публичной OAuth-конфигурации (client_id + адрес обменного endpoint). */
@@ -35,6 +36,18 @@ export function loadOAuthConfig(store: KVStore = defaultLocal()): OAuthAppConfig
   } catch {
     return null;
   }
+}
+
+/**
+ * Эффективная конфигурация для входа: значение из localStorage имеет
+ * приоритет (локальное переопределение), иначе — зашитая в бандл деплоя
+ * публичная конфигурация (см. defaultOAuthConfig.ts), иначе null.
+ */
+export function resolveOAuthConfig(
+  store: KVStore = defaultLocal(),
+  baked: OAuthAppConfig | null = bakedOAuthConfig(),
+): OAuthAppConfig | null {
+  return loadOAuthConfig(store) ?? baked;
 }
 
 /** Сохраняет публичные настройки; секреты сюда не входят по контракту. */

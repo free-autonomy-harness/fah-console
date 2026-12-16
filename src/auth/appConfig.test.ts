@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { emptyOAuthConfig, loadOAuthConfig, OAUTH_CONFIG_KEY, saveOAuthConfig } from './appConfig';
+import { emptyOAuthConfig, loadOAuthConfig, OAUTH_CONFIG_KEY, resolveOAuthConfig, saveOAuthConfig } from './appConfig';
 import { memoryStore } from './storage';
 
 describe('oauth app config', () => {
@@ -39,5 +39,32 @@ describe('oauth app config', () => {
 
   it('пустая конфигурация имеет пустой client_id и адрес endpoint', () => {
     expect(emptyOAuthConfig()).toEqual({ clientId: '', exchangeUrl: '' });
+  });
+});
+
+describe('resolveOAuthConfig', () => {
+  const baked = { clientId: 'baked-id', exchangeUrl: 'https://exchange.example/token' };
+
+  it('без сохранённого и без зашитого конфига возвращает null', () => {
+    expect(resolveOAuthConfig(memoryStore(), null)).toBeNull();
+  });
+
+  it('зашитый конфиг используется, когда в хранилище пусто', () => {
+    expect(resolveOAuthConfig(memoryStore(), baked)).toEqual(baked);
+  });
+
+  it('локальное переопределение из хранилища имеет приоритет над зашитым', () => {
+    const store = memoryStore();
+    saveOAuthConfig({ clientId: 'local-id', exchangeUrl: 'https://local.example/token' }, store);
+    expect(resolveOAuthConfig(store, baked)).toEqual({
+      clientId: 'local-id',
+      exchangeUrl: 'https://local.example/token',
+    });
+  });
+
+  it('битый JSON в хранилище откатывается на зашитый конфиг', () => {
+    const store = memoryStore();
+    store.set(OAUTH_CONFIG_KEY, '{nope');
+    expect(resolveOAuthConfig(store, baked)).toEqual(baked);
   });
 });
