@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Session } from '../auth/types';
-import { loadOAuthConfig } from '../auth/appConfig';
+import { resolveOAuthConfig } from '../auth/appConfig';
 import { WebFlowError } from '../auth/webFlow';
 import { KEY_AUDIT_ISSUE_NUMBER, KEY_VAULT_REPO } from '../config';
 import {
@@ -93,7 +93,7 @@ export function KeyVaultPanel({ session, onOperatorReauth }: KeyVaultPanelProps)
   }
 
   function handleOperatorReauth(): void {
-    const config = loadOAuthConfig();
+    const config = resolveOAuthConfig();
     if (config === null || config.clientId.trim() === '') {
       setReauthError('OAuth-приложение не настроено: укажите client_id на странице входа.');
       return;

@@ -1,26 +1,27 @@
 import { useState } from 'react';
 import { loadOAuthConfig, saveOAuthConfig } from '../auth/appConfig';
+import { bakedOAuthConfig } from '../auth/defaultOAuthConfig';
 import { OAUTH_SCOPE } from '../auth/oauth';
 import { startWebFlowLogin, WebFlowError } from '../auth/webFlow';
 import type { OAuthAppConfig } from '../auth/types';
 
 export function LoginPage() {
   const [stored] = useState(() => loadOAuthConfig());
-  const [clientId, setClientId] = useState(() => stored?.clientId ?? '');
-  const [exchangeUrl, setExchangeUrl] = useState(() => stored?.exchangeUrl ?? '');
-  const [saved] = useState(() => stored !== null);
-  const [editing, setEditing] = useState(
-    () =>
-      stored === null ||
-      stored.clientId.trim() === '' ||
-      (stored.exchangeUrl ?? '').trim() === '',
-  );
+  const [baked] = useState(() => bakedOAuthConfig());
+  // Эффективная конфигурация: локальное переопределение из localStorage,
+  // иначе — зашитая в бандл деплоя публичная конфигурация, иначе null.
+  const effective = stored ?? baked;
+  const [clientId, setClientId] = useState(() => effective?.clientId ?? '');
+  const [exchangeUrl, setExchangeUrl] = useState(() => effective?.exchangeUrl ?? '');
+  const [saved, setSaved] = useState(() => stored !== null);
+  const [editing, setEditing] = useState(() => effective === null);
   const [loginError, setLoginError] = useState<string | null>(null);
 
   const clientReady = clientId.trim() !== '';
   // Web flow требует оба публичных значения: client_id приложения и адрес
   // серверного обменного endpoint (client_secret в браузере не хранится).
   const ready = clientReady && exchangeUrl.trim() !== '';
+  const bakedActive = baked !== null && stored === null;
 
   const handleSave = (): void => {
     if (!clientReady) return;
@@ -28,15 +29,23 @@ export function LoginPage() {
     saveOAuthConfig(next);
     setClientId(next.clientId);
     setExchangeUrl(next.exchangeUrl ?? '');
+    setSaved(true);
     setEditing(false);
   };
 
   const handleLogin = (): void => {
     if (!ready) return;
     const config: OAuthAppConfig = { clientId: clientId.trim(), exchangeUrl: exchangeUrl.trim() };
-    // Сохраняем использованную конфигурацию и редиректим на GitHub: страница
-    // перезагрузится с ?code=…&state=…, вход завершит OAuthCallbackPage.
-    saveOAuthConfig(config);
+    // Локальное переопределение сохраняем только если оно отличается от
+    // зашитой конфигурации: повторный вход через зашитые настройки не должен
+    // плодить записи в localStorage.
+    const matchesBaked =
+      baked !== null &&
+      config.clientId === baked.clientId &&
+      config.exchangeUrl === (baked.exchangeUrl ?? '');
+    if (!matchesBaked) {
+      saveOAuthConfig(config);
+    }
     try {
       const started = startWebFlowLogin(config);
       if (!started.ok) {
@@ -69,9 +78,15 @@ export function LoginPage() {
       {loginError !== null && <p className="field-error" role="alert">{loginError}</p>}
       {!ready && (
         <p className="login-hint">
-          Кнопка станет активной после настройки OAuth-приложения: нужен публичный client_id и адрес
-          обменного endpoint, который серверно обменивает code на токен. Client secret в браузере не
-          вводится, не хранится и никуда не отправляется.
+          Вход не настроен: оператору нужно зашить публичные client_id и адрес обменного endpoint
+          в сборку (src/auth/defaultOAuthConfig.ts) или ввести их ниже один раз для этого браузера.
+          Client secret в браузере не вводится, не хранится и никуда не отправляется.
+        </p>
+      )}
+      {ready && bakedActive && (
+        <p className="login-hint">
+          OAuth-приложение настроено в сборке деплоя. Вход выполняется через Authorization Code
+          Flow; дополнительных настроек на этом устройстве не требуется.
         </p>
       )}
 
@@ -82,14 +97,15 @@ export function LoginPage() {
             Приложение <code>fah-console</code>: GitHub → Settings → Developer settings → OAuth
             Apps → fah-console. Client ID публичный; Callback URL приложения должен совпадать с
             адресом этой страницы. Client secret вводится только в настройках обменного endpoint
-            на сервере.
+            на сервере. Эти значения сохраняются в этом браузере и имеют приоритет над зашитыми
+            в сборку; чтобы вернуться к зашитым, очистите хранилище сайта.
           </p>
           <label>
             GitHub client_id
             <input
               value={clientId}
               onChange={(event) => setClientId(event.target.value)}
-              placeholder="Ov23li..."
+              placeholder="идентификатор OAuth App, Например Iv23li…"
               autoComplete="off"
               spellCheck={false}
             />
@@ -99,7 +115,7 @@ export function LoginPage() {
             <input
               value={exchangeUrl}
               onChange={(event) => setExchangeUrl(event.target.value)}
-              placeholder="https://oauth-exchange.example.org/token"
+              placeholder="https://адрес-обменного-endpoint/token"
               autoComplete="off"
               spellCheck={false}
             />
@@ -119,11 +135,16 @@ export function LoginPage() {
               повторного входа оператора, когда web flow недоступен.
             </p>
           )}
+          {baked !== null && (
+            <button type="button" className="btn-link" onClick={() => setEditing(false)}>
+              Скрыть настройки
+            </button>
+          )}
         </section>
       ) : (
         <p className="login-hint">
           <button type="button" className="btn-link" onClick={() => setEditing(true)}>
-            Изменить OAuth-настройки
+            {baked !== null ? 'Переопределить OAuth-настройки локально' : 'Изменить OAuth-настройки'}
           </button>
           {' · '}scope: <code>{OAUTH_SCOPE}</code>
           {' · '}вход через Authorization Code Flow

@@ -3,7 +3,7 @@ import { DeviceCodePage } from './components/DeviceCodePage';
 import { OAuthCallbackPage } from './components/OAuthCallbackPage';
 import { ConsolePage } from './components/ConsolePage';
 import { LoginPage } from './components/LoginPage';
-import { loadOAuthConfig } from './auth/appConfig';
+import { resolveOAuthConfig } from './auth/appConfig';
 import { OPERATOR_OAUTH_SCOPE } from './auth/oauth';
 import { chooseLoginFlow } from './auth/loginFlow';
 import { parseOAuthCallback, startWebFlowLogin, WebFlowError } from './auth/webFlow';
@@ -27,7 +27,7 @@ export function App() {
     // Возврат из GitHub продолжает вход даже при активной сессии: повторный
     // вход (например, смена аккаунта) заменяет сессию целиком.
     if (parseOAuthCallback(window.location.search).kind !== 'none') {
-      setView({ kind: 'callback', config: loadOAuthConfig() });
+      setView({ kind: 'callback', config: resolveOAuthConfig() });
       return;
     }
     setView(session !== null ? { kind: 'console' } : { kind: 'login' });
@@ -49,7 +49,7 @@ export function App() {
   }, [session]);
 
   const startOperatorReauth = useCallback((): void => {
-    const config = loadOAuthConfig();
+    const config = resolveOAuthConfig();
     // Основной путь — web flow через серверный обменный endpoint: браузер
     // редиректится на github.com/login/oauth/authorize с операторским scope
     // (read:user public_repo repo). Device Flow — только явный запасной вариант:

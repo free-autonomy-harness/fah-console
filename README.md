@@ -410,8 +410,17 @@ PORT=8787 python3 oauth_exchange_server.py
    (Device Flow — только запасной вариант и из браузера падает на CORS).
 2. Развернуть обменный endpoint (см. выше) с `GITHUB_CLIENT_ID` /
    `GITHUB_CLIENT_SECRET` и allowlist origin Pages.
-3. На странице входа консоли ввести client_id и адрес обменного endpoint —
-   оба значения публичные, сохраняются в localStorage этого браузера.
+3. Один раз (в этом браузере) на странице входа ввести `client_id` OAuth App
+   `fah-console` и адрес задеплоенного обменного endpoint, нажать
+   «Сохранить» — значения публичные, `client_secret` не вводится (он есть
+   только на серверном обменном endpoint). Сохранённое действует в этом
+   браузере (localStorage) и приоритетнее зашитой в сборку конфигурации.
+   Чтобы пользователи вообще не настраивали вход, зашитые значения можно
+   подставить на этапе сборки деплоя в `src/auth/defaultOAuthConfig.ts`
+   (`BAKED_OAUTH_CLIENT_ID`, `BAKED_OAUTH_EXCHANGE_URL`): в репозитории они
+   остаются пустыми — тест `defaultOAuthConfig.test.ts` проверяет пустые
+   значения по умолчанию, а после деплоя со вшитыми значениями страница
+   входа сводится к кнопке «Войти через GitHub».
 
 ### Безопасность
 
@@ -455,7 +464,7 @@ access_token/scope, ошибки endpoint — 4xx с error, не-JSON, сете�
 сети) и полный `runWebFlowCallback` (state сверён → обмен → профиль → сессия
 с GitHub user id и scopes из ответа endpoint; mismatch/отсутствие state —
 без сети; access_denied; сбой обмена; сбой профиля; config_missing).
-Конфигурация (`src/auth/appConfig.test.ts`): roundtrip client_id +
+Конфигурация (`src/auth/appConfig.test.ts`, `src/auth/defaultOAuthConfig.test.ts`): roundtrip client_id +
 exchangeUrl с обрезкой пробелов, чтение legacy-настроек эпохи Device Flow
 (без exchangeUrl), null/битый JSON/объект не той формы. Legacy-миграция
 namespace localStorage (`src/auth/storage.test.ts`): сессия, конфиг,
