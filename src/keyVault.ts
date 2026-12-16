@@ -334,6 +334,7 @@ async function loadOrgSecretNames(
   accessToken: string,
   options: { fetchImpl: typeof fetch; signal?: AbortSignal },
 ): Promise<{ names: string[]; unavailable: boolean }> {
+  // apiRequest превращает сетевой сбой в non-ok; AbortError пробрасывается намеренно.
   const response = await apiRequest(
     `${GITHUB_API_URL}/repos/${KEY_VAULT_REPO}/actions/organization-secrets?per_page=100`,
     'GET',

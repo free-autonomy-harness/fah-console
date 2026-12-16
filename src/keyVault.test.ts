@@ -401,6 +401,30 @@ describe('loadKeyVaultState', () => {
     expect(result.snapshot.slots[0]).toMatchObject({ set: true, source: 'repo' });
   });
 
+  it('organization-secrets network error: таблица рендерится, org помечены недоступными', async () => {
+    const first = keySlotSecretName(1);
+    const { fetchImpl } = routerFetch([
+      { match: `https://api.github.com/repos/${KEY_VAULT_REPO}`, exact: true, respond: () => repoResponse(true) },
+      { match: '/actions/secrets', method: 'GET', respond: () => secretsListResponse([{ name: first }]) },
+      {
+        match: '/actions/organization-secrets',
+        method: 'GET',
+        respond: () => { throw new TypeError('fetch failed'); },
+      },
+      {
+        match: `/actions/variables/${KEY_SLOTS_VARIABLE}`,
+        respond: () => jsonResponse({ message: 'Not Found' }, 404),
+      },
+    ]);
+    const result = await loadKeyVaultState(TOKEN, 'boss', { fetchImpl });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.snapshot.orgSecretsUnavailable).toBe(true);
+    expect(result.snapshot.orgSecretNames).toEqual([]);
+    expect(result.snapshot.slots).toHaveLength(1);
+    expect(result.snapshot.slots[0]).toMatchObject({ set: true, source: 'repo' });
+  });
+
   it('repo-only regression: слоты и источник repo как раньше', async () => {
     const second = keySlotSecretName(2);
     const { fetchImpl } = routerFetch([

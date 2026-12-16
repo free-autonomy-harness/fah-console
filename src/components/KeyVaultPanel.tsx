@@ -270,11 +270,14 @@ export function KeyVaultPanel({ session, onOperatorReauth }: KeyVaultPanelProps)
   }
 
   const snapshot = load.snapshot;
+  const effectiveSlotsLine = `${snapshot.effectiveSlots} ${
+    snapshot.effectiveSlots === 1 ? 'слот' : 'слотов'
+  }`;
   const slotsLine =
     snapshot.slotCount === null
       ? snapshot.slotCountRaw !== null
-        ? 'не задана (некорректное значение) → 1 слот (по умолчанию)'
-        : 'не задана → 1 слот (по умолчанию)'
+        ? `не задана (некорректное значение) → ${effectiveSlotsLine}`
+        : `не задана → ${effectiveSlotsLine}`
       : String(snapshot.slotCount);
   const description =
     pending === null ? null : describePending(pending, snapshot, toName, slotsDraft, session.login);
