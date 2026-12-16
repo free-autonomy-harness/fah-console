@@ -67,10 +67,10 @@ export function App() {
     setView({ kind: 'device', config, scope: OPERATOR_OAUTH_SCOPE });
   }, []);
 
-  const handleSignOut = (): void => {
+  const handleSignOut = useCallback((): void => {
     signOut();
     setView({ kind: 'login' });
-  };
+  }, [signOut]);
 
   if (view.kind === 'loading') {
     return (

@@ -4,7 +4,13 @@ import type { Session } from '../auth/types';
 import { useChronicle } from '../chronicle/useChronicle';
 import type { DashboardProjectResult, DashboardTask } from '../dashboard';
 import { CHRONICLE_URL, latestCompletedTasks, repositoryUrl } from '../dashboard';
-import { dashboardErrorMessage, loadDashboard } from '../githubDashboard';
+import {
+  dashboardRefreshFailed,
+  dashboardRefreshStarted,
+  dashboardRefreshSucceeded,
+  initialDashboardView,
+} from '../dashboardView';
+import { dashboardErrorMessage, isUnauthorizedError, loadDashboard } from '../githubDashboard';
 import { permissionsFor, scopeList } from '../permissions';
 import { navItemById, OPERATOR_SECTION_ANCHOR_ID } from '../consoleNav';
 import type { ConsoleSectionId } from '../consoleNav';
@@ -31,8 +37,7 @@ const dateFormatter = new Intl.DateTimeFormat('ru-RU', {
 export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePageProps) {
   const { entries, error: chronicleError, add, remove } = useChronicle(session);
   const [draft, setDraft] = useState('');
-  const [dashboard, setDashboard] = useState<DashboardProjectResult[] | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
+  const [dashboardView, setDashboardView] = useState(initialDashboardView);
   const [repositoryFormOpen, setRepositoryFormOpen] = useState(false);
   const [repositorySource, setRepositorySource] = useState<DashboardTask | null>(null);
   const [activeSection, setActiveSection] = useState<ConsoleSectionId>('overview');
@@ -42,26 +47,35 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
     dashboardController.current?.abort();
     const controller = new AbortController();
     dashboardController.current = controller;
-    setDashboard(null);
-    setLoadError(null);
+    // Не обнуляем проекты: во время обновления на экране остаётся прошлый снимок.
+    setDashboardView((current) => dashboardRefreshStarted(current));
     try {
       const result = await loadDashboard(session.accessToken, { signal: controller.signal });
-      if (!controller.signal.aborted) setDashboard(result);
+      if (!controller.signal.aborted) setDashboardView(dashboardRefreshSucceeded(result));
     } catch (cause: unknown) {
       if (controller.signal.aborted || (cause instanceof Error && cause.name === 'AbortError')) {
         return;
       }
-      setDashboard([]);
+      if (isUnauthorizedError(cause)) {
+        // 401: OAuth-сессия мертва — выкидываем из залогиненного состояния,
+        // а не показываем дашборд с вечной ошибкой.
+        onSignOut();
+        return;
+      }
       // Сюда попадает и сбой листинга targets: без списка проектов дашборд
       // не загружается вовсе, причина (401/403/404/сеть) показывается явно.
-      setLoadError(
-        `Не удалось загрузить дашборд: ${dashboardErrorMessage(cause)} ` +
-          'Локальная хроника по-прежнему доступна.',
+      // Stale-данные при этом не стираются.
+      setDashboardView((current) =>
+        dashboardRefreshFailed(
+          current,
+          `Не удалось загрузить дашборд: ${dashboardErrorMessage(cause)} ` +
+            'Локальная хроника по-прежнему доступна.',
+        ),
       );
     } finally {
       if (dashboardController.current === controller) dashboardController.current = null;
     }
-  }, [session.accessToken]);
+  }, [session.accessToken, onSignOut]);
 
   useEffect(() => {
     void refreshDashboard();
@@ -95,7 +109,7 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
     scrollToSection(navItemById(id).anchorId);
   };
 
-  const completed = latestCompletedTasks(dashboard ?? [], 6);
+  const completed = latestCompletedTasks(dashboardView.projects ?? [], 6);
   const permissions = permissionsFor(session);
   const scopes = scopeList(session.scopes);
 
@@ -169,7 +183,7 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
         className="dashboard"
         id={navItemById('overview').anchorId}
         aria-labelledby="dashboard-title"
-        aria-busy={dashboard === null}
+        aria-busy={dashboardView.projects === null}
       >
         <div className="dashboard-intro">
           <div>
@@ -205,8 +219,8 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
           </div>
         )}
 
-        {loadError !== null && <p className="dashboard-error" role="alert">{loadError}</p>}
-        {dashboard === null ? (
+        {dashboardView.error !== null && <p className="dashboard-error" role="alert">{dashboardView.error}</p>}
+        {dashboardView.projects === null ? (
           <p className="dashboard-loading" role="status">Загружаем проекты и задачи из GitHub…</p>
         ) : (
           <>
@@ -249,7 +263,7 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
             </section>
 
             <div className="projects-grid">
-              {dashboard.map((result) => (
+              {dashboardView.projects.map((result) => (
                 <ProjectCard
                   key={result.alias}
                   result={result}
