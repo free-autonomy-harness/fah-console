@@ -62,6 +62,29 @@ describe('target manifest mapping', () => {
     expect(project.chronicleUrl).toBe('https://example.test/chronicle/#core');
   });
 
+  it('апостроф и скобки внутри plain-scalar не ломают манифест', () => {
+    const project = parseTargetManifest(
+      [
+        'alias: fain',
+        'repo: owner/repo',
+        "name: it's Fain [beta] (see https://example.test/a[b])",
+        "chronicle_url: 'https://example.test/chronicle/#fain'",
+      ].join('\n'),
+      'fain',
+    );
+    expect(project.name).toBe("it's Fain [beta] (see https://example.test/a[b])");
+    expect(project.chronicleUrl).toBe('https://example.test/chronicle/#fain');
+  });
+
+  it('скобки в начале plain-scalar по-прежнему отклоняются', () => {
+    expect(() =>
+      parseTargetManifest('alias: fain\nrepo: owner/repo\nname: [fain]'),
+    ).toThrow(/inline/);
+    expect(() =>
+      parseTargetManifest('alias: fain\nrepo: owner/repo\nname: {fain: 1}'),
+    ).toThrow(/inline/);
+  });
+
   it.each([
     ['missing alias', 'repo: owner/repo'],
     ['missing repo', 'alias: fain'],
@@ -134,15 +157,17 @@ describe('issues → projects and states', () => {
     });
   });
 
-  it('применяет приоритет done и корректный closed fallback', () => {
+  it('применяет приоритет done и не считает закрытие доказательством done', () => {
     expect(taskState(new Set(['harness:done', 'harness:failed']), 'closed')).toBe('done');
     expect(taskState(new Set(['harness:needs-approval', 'harness:active']), 'open')).toBe(
       'needs-approval',
     );
     expect(taskState(new Set(['harness:failed', 'harness:active']), 'open')).toBe('failed');
     expect(taskState(new Set(['harness:task', 'harness:active']), 'open')).toBe('active');
-    expect(taskState(new Set(), 'closed')).toBe('done');
+    // Закрытый вручную/как дубль issue без harness-лейбла не становится done.
+    expect(taskState(new Set(), 'closed')).toBe('closed');
     expect(taskState(new Set(), 'open')).toBe('task');
+    expect(taskState(new Set(['harness:active']), 'closed')).toBe('active');
   });
 
   it('не роняет mapping на malformed labels/items, но отклоняет malformed payload', () => {
@@ -175,10 +200,18 @@ describe('issue comments → PR and outcome', () => {
     });
   });
 
-  it('fallback на строку «Сделано:» когда state JSON отсутствует или malformed', () => {
+  it('fallback на строку «Сделано:» только в state-комментарии (маркер или бот harness)', () => {
     expect(
       extractTaskDetails([
         { body: '## Harness: состояние итерации\n\nСделано: Починили live feed\n\nСледующий шаг: —' },
+      ]).summary,
+    ).toBeNull();
+    expect(
+      extractTaskDetails([
+        {
+          user: { login: 'free-autonomy-harness-bot[bot]' },
+          body: '## Harness: состояние итерации\n\nСделано: Починили live feed',
+        },
       ]).summary,
     ).toBe('Починили live feed');
     expect(
@@ -186,10 +219,43 @@ describe('issue comments → PR and outcome', () => {
         { body: '<!-- harness-state v1 -->\n```json\n{"summary": ' },
         { body: 'Сделано: fallback итог' },
       ]).summary,
+    ).toBeNull();
+    expect(
+      extractTaskDetails([
+        { body: '<!-- harness-state v1 -->\n```json\n{"summary": ' },
+        {
+          user: { login: 'free-autonomy-harness-bot[bot]' },
+          body: 'Сделано: fallback итог',
+        },
+      ]).summary,
     ).toBe('fallback итог');
     expect(
       extractTaskDetails([{ body: '<!-- harness-state v1 -->\n```json\n{"summary": ""}\n```' }])
         .summary,
+    ).toBeNull();
+  });
+
+  it('обычный пользователь не подменяет итог строкой «Сделано:»', () => {
+    expect(
+      extractTaskDetails([
+        { user: { login: 'random-user' }, body: 'Сделано: я всё сломал' },
+      ]).summary,
+    ).toBeNull();
+  });
+
+  it('PR-ссылка в конце предложения распознаётся', () => {
+    expect(
+      extractTaskDetails([
+        { body: 'PR: https://github.com/free-autonomy-harness/fah-console/pull/91.' },
+      ]).prNumber,
+    ).toBe(91);
+    expect(
+      extractTaskDetails([
+        { body: 'Смотри https://github.com/o/r/pull/12, там фикс' },
+      ]).prNumber,
+    ).toBe(12);
+    expect(
+      extractTaskDetails([{ body: 'https://github.com/o/r/issues/12.' }]).prNumber,
     ).toBeNull();
   });
 
