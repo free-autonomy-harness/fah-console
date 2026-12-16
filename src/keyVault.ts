@@ -29,6 +29,15 @@ export function keySlotSecretName(slot: number): string {
   return `${SLOT_NAME_PREFIX}${slot}`;
 }
 
+/**
+ * Имя относится к ключам провайдера: одиночное `…` или `…_<суффикс>`.
+ * Только такие org-секреты попадают в таблицу слотов.
+ */
+export function isProviderSecretName(secretName: string): boolean {
+  const normalized = secretName.toUpperCase();
+  return normalized === SINGLE_KEY_NAME || normalized.startsWith(SLOT_NAME_PREFIX);
+}
+
 /** Классический scope, без которого GitHub отвечает 403 на secrets/variables API. */
 export const ACTIONS_ADMIN_SCOPE = 'repo';
 
@@ -154,11 +163,16 @@ export interface KeyVaultSnapshot {
   extraSecrets: KeySecretMeta[];
   /** Чем задан ключ: нумерованные слоты важнее одиночного имени без номера. */
   keySource: KeySource;
-  /** Имена org-секретов, доступных репозиторию (только имена, без значений). */
-  orgSecretNames: string[];
+  /** Все имена org-секретов, доступных репозиторию (только имена, без значений). */
+  orgSecretNamesAll: string[];
+  /** Подмножество orgSecretNamesAll с именами ключей провайдера: именно они видны в таблице. */
+  orgProviderSecretNames: string[];
   /** org secrets API недоступен (403/404 или иной сбой): таблица строится по repo-секретам. */
   orgSecretsUnavailable: boolean;
-  /** Сколько слотов в таблице: max(declaredCount ?? 1, maxDetectedSlot, MIN_KEY_SLOTS). */
+  /**
+   * Сколько слотов в таблице: max(declaredCount ?? 1, maxDetectedSlot, MIN_KEY_SLOTS).
+   * Только отображение: запись секретов всё равно требует admin-доступа.
+   */
   effectiveSlots: number;
 }
 
@@ -326,30 +340,52 @@ function slotIndexOf(secretName: string): number | null {
 }
 
 /**
- * Имена org-секретов, доступных репозиторию. Это вспомогательные данные:
- * любой сбой чтения (403/404 у не-org-admin, сеть) не валит таблицу слотов,
- * а помечается в snapshot как orgSecretsUnavailable.
+ * Количество слотов для отображения:
+ * max(declaredCount ?? MIN_KEY_SLOTS, maxDetectedSlot, MIN_KEY_SLOTS).
+ * Формула одинакова для admin и non-admin: без данных она даёт MIN_KEY_SLOTS.
+ * Запись по-прежнему требует admin-доступа.
+ */
+export function effectiveSlotCount(declaredCount: number | null, maxDetectedSlot: number): number {
+  return Math.max(declaredCount ?? MIN_KEY_SLOTS, maxDetectedSlot, MIN_KEY_SLOTS);
+}
+
+/** Размер страницы списков Actions secrets (GitHub отдаёт максимум 100). */
+const SECRETS_PAGE_SIZE = 100;
+/** Предохранитель от зацикливания, если total_count в ответе некорректен. */
+const MAX_SECRET_PAGES = 20;
+
+/**
+ * Имена org-секретов, доступных репозиторию (постранично, по total_count).
+ * Это вспомогательные данные: любой сбой чтения (403/404 у не-org-admin,
+ * сеть) не валит таблицу слотов, а помечается в snapshot как
+ * orgSecretsUnavailable; уже прочитанные страницы при этом сохраняются.
  */
 async function loadOrgSecretNames(
   accessToken: string,
   options: { fetchImpl: typeof fetch; signal?: AbortSignal },
 ): Promise<{ names: string[]; unavailable: boolean }> {
-  // apiRequest превращает сетевой сбой в non-ok; AbortError пробрасывается намеренно.
-  const response = await apiRequest(
-    `${GITHUB_API_URL}/repos/${KEY_VAULT_REPO}/actions/organization-secrets?per_page=100`,
-    'GET',
-    'Чтение org-секретов',
-    accessToken,
-    options,
-  );
-  if (!response.ok) return { names: [], unavailable: true };
-  const payload = parseRecord(response.text);
-  if (payload === null) return { names: [], unavailable: true };
-  const list = Array.isArray(payload.secrets) ? payload.secrets : [];
   const names: string[] = [];
-  for (const item of list) {
-    if (!isRecord(item) || typeof item.name !== 'string' || item.name.trim() === '') continue;
-    names.push(item.name.toUpperCase());
+  for (let page = 1; page <= MAX_SECRET_PAGES; page += 1) {
+    // apiRequest превращает сетевой сбой в non-ok; AbortError пробрасывается намеренно.
+    const response = await apiRequest(
+      `${GITHUB_API_URL}/repos/${KEY_VAULT_REPO}/actions/organization-secrets?per_page=${SECRETS_PAGE_SIZE}&page=${page}`,
+      'GET',
+      'Чтение org-секретов',
+      accessToken,
+      options,
+    );
+    if (!response.ok) return { names, unavailable: true };
+    const payload = parseRecord(response.text);
+    if (payload === null) return { names, unavailable: true };
+    const list = Array.isArray(payload.secrets) ? payload.secrets : [];
+    for (const item of list) {
+      if (!isRecord(item) || typeof item.name !== 'string' || item.name.trim() === '') continue;
+      names.push(item.name.toUpperCase());
+    }
+    const totalCount = typeof payload.total_count === 'number' ? payload.total_count : null;
+    const hasMore =
+      totalCount === null ? list.length >= SECRETS_PAGE_SIZE : names.length < totalCount;
+    if (!hasMore || list.length === 0) break;
   }
   return { names, unavailable: false };
 }
@@ -397,9 +433,11 @@ export async function loadKeyVaultState(
         slots: [],
         extraSecrets: [],
         keySource: 'none',
-        orgSecretNames: [],
+        orgSecretNamesAll: [],
+        orgProviderSecretNames: [],
         orgSecretsUnavailable: false,
-        effectiveSlots: 0,
+        // Та же формула, что у admin: без объявленного количества и найденных слотов она даёт минимум.
+        effectiveSlots: effectiveSlotCount(null, 0),
       },
     };
   }
@@ -481,7 +519,7 @@ export async function loadKeyVaultState(
   const keySource: KeySource = hasNumberedKey ? 'numbered' : hasSingleKey ? 'single' : 'none';
   // Отсутствие переменной = один слот по умолчанию; найденные секреты
   // (repo или org) и объявленное количество могут расширить таблицу.
-  const displayCount = Math.max(declaredCount ?? MIN_KEY_SLOTS, maxDetectedSlot, MIN_KEY_SLOTS);
+  const displayCount = effectiveSlotCount(declaredCount, maxDetectedSlot);
   const slots: KeySlotStatus[] = [];
   for (let slot = 1; slot <= displayCount; slot += 1) {
     const numberedName = keySlotSecretName(slot);
@@ -521,7 +559,8 @@ export async function loadKeyVaultState(
       slots,
       extraSecrets,
       keySource,
-      orgSecretNames: orgSecrets.names,
+      orgSecretNamesAll: orgSecrets.names,
+      orgProviderSecretNames: orgSecrets.names.filter(isProviderSecretName),
       orgSecretsUnavailable: orgSecrets.unavailable,
       effectiveSlots: displayCount,
     },
