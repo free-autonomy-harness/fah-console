@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import { loadDashboard, parseTargetAliases } from './githubDashboard';
+import {
+  createCommentsCache,
+  createTaskQueue,
+  dashboardErrorMessage,
+  isUnauthorizedError,
+  loadDashboard,
+  parseTargetAliases,
+} from './githubDashboard';
 
 // Алиасы приходят из листинга каталога targets (contents API), а не из
 // хардкода: GitHub отдаёт записи в своём порядке, дашборд сортирует сам.
@@ -24,7 +31,12 @@ function targetsListing(aliases: string[]): Array<Record<string, unknown>> {
   }));
 }
 
-function issue(number: number, alias: string, comments = 0): Record<string, unknown> {
+function issue(
+  number: number,
+  alias: string,
+  comments = 0,
+  overrides: Record<string, unknown> = {},
+): Record<string, unknown> {
   return {
     number,
     title: `[${alias}] Live task ${number}`,
@@ -34,6 +46,7 @@ function issue(number: number, alias: string, comments = 0): Record<string, unkn
     updated_at: '2026-12-11T12:00:00Z',
     closed_at: null,
     comments,
+    ...overrides,
   };
 }
 
@@ -252,6 +265,86 @@ describe('GitHub dashboard loading', () => {
     expect(byAlias(result, 'core')?.tasks[0]?.number).toBe(15);
     // листинг + 4 манифеста + 4 issues
     expect(fetchImpl).toHaveBeenCalledTimes(9);
+  });
+});
+
+describe('comments: очередь, кеш и ошибки разбора', () => {
+  it('очередь ограничивает число одновременных задач', async () => {
+    const queue = createTaskQueue(2);
+    let active = 0;
+    let maxActive = 0;
+    const tasks = Array.from({ length: 7 }, (_, index) =>
+      queue(async () => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        active -= 1;
+        return index;
+      }),
+    );
+    expect(await Promise.all(tasks)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    expect(maxActive).toBe(2);
+  });
+
+  it('кеш комментариев валиден по updated_at: без изменений issue в API не ходим', async () => {
+    const cache = createCommentsCache();
+    let commentCalls = 0;
+    let updatedAt = '2026-12-11T12:00:00Z';
+    const fetchImpl = baseFetch({
+      issues: (alias) =>
+        alias === 'core'
+          ? json([issue(15, 'core', 1, { updated_at: updatedAt })])
+          : json([]),
+      comments: () => {
+        commentCalls += 1;
+        return json([
+          {
+            user: { login: 'free-autonomy-harness-bot[bot]' },
+            body: 'Сделано: итог из кеша',
+          },
+        ]);
+      },
+    });
+
+    await loadDashboard('token', { fetchImpl, commentsCache: cache });
+    await loadDashboard('token', { fetchImpl, commentsCache: cache });
+    expect(commentCalls).toBe(1);
+
+    updatedAt = '2026-12-12T09:00:00Z';
+    const refreshed = await loadDashboard('token', { fetchImpl, commentsCache: cache });
+    expect(commentCalls).toBe(2);
+    expect(byAlias(refreshed, 'core')?.tasks[0]?.summary).toBe('итог из кеша');
+  });
+
+  it('parse-ошибка JSON сохраняет cause.message, а не только generic-текст', async () => {
+    const fetchImpl = baseFetch({
+      issues: (alias) =>
+        alias === 'fain' ? new Response('{oops', { status: 200 }) : json([]),
+    });
+
+    const result = await loadDashboard('token', { fetchImpl });
+    const error = byAlias(result, 'fain')?.issuesError ?? '';
+    expect(error).toContain('некорректный JSON');
+    expect(error).toMatch(/некорректный JSON: .+/);
+  });
+
+  it('401 помечается как мёртвая сессия, остальные ошибки — нет', async () => {
+    const unauthorized = baseFetch({
+      listing: () => json({ message: 'Bad credentials' }, 401),
+    });
+    const error = await loadDashboard('token', { fetchImpl: unauthorized }).catch(
+      (cause: unknown) => cause,
+    );
+    expect(isUnauthorizedError(error)).toBe(true);
+    expect(dashboardErrorMessage(error)).toContain('401');
+
+    const forbidden = baseFetch({
+      listing: () => json({ message: 'nope' }, 403),
+    });
+    const other = await loadDashboard('token', { fetchImpl: forbidden }).catch(
+      (cause: unknown) => cause,
+    );
+    expect(isUnauthorizedError(other)).toBe(false);
   });
 });
 
