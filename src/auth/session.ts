@@ -38,6 +38,9 @@ export function isSession(value: unknown): value is Session {
     typeof record.accessToken === 'string' &&
     record.accessToken.length > 0 &&
     typeof record.scopes === 'string' &&
-    typeof record.createdAt === 'string'
+    typeof record.createdAt === 'string' &&
+    // Сессия без валидной даты создания не считается залогиненной: старые
+    // или повреждённые записи выбрасываются, а не показываются как вход.
+    Number.isFinite(Date.parse(record.createdAt))
   );
 }

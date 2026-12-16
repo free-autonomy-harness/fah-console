@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { ChronicleStore } from './chronicle';
-import { memoryStore } from '../auth/storage';
+import { ChronicleStore, chronicleStorageKey, isChronicleStorageEvent } from './chronicle';
+import { memoryStore, STORE_PREFIX } from '../auth/storage';
 
 const t = (iso: string): Date => new Date(iso);
 
@@ -61,5 +61,53 @@ describe('ChronicleStore', () => {
     backend.set('chronicle:13', '{oops');
     const store = new ChronicleStore(backend);
     expect(store.list(13)).toEqual([]);
+  });
+
+  it('две вкладки (два store на одном хранилище) не затирают записи друг друга', () => {
+    const backend = memoryStore();
+    const tabA = new ChronicleStore(backend);
+    const tabB = new ChronicleStore(backend);
+    tabA.add(21, 'из вкладки A', t('2026-12-06T10:00:00Z'));
+    tabB.add(21, 'из вкладки B', t('2026-12-06T11:00:00Z'));
+    expect(tabA.list(21).map((entry) => entry.text)).toEqual(['из вкладки B', 'из вкладки A']);
+    expect(tabB.list(21)).toHaveLength(2);
+  });
+
+  it('удаление во второй вкладке видит записи первой и не воскрешает их', () => {
+    const backend = memoryStore();
+    const tabA = new ChronicleStore(backend);
+    const tabB = new ChronicleStore(backend);
+    const fromA = tabA.add(22, 'A', t('2026-12-06T10:00:00Z'));
+    tabB.add(22, 'B', t('2026-12-06T11:00:00Z'));
+    expect(tabB.remove(22, fromA!.id)).toBe(true);
+    expect(tabA.list(22).map((entry) => entry.text)).toEqual(['B']);
+  });
+
+  it('merge сохраняет записи другого пользователя в том же сыром хранилище', () => {
+    const backend = memoryStore();
+    backend.set(
+      'chronicle:23',
+      JSON.stringify([
+        { id: 'foreign', userId: 99, text: 'чужая', createdAt: '2026-12-01T00:00:00Z' },
+      ]),
+    );
+    const store = new ChronicleStore(backend);
+    store.add(23, 'своя', t('2026-12-02T00:00:00Z'));
+    const raw = JSON.parse(backend.get('chronicle:23')!) as Array<{ id: string }>;
+    expect(raw.map((entry) => entry.id)).toContain('foreign');
+    expect(store.list(23).map((entry) => entry.text)).toEqual(['своя']);
+  });
+});
+
+describe('storage-события хроники', () => {
+  it('ключ хроники включает общий префикс приложения', () => {
+    expect(chronicleStorageKey(5)).toBe(`${STORE_PREFIX}chronicle:5`);
+  });
+
+  it('событие принимается только по ключу своей хроники (или clear)', () => {
+    expect(isChronicleStorageEvent(chronicleStorageKey(5), 5)).toBe(true);
+    expect(isChronicleStorageEvent(chronicleStorageKey(6), 5)).toBe(false);
+    expect(isChronicleStorageEvent(`${STORE_PREFIX}session`, 5)).toBe(false);
+    expect(isChronicleStorageEvent(null, 5)).toBe(true);
   });
 });

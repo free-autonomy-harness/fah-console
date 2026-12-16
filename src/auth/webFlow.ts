@@ -244,8 +244,19 @@ export async function exchangeCodeForToken(
   } catch {
     throw new WebFlowError('config_missing', `Адрес обменного endpoint некорректен: ${exchangeUrl}`);
   }
-  if (target.protocol !== 'https:' && target.protocol !== 'http:') {
-    throw new WebFlowError('config_missing', `Адрес обменного endpoint должен быть http(s): ${exchangeUrl}`);
+  const isLocalhost =
+    target.hostname === 'localhost' ||
+    target.hostname.endsWith('.localhost') ||
+    target.hostname === '127.0.0.1' ||
+    target.hostname === '[::1]' ||
+    target.hostname === '::1';
+  // Обмен code на токен несёт одноразовый секрет: только https. Исключение —
+  // локальная разработка на localhost, где http не выходит за пределы машины.
+  if (target.protocol !== 'https:' && !(target.protocol === 'http:' && isLocalhost)) {
+    throw new WebFlowError(
+      'config_missing',
+      `Адрес обменного endpoint должен быть https:// (http допустим только для localhost): ${exchangeUrl}`,
+    );
   }
   let response: Response;
   try {
