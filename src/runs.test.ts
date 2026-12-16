@@ -18,6 +18,7 @@ import {
   mapWorkflowList,
   mapWorkflowRun,
   parseRunTargetIssue,
+  parseRunIssueFromBranch,
   parseWorkflowInputs,
   postIssueComment,
   sanitizeAuditValue,
@@ -79,6 +80,20 @@ describe('parseRunTargetIssue', () => {
   });
 });
 
+describe('parseRunIssueFromBranch', () => {
+  it.each([
+    ['harness/issue-66-p6-4-runs', 66],
+    ['harness/issue-66', 66],
+    ['issue/123-fix', 123],
+    ['harness/issue_7', 7],
+    ['main', null],
+    ['harness/publish-66', null],
+    ['', null],
+  ])('разбирает %j → %j', (branch, expected) => {
+    expect(parseRunIssueFromBranch(branch)).toBe(expected);
+  });
+});
+
 describe('mapWorkflowRun', () => {
   it('маппит поля прогона и парсит target/issue из display_title', () => {
     const run = mapWorkflowRun(runPayload(), CORE_REPO);
@@ -109,6 +124,42 @@ describe('mapWorkflowRun', () => {
   it('подставляет ссылку на run, если html_url отсутствует', () => {
     const run = mapWorkflowRun(runPayload({ html_url: '' }), CORE_REPO);
     expect(run?.htmlUrl).toBe(`https://github.com/${CORE_REPO}/actions/runs/9001`);
+  });
+
+  it('распознаёт issue из head_branch, если в title номера нет', () => {
+    const run = mapWorkflowRun(
+      runPayload({ display_title: 'core / dispatch', head_branch: 'harness/issue-77-fix-console' }),
+      CORE_REPO,
+    );
+    expect(run?.issue).toBe(77);
+  });
+
+  it('распознаёт issue из pull_requests[].head.ref как второй fallback', () => {
+    const run = mapWorkflowRun(
+      runPayload({
+        display_title: 'core / publish',
+        head_branch: 'main',
+        pull_requests: [{ head: { ref: 'harness/issue-88-publish' } }],
+      }),
+      CORE_REPO,
+    );
+    expect(run?.issue).toBe(88);
+  });
+
+  it('отдаёт приоритет номеру из display_title над веткой', () => {
+    const run = mapWorkflowRun(
+      runPayload({ display_title: 'console #66', head_branch: 'harness/issue-99-other' }),
+      CORE_REPO,
+    );
+    expect(run?.issue).toBe(66);
+  });
+
+  it('оставляет issue null, если номера нет ни в title, ни в метаданных', () => {
+    const run = mapWorkflowRun(
+      runPayload({ display_title: 'Deploy to GitHub Pages', head_branch: 'main', pull_requests: [] }),
+      CORE_REPO,
+    );
+    expect(run?.issue).toBeNull();
   });
 });
 
