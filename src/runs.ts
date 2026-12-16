@@ -95,9 +95,43 @@ export interface ResolvedCatalog {
 }
 
 export interface OperatorStatus {
+  /** true, если push/admin есть хотя бы в одном репозитории workflow. */
   isOperator: boolean;
   defaultBranch: string;
   note: string | null;
+  /** Права по каждому репозиторию раздельно: core и work не смешиваются. */
+  repos: RepoPermission[];
+}
+
+/** Права текущей сессии в одном репозитории, подтверждённые ответом GitHub. */
+export interface RepoPermission {
+  repo: string;
+  push: boolean;
+  admin: boolean;
+  defaultBranch: string;
+}
+
+/** Право запускать workflow в конкретном репозитории: push или admin именно там. */
+export function canOperateRepo(
+  operator: OperatorStatus | null,
+  repo: string,
+): boolean {
+  if (operator === null) return false;
+  return operator.repos.some((item) => item.repo === repo && (item.push || item.admin));
+}
+
+/** Default branch конкретного репо из прав оператора; fallback — main. */
+export function defaultBranchForRepo(operator: OperatorStatus | null, repo: string): string {
+  return operator?.repos.find((item) => item.repo === repo)?.defaultBranch ?? 'main';
+}
+
+/** Репозитории, где живут workflow: core всегда, work/publish-репо из резолва. */
+export function operatorRepos(workflows: readonly ResolvedWorkflow[]): string[] {
+  const repos = new Set<string>([CORE_REPO]);
+  for (const workflow of workflows) {
+    if (workflow.repo !== '') repos.add(workflow.repo);
+  }
+  return [...repos];
 }
 
 export interface InputsSchemaResult {
@@ -535,39 +569,81 @@ async function loadTargetRepo(
   }
 }
 
-/** Права оператора и default branch из GET /repos/{repo} текущей сессией. */
+/**
+ * Права оператора по каждому репозиторию раздельно (core/work: push/admin)
+ * и default branch core-репозитория. Ошибка одного репозитория не скрывает
+ * права остальных: они остаются в `repos`, причина уходит в `note`.
+ */
 export async function loadOperatorStatus(
   accessToken: string,
+  repos: readonly string[],
   options: RunsRequestOptions = {},
 ): Promise<OperatorStatus> {
   const fetchImpl = options.fetchImpl ?? fetch;
-  try {
-    const payload = await requestJson(
-      `${GITHUB_API_URL}/repos/${CORE_REPO}`,
-      accessToken,
-      fetchImpl,
-      options.signal,
-    );
-    if (!isRecord(payload)) {
-      return { isOperator: false, defaultBranch: 'main', note: 'GitHub вернул неожиданный payload репозитория.' };
-    }
-    const defaultBranch = typeof payload.default_branch === 'string' && payload.default_branch !== ''
-      ? payload.default_branch
-      : 'main';
-    const permissions = isRecord(payload.permissions) ? payload.permissions : {};
-    const isOperator = permissions.push === true || permissions.admin === true;
-    const note = isOperator
-      ? null
-      : 'Действия доступны только оператору с push-доступом к fah-core; история остаётся видимой.';
-    return { isOperator, defaultBranch, note };
-  } catch (cause) {
-    if (isAbort(cause)) throw cause;
-    return {
-      isOperator: false,
-      defaultBranch: 'main',
-      note: `Права не удалось проверить (${asMessage(cause)}): действия запусков скрыты, история может быть видимой.`,
-    };
+  const unique = [...new Set(repos.filter((repo) => repo !== ''))];
+
+  const settled = await Promise.all(
+    unique.map(async (repo) => {
+      try {
+        const payload = await requestJson(
+          `${GITHUB_API_URL}/repos/${repo}`,
+          accessToken,
+          fetchImpl,
+          options.signal,
+        );
+        if (!isRecord(payload)) {
+          return {
+            permission: null,
+            error: `${repo}: GitHub вернул неожиданный payload репозитория.`,
+          };
+        }
+        return { permission: parseRepoPermission(repo, payload), error: null as string | null };
+      } catch (cause) {
+        if (isAbort(cause)) throw cause;
+        return { permission: null, error: `${repo}: ${asMessage(cause)}` };
+      }
+    }),
+  );
+
+  const permissions = settled.flatMap((item) => (item.permission === null ? [] : [item.permission]));
+  const errors = settled.flatMap((item) => (item.error === null ? [] : [item.error]));
+  const isOperator = permissions.some((item) => item.push || item.admin);
+  const missing = permissions.filter((item) => !item.push && !item.admin).map((item) => item.repo);
+  const defaultBranch =
+    permissions.find((item) => item.repo === CORE_REPO)?.defaultBranch ??
+    permissions[0]?.defaultBranch ??
+    'main';
+
+  let note: string | null = null;
+  if (unique.length === 0) {
+    note = 'Репозитории workflow не определены: действия запусков недоступны.';
+  } else if (!isOperator) {
+    note =
+      'Действия доступны только оператору с push-доступом к репозиториям workflow ' +
+      '(fah-core/fah-work); история остаётся видимой.' +
+      (errors.length > 0 ? ` Права не удалось проверить: ${errors.join('; ')}` : '');
+  } else if (errors.length > 0) {
+    note = `Права некоторых репозиториев не удалось проверить: ${errors.join('; ')}`;
+  } else if (missing.length > 0) {
+    note = `Нет push-доступа: ${missing.join(', ')}. Запуск workflow в этих репозиториях недоступен, история видна.`;
   }
+  return { isOperator, defaultBranch, note, repos: permissions };
+}
+
+/** Разбор GET /repos/{repo}: права push/admin и default_branch по одному репо. */
+export function parseRepoPermission(repo: string, payload: unknown): RepoPermission {
+  const record = isRecord(payload) ? payload : {};
+  const permissions = isRecord(record.permissions) ? record.permissions : {};
+  const defaultBranch =
+    typeof record.default_branch === 'string' && record.default_branch !== ''
+      ? record.default_branch
+      : 'main';
+  return {
+    repo,
+    push: permissions.push === true,
+    admin: permissions.admin === true,
+    defaultBranch,
+  };
 }
 
 /** История прогонов по именам resolved-workflow; ошибки per-repo изолированы. */

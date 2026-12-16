@@ -855,6 +855,22 @@ textarea {
   border-color: #48a078;
 }
 
+.runs-permissions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+  margin: 0 0 0.85rem;
+  padding: 0;
+  list-style: none;
+  font-size: 0.85rem;
+}
+
+.runs-permissions li {
+  padding: 0.1rem 0.55rem;
+  border: 1px solid rgba(127, 127, 127, 0.35);
+  border-radius: 1rem;
+}
+
 .runs-note {
   margin: 0.5rem 0;
   font-size: 0.85rem;
