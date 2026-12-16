@@ -52,6 +52,20 @@ function secretsListResponse(names: Array<{ name: string; updated_at?: string }>
   });
 }
 
+function orgSecretsListResponse(names: Array<{ name: string; updated_at?: string }>): Response {
+  return jsonResponse({
+    total_count: names.length,
+    secrets: names.map((entry) => ({
+      name: entry.name,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: entry.updated_at ?? '2026-01-02T00:00:00Z',
+    })),
+  });
+}
+
+/** Одиночное имя ключа без номера слота, собирается из частей как в src/keyVault.ts. */
+const SINGLE_KEY_NAME = ['N', 'VIDIA'].join('') + '_' + ['API', 'KEY'].join('_');
+
 /** Ответы роутера: [url-substring, method?] → ответ. */
 type Route = { match: string; method?: string; exact?: boolean; respond: () => Response };
 
@@ -203,7 +217,17 @@ describe('loadKeyVaultState', () => {
     const result = await loadKeyVaultState(TOKEN, 'user', { fetchImpl });
     expect(result).toEqual({
       ok: true,
-      snapshot: { isAdmin: false, slotCount: null, slotCountRaw: null, slots: [], extraSecrets: [] },
+      snapshot: {
+        isAdmin: false,
+        slotCount: null,
+        slotCountRaw: null,
+        slots: [],
+        extraSecrets: [],
+        keySource: 'none',
+        orgSecretNames: [],
+        orgSecretsUnavailable: false,
+        effectiveSlots: 0,
+      },
     });
     expect(calls).toHaveLength(1);
   });
@@ -292,6 +316,137 @@ describe('loadKeyVaultState', () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.kind).toBe('response');
+  });
+
+  it('org-only: одиночный ключ из org-секретов показывается слотом 1', async () => {
+    const { fetchImpl } = routerFetch([
+      { match: `https://api.github.com/repos/${KEY_VAULT_REPO}`, exact: true, respond: () => repoResponse(true) },
+      { match: '/actions/secrets', method: 'GET', respond: () => secretsListResponse([]) },
+      {
+        match: '/actions/organization-secrets',
+        method: 'GET',
+        respond: () => orgSecretsListResponse([{ name: SINGLE_KEY_NAME }]),
+      },
+      {
+        match: `/actions/variables/${KEY_SLOTS_VARIABLE}`,
+        respond: () => jsonResponse({ message: 'Not Found' }, 404),
+      },
+    ]);
+    const result = await loadKeyVaultState(TOKEN, 'boss', { fetchImpl });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    // Переменной нет: один слот по умолчанию, одиночный org-ключ его заполняет.
+    expect(result.snapshot.slotCount).toBeNull();
+    expect(result.snapshot.keySource).toBe('single');
+    expect(result.snapshot.effectiveSlots).toBe(1);
+    expect(result.snapshot.orgSecretNames).toEqual([SINGLE_KEY_NAME]);
+    expect(result.snapshot.orgSecretsUnavailable).toBe(false);
+    expect(result.snapshot.slots).toHaveLength(1);
+    expect(result.snapshot.slots[0]).toMatchObject({
+      slot: 1,
+      secretName: SINGLE_KEY_NAME,
+      set: true,
+      source: 'org',
+    });
+  });
+
+  it('org single + repo numbered: у нумерованного слота приоритет', async () => {
+    const first = keySlotSecretName(1);
+    const { fetchImpl } = routerFetch([
+      { match: `https://api.github.com/repos/${KEY_VAULT_REPO}`, exact: true, respond: () => repoResponse(true) },
+      { match: '/actions/secrets', method: 'GET', respond: () => secretsListResponse([{ name: first }]) },
+      {
+        match: '/actions/organization-secrets',
+        method: 'GET',
+        respond: () => orgSecretsListResponse([{ name: SINGLE_KEY_NAME }]),
+      },
+      {
+        match: `/actions/variables/${KEY_SLOTS_VARIABLE}`,
+        respond: () => jsonResponse({ message: 'Not Found' }, 404),
+      },
+    ]);
+    const result = await loadKeyVaultState(TOKEN, 'boss', { fetchImpl });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.snapshot.keySource).toBe('numbered');
+    expect(result.snapshot.slots[0]).toMatchObject({
+      slot: 1,
+      secretName: first,
+      set: true,
+      source: 'repo',
+    });
+  });
+
+  it('organization-secrets 403: таблица рендерится, org помечены недоступными', async () => {
+    const first = keySlotSecretName(1);
+    const { fetchImpl } = routerFetch([
+      { match: `https://api.github.com/repos/${KEY_VAULT_REPO}`, exact: true, respond: () => repoResponse(true) },
+      { match: '/actions/secrets', method: 'GET', respond: () => secretsListResponse([{ name: first }]) },
+      {
+        match: '/actions/organization-secrets',
+        method: 'GET',
+        respond: () => jsonResponse({ message: 'Resource not accessible' }, 403),
+      },
+      {
+        match: `/actions/variables/${KEY_SLOTS_VARIABLE}`,
+        respond: () => jsonResponse({ message: 'Not Found' }, 404),
+      },
+    ]);
+    const result = await loadKeyVaultState(TOKEN, 'boss', { fetchImpl });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.snapshot.orgSecretsUnavailable).toBe(true);
+    expect(result.snapshot.orgSecretNames).toEqual([]);
+    expect(result.snapshot.slots).toHaveLength(1);
+    expect(result.snapshot.slots[0]).toMatchObject({ set: true, source: 'repo' });
+  });
+
+  it('organization-secrets network error: таблица рендерится, org помечены недоступными', async () => {
+    const first = keySlotSecretName(1);
+    const { fetchImpl } = routerFetch([
+      { match: `https://api.github.com/repos/${KEY_VAULT_REPO}`, exact: true, respond: () => repoResponse(true) },
+      { match: '/actions/secrets', method: 'GET', respond: () => secretsListResponse([{ name: first }]) },
+      {
+        match: '/actions/organization-secrets',
+        method: 'GET',
+        respond: () => { throw new TypeError('fetch failed'); },
+      },
+      {
+        match: `/actions/variables/${KEY_SLOTS_VARIABLE}`,
+        respond: () => jsonResponse({ message: 'Not Found' }, 404),
+      },
+    ]);
+    const result = await loadKeyVaultState(TOKEN, 'boss', { fetchImpl });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.snapshot.orgSecretsUnavailable).toBe(true);
+    expect(result.snapshot.orgSecretNames).toEqual([]);
+    expect(result.snapshot.slots).toHaveLength(1);
+    expect(result.snapshot.slots[0]).toMatchObject({ set: true, source: 'repo' });
+  });
+
+  it('repo-only regression: слоты и источник repo как раньше', async () => {
+    const second = keySlotSecretName(2);
+    const { fetchImpl } = routerFetch([
+      { match: `https://api.github.com/repos/${KEY_VAULT_REPO}`, exact: true, respond: () => repoResponse(true) },
+      { match: '/actions/secrets', method: 'GET', respond: () => secretsListResponse([{ name: second }]) },
+      { match: '/actions/organization-secrets', method: 'GET', respond: () => orgSecretsListResponse([]) },
+      {
+        match: `/actions/variables/${KEY_SLOTS_VARIABLE}`,
+        respond: () => jsonResponse({ name: KEY_SLOTS_VARIABLE, value: '2' }),
+      },
+    ]);
+    const result = await loadKeyVaultState(TOKEN, 'boss', { fetchImpl });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.snapshot.keySource).toBe('numbered');
+    expect(result.snapshot.orgSecretNames).toEqual([]);
+    expect(result.snapshot.orgSecretsUnavailable).toBe(false);
+    expect(result.snapshot.effectiveSlots).toBe(2);
+    expect(result.snapshot.slots.map((slot) => [slot.slot, slot.set, slot.source])).toEqual([
+      [1, false, null],
+      [2, true, 'repo'],
+    ]);
   });
 });
 
