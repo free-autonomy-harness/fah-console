@@ -1,5 +1,5 @@
 import { CORE_REPO } from './config';
-import { extractTaskDetails } from './dashboard';
+import { HARNESS_BOT_LOGIN, HARNESS_STATE_MARKER, extractTaskDetails } from './dashboard';
 
 const GITHUB_API_URL = 'https://api.github.com';
 const CORE_HTML_URL = `https://github.com/${CORE_REPO}`;
@@ -45,9 +45,9 @@ export interface CreateRepoStatus {
   phase: CreateRepoPhase;
   /** Текст из state-комментария харнеса («Сделано: …» / summary), если есть. */
   reason: string | null;
-  /** Ссылка на репозиторий: найденная в комментариях харнеса либо вычисленная по имени. */
+  /** Ссылка на репозиторий: найденная в доверенном комментарии харнеса либо вычисленная по имени. */
   repositoryUrl: string | null;
-  /** true — ссылка найдена в ответе харнеса; false — вычислена по имени и ещё не подтверждена. */
+  /** true — ссылка найдена в доверенном комментарии харнеса (state-маркер или бот); false — ссылка не подтверждена. */
   repositoryUrlConfirmed: boolean;
   issueUrl: string;
 }
@@ -127,9 +127,9 @@ export async function fetchCreateRepoStatus(
 /**
  * Порядок важен: явные сигналы харнеса (failed/needs-approval) сильнее
  * активности, активность сильнее done. `done` нельзя вывести из закрытого
- * issue: только harness:done или ссылка на репозиторий в ответе харнеса
- * подтверждают создание. Закрытый issue без подтверждения — нейтральный
- * `unknown`, а не ложный success.
+ * issue: только harness:done или ссылка на репозиторий в доверенном
+ * комментарии харнеса подтверждают создание. Закрытый issue без
+ * подтверждения — нейтральный `unknown`, а не ложный success.
  */
 function phaseFrom(
   labels: ReadonlySet<string>,
@@ -158,9 +158,10 @@ function labelNames(payload: unknown): Set<string> {
 }
 
 /**
- * Ищет в комментариях харнеса упоминание созданного репозитория — полной ссылкой
- * (github.com/owner/name) или голым `owner/name`. Возвращает канонический URL;
- * совпадение внутри issue/pull-ссылок (…/issues/N) исключено границей.
+ * Ищет в доверенных комментариях харнеса упоминание созданного репозитория —
+ * полной ссылкой (github.com/owner/name) или голым `owner/name`. Возвращает
+ * канонический URL; совпадение внутри issue/pull-ссылок (…/issues/N)
+ * исключено границей.
  */
 function findRepositoryUrl(comments: readonly unknown[], repositoryName: string): string | null {
   const escaped = repositoryName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -170,9 +171,23 @@ function findRepositoryUrl(comments: readonly unknown[], repositoryName: string)
   const canonical = `https://github.com/${REPO_OWNER}/${repositoryName}`;
   for (const comment of comments) {
     if (!isRecord(comment) || typeof comment.body !== 'string') continue;
+    if (!isTrustedHarnessComment(comment, comment.body)) continue;
     if (pattern.test(comment.body)) return canonical;
   }
   return null;
+}
+
+/**
+ * Доверенным считается комментарий харнеса: с state-маркером в body либо от
+ * бота harness — та же проверка, что в `extractTaskDetails`. Обычный
+ * комментарий пользователя (или без автора) ссылку не подтверждает.
+ */
+function isTrustedHarnessComment(comment: Record<string, unknown>, body: string): boolean {
+  const author =
+    isRecord(comment.user) && typeof comment.user.login === 'string'
+      ? comment.user.login
+      : null;
+  return body.includes(HARNESS_STATE_MARKER) || author === HARNESS_BOT_LOGIN;
 }
 
 type JsonOutcome =

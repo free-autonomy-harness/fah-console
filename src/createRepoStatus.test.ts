@@ -6,6 +6,7 @@ import {
   isTerminalPhase,
   pollDelayMs,
 } from './createRepoStatus';
+import { HARNESS_BOT_LOGIN, HARNESS_STATE_MARKER } from './dashboard';
 
 const REPO = 'fah-console-e2e';
 const API = 'https://api.github.com/repos/free-autonomy-harness/fah-core';
@@ -29,6 +30,16 @@ function stateComment(summary: string, finished = true): Record<string, unknown>
       JSON.stringify({ iteration: 1, finished, summary, next: '' }) +
       '\n```',
   };
+}
+
+const REPO_URL = `https://github.com/free-autonomy-harness/${REPO}`;
+
+function botComment(body: string): Record<string, unknown> {
+  return { body, user: { login: HARNESS_BOT_LOGIN } };
+}
+
+function randomUserComment(body: string): Record<string, unknown> {
+  return { body, user: { login: 'random-user' } };
 }
 
 function mockFetch(handlers: {
@@ -118,7 +129,9 @@ describe('fetchCreateRepoStatus', () => {
     const result = await fetchCreateRepoStatus('token', 77, REPO, {
       fetchImpl: mockFetch({
         issue: issuePayload({ labels: ['harness:done'] }),
-        comments: [{ body: 'готово: https://github.com/free-autonomy-harness/harness-other-repo\n' }],
+        comments: [
+          botComment('готово: https://github.com/free-autonomy-harness/harness-other-repo\n'),
+        ],
       }),
     });
     expect(result.ok).toBe(true);
@@ -167,18 +180,62 @@ describe('fetchCreateRepoStatus', () => {
     expect(result.status.repositoryUrlConfirmed).toBe(false);
   });
 
-  it('закрытый issue со ссылкой на репозиторий в ответе харнеса — done с подтверждением', async () => {
+  it('закрытый issue со ссылкой в комментарии с state-маркером — done с подтверждением', async () => {
     const result = await fetchCreateRepoStatus('token', 77, REPO, {
       fetchImpl: mockFetch({
         issue: issuePayload({ state: 'closed' }),
-        comments: [{ body: `готово: https://github.com/free-autonomy-harness/${REPO}` }],
+        comments: [
+          randomUserComment(`готово: ${REPO_URL}\n${HARNESS_STATE_MARKER}`),
+        ],
       }),
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.status.phase).toBe('done');
-    expect(result.status.repositoryUrl).toBe(`https://github.com/free-autonomy-harness/${REPO}`);
+    expect(result.status.repositoryUrl).toBe(REPO_URL);
     expect(result.status.repositoryUrlConfirmed).toBe(true);
+  });
+
+  it('закрытый issue со ссылкой в комментарии бота харнеса без маркера — done с подтверждением', async () => {
+    const result = await fetchCreateRepoStatus('token', 77, REPO, {
+      fetchImpl: mockFetch({
+        issue: issuePayload({ state: 'closed' }),
+        comments: [botComment(`готово: ${REPO_URL}`)],
+      }),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.status.phase).toBe('done');
+    expect(result.status.repositoryUrl).toBe(REPO_URL);
+    expect(result.status.repositoryUrlConfirmed).toBe(true);
+  });
+
+  it('закрытый issue со ссылкой от случайного пользователя — unknown без подтверждения', async () => {
+    const result = await fetchCreateRepoStatus('token', 77, REPO, {
+      fetchImpl: mockFetch({
+        issue: issuePayload({ state: 'closed' }),
+        comments: [randomUserComment(`готово: ${REPO_URL}`)],
+      }),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.status.phase).toBe('unknown');
+    expect(result.status.repositoryUrl).toBeNull();
+    expect(result.status.repositoryUrlConfirmed).toBe(false);
+  });
+
+  it('закрытый issue со ссылкой без автора и без маркера — unknown без подтверждения', async () => {
+    const result = await fetchCreateRepoStatus('token', 77, REPO, {
+      fetchImpl: mockFetch({
+        issue: issuePayload({ state: 'closed' }),
+        comments: [{ body: `готово: ${REPO_URL}` }],
+      }),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.status.phase).toBe('unknown');
+    expect(result.status.repositoryUrl).toBeNull();
+    expect(result.status.repositoryUrlConfirmed).toBe(false);
   });
 
   it('порядок фаз: failed/needs-approval → active → done; закрытие не перебивает явные labels', async () => {
