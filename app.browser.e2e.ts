@@ -655,7 +655,7 @@ test('логин-страница рендерится без ошибок', asy
   expect(consoleErrors).toEqual([]);
 });
 
-test('фон: один размытый Биг-Бен закреплён сверху, грунт и контент скроллятся', async ({ page }) => {
+test('фон: статическое звёздное небо вместо пейзажа, контент скроллится', async ({ page }) => {
   const pageErrors: string[] = [];
   page.on('pageerror', (error) => pageErrors.push(String(error)));
   await mockGithub(page, { admin: true });
@@ -668,59 +668,52 @@ test('фон: один размытый Биг-Бен закреплён све�
     await expect(page.locator('.event-bus')).toBeVisible();
     await page.evaluate(() => window.scrollTo(0, 0));
 
-    const scenery = page.locator('.console-scenery');
-    const bigBen = page.locator('.big-ben');
-    await expect(scenery).toHaveCount(1);
-    await expect(bigBen).toHaveCount(1);
-    await expect(bigBen).toBeVisible();
+    // Пейзаж с Биг-Беном убран: фоном служит только звёздное небо.
+    await expect(page.locator('.console-scenery')).toHaveCount(0);
+    await expect(page.locator('.big-ben')).toHaveCount(0);
 
     const initial = await page.evaluate(() => {
-      const tower = document.querySelector('.big-ben');
-      const layer = document.querySelector('.console-scenery');
-      if (tower === null || layer === null) throw new Error('background layer is missing');
-      const layerStyle = getComputedStyle(layer);
-      const towerStyle = getComputedStyle(tower);
+      const bodyStyle = getComputedStyle(document.body);
       const scrolling = document.scrollingElement;
       if (scrolling === null) throw new Error('scrolling element is missing');
       return {
-        towerTop: tower.getBoundingClientRect().top,
-        bodyTop: document.body.getBoundingClientRect().top,
-        position: layerStyle.position,
-        pointerEvents: layerStyle.pointerEvents,
-        filter: towerStyle.filter,
-        backgroundRepeat: getComputedStyle(document.body).backgroundRepeat,
-        backgroundAttachment: getComputedStyle(document.body).backgroundAttachment,
+        backgroundColor: bodyStyle.backgroundColor,
+        starLayers: bodyStyle.backgroundImage.split('radial-gradient').length - 1,
+        allRepeated: bodyStyle.backgroundRepeat
+          .split(',')
+          .every((value) => value.trim() === 'repeat'),
+        allFixed: bodyStyle.backgroundAttachment
+          .split(',')
+          .every((value) => value.trim() === 'fixed'),
+        animationName: bodyStyle.animationName,
         overflow: scrolling.scrollWidth - scrolling.clientWidth,
       };
     });
-    expect(initial.position).toBe('fixed');
-    expect(initial.pointerEvents).toBe('none');
-    expect(initial.filter).toContain('blur');
-    expect(initial.backgroundRepeat).toBe('no-repeat');
-    expect(initial.backgroundAttachment).toBe('scroll');
+    expect(initial.backgroundColor).toBe('rgb(5, 6, 10)');
+    // Ровно 12 слоёв, как в src/space.css: порог «>= 3» пропустил бы
+    // молчаливую потерю слоёв при будущей правке фона.
+    expect(initial.starLayers).toBe(12);
+    expect(initial.allRepeated).toBe(true);
+    expect(initial.allFixed).toBe(true);
+    // Небо статично: у фона нет анимации.
+    expect(initial.animationName).toBe('none');
     expect(initial.overflow).toBeLessThanOrEqual(1);
 
     await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
     const scrolled = await page.evaluate(() => {
-      const tower = document.querySelector('.big-ben');
       const scrolling = document.scrollingElement;
-      if (tower === null || scrolling === null) throw new Error('background layer is missing');
+      if (scrolling === null) throw new Error('scrolling element is missing');
       return {
-        towerTop: tower.getBoundingClientRect().top,
-        bodyTop: document.body.getBoundingClientRect().top,
         scrollY: window.scrollY,
         overflow: scrolling.scrollWidth - scrolling.clientWidth,
       };
     });
     expect(scrolled.scrollY).toBeGreaterThan(0);
-    expect(scrolled.towerTop).toBeCloseTo(initial.towerTop, 1);
-    expect(scrolled.bodyTop).toBeLessThan(initial.bodyTop);
     expect(scrolled.overflow).toBeLessThanOrEqual(1);
 
-    // Декоративный слой не перехватывает управление даже после прокрутки.
+    // Фон не перехватывает управление даже после прокрутки.
     await page.getByRole('button', { name: 'Выйти' }).click();
     await expect(page.getByRole('button', { name: 'Войти через GitHub' })).toBeVisible();
-    await expect(page.locator('.big-ben')).toHaveCount(1);
   }
   expect(pageErrors).toEqual([]);
 });

@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { BASE_PATH } from '../config';
 import { loadOAuthConfig, saveOAuthConfig } from '../auth/appConfig';
 import { bakedOAuthConfig } from '../auth/defaultOAuthConfig';
 import { OAUTH_SCOPE } from '../auth/oauth';
@@ -77,6 +78,7 @@ export function LoginPage({ onBack }: LoginPageProps) {
           </button>
         </p>
       )}
+      <img className="login-logo" src={`${BASE_PATH}logo.svg`} alt="" width={64} height={64} />
       <h1>Вход в консоль</h1>
       <p className="login-lead">
         Вход через GitHub без паролей: консоль перенаправит вас на
