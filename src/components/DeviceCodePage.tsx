@@ -89,7 +89,7 @@ export function DeviceCodePage({ config, scope, onSuccess, onCancel }: DeviceCod
         </p>
         <FallbackNote />
         <button type="button" className="btn btn-primary" onClick={onCancel}>
-          Вернуться к входу
+          Вернуться в консоль
         </button>
       </main>
     );

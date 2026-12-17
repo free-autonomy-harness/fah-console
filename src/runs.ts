@@ -4,7 +4,10 @@
  * Здесь нет бизнес-логики dispatch/publish: консоль только вызывает
  * существующие GitHub Actions workflows (workflow_dispatch/cancel) и пишет
  * комментарии (`/harness retry` к задаче, audit-запись в issue #15).
- * Токен OAuth-сессии уходит только в Authorization header.
+ * Токен OAuth-сессии уходит только в Authorization header. Чтения
+ * допускают токен `null` (гость): запросы идут без Authorization к
+ * публичным данным; мутирующие функции требуют строку и в гостевой режим
+ * не вызываются (гейт в UI + типы).
  */
 
 import { parseTargetManifest } from './dashboard';
@@ -478,7 +481,7 @@ export function sanitizeAuditValue(value: string): string {
  * Ошибки и ненайденные имена не роняют раздел, а попадают в notes.
  */
 export async function loadWorkflowCatalog(
-  accessToken: string,
+  accessToken: string | null,
   options: RunsRequestOptions = {},
 ): Promise<ResolvedCatalog> {
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -547,7 +550,7 @@ export async function loadWorkflowCatalog(
 
 async function loadTargetRepo(
   alias: string,
-  accessToken: string,
+  accessToken: string | null,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
 ): Promise<string | null> {
@@ -575,7 +578,7 @@ async function loadTargetRepo(
  * права остальных: они остаются в `repos`, причина уходит в `note`.
  */
 export async function loadOperatorStatus(
-  accessToken: string,
+  accessToken: string | null,
   repos: readonly string[],
   options: RunsRequestOptions = {},
 ): Promise<OperatorStatus> {
@@ -648,7 +651,7 @@ export function parseRepoPermission(repo: string, payload: unknown): RepoPermiss
 
 /** История прогонов по именам resolved-workflow; ошибки per-repo изолированы. */
 export async function loadRunsHistory(
-  accessToken: string,
+  accessToken: string | null,
   workflows: readonly ResolvedWorkflow[],
   options: RunsRequestOptions = {},
 ): Promise<RunHistoryResult> {
@@ -704,7 +707,7 @@ export async function loadRunsHistory(
  * workflow_dispatch.inputs. Ошибка → fallback-схема с note, а не падение.
  */
 export async function loadWorkflowInputsSchema(
-  accessToken: string,
+  accessToken: string | null,
   workflow: ResolvedWorkflow,
   options: RunsRequestOptions = {},
 ): Promise<InputsSchemaResult> {
@@ -919,7 +922,7 @@ function githubErrorDetail(responseText: string): string {
 
 async function requestJson(
   url: string,
-  accessToken: string,
+  accessToken: string | null,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
 ): Promise<unknown> {
@@ -941,7 +944,7 @@ async function requestJson(
 
 async function request(
   url: string,
-  accessToken: string,
+  accessToken: string | null,
   accept: string,
   method: 'GET' | 'POST',
   fetchImpl: typeof fetch,
@@ -954,7 +957,7 @@ async function request(
     response = await fetchImpl(url, {
       method,
       headers: {
-        Authorization: `Bearer ${accessToken}`,
+        ...(accessToken !== null ? { Authorization: `Bearer ${accessToken}` } : {}),
         Accept: accept,
         'X-GitHub-Api-Version': '2022-11-28',
         ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),

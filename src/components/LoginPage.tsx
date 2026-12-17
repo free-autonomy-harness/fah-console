@@ -5,7 +5,12 @@ import { OAUTH_SCOPE } from '../auth/oauth';
 import { startWebFlowLogin, WebFlowError } from '../auth/webFlow';
 import type { OAuthAppConfig } from '../auth/types';
 
-export function LoginPage() {
+interface LoginPageProps {
+  /** Вернуться к гостевому просмотру консоли без входа. */
+  onBack?: () => void;
+}
+
+export function LoginPage({ onBack }: LoginPageProps) {
   const [stored] = useState(() => loadOAuthConfig());
   const [baked] = useState(() => bakedOAuthConfig());
   // Эффективная конфигурация: локальное переопределение из localStorage,
@@ -65,6 +70,13 @@ export function LoginPage() {
 
   return (
     <main className="login">
+      {onBack !== undefined && (
+        <p className="login-back">
+          <button type="button" className="btn-link" onClick={onBack}>
+            ← Вернуться к консоли (гостевой режим)
+          </button>
+        </p>
+      )}
       <h1>Вход в консоль</h1>
       <p className="login-lead">
         Вход через GitHub без паролей: консоль перенаправит вас на

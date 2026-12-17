@@ -578,12 +578,23 @@ async function mockExchangeEndpoint(page: Page): Promise<ExchangeGateway> {
 
 /** Клик по кнопке входа: редирект на authorize, из URL берётся state. */
 async function clickLoginAndCaptureState(page: Page): Promise<string> {
+  // Клик ведёт на страницу входа (если мы ещё на гостевой консоли) и запускает web flow.
+  await gotoLoginPage(page);
   await page.getByRole('button', { name: 'Войти через GitHub' }).click();
   await page.waitForURL(/github\.com\/login\/oauth\/authorize/);
   const authorizeUrl = page.url();
   const state = new URL(authorizeUrl).searchParams.get('state') ?? '';
   expect(state).not.toBe('');
   return state;
+}
+
+/** Гостевая консоль → страница входа: кнопка в шапке открывает форму. Идемпотентно. */
+async function gotoLoginPage(page: Page): Promise<void> {
+  const heading = page.getByRole('heading', { name: 'Вход в консоль' });
+  if (!(await heading.isVisible().catch(() => false))) {
+    await page.getByRole('button', { name: 'Войти через GitHub' }).click();
+  }
+  await expect(heading).toBeVisible();
 }
 
 /** Завершение входа: GitHub вернул пользователя с code и state. */
@@ -640,7 +651,7 @@ test('логин-страница рендерится без ошибок', asy
   page.on('pageerror', (error) => consoleErrors.push(String(error)));
 
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'Вход в консоль' })).toBeVisible();
+  await gotoLoginPage(page);
   expect(consoleErrors).toEqual([]);
 });
 
@@ -708,7 +719,7 @@ test('фон: один размытый Биг-Бен закреплён све�
 
     // Декоративный слой не перехватывает управление даже после прокрутки.
     await page.getByRole('button', { name: 'Выйти' }).click();
-    await expect(page.getByRole('heading', { name: 'Вход в консоль' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Войти через GitHub' })).toBeVisible();
     await expect(page.locator('.big-ben')).toHaveCount(1);
   }
   expect(pageErrors).toEqual([]);
@@ -949,7 +960,7 @@ test('вход через GitHub web flow: редирект, серверный 
   });
 
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'Вход в консоль' })).toBeVisible();
+  await gotoLoginPage(page);
   // Без настроенного OAuth-приложения кнопка входа не активна, но видна понятная
   // инструкция: нужны публичный client_id и адрес серверного обменного endpoint.
   const loginButton = page.getByRole('button', { name: 'Войти через GitHub' });
@@ -1040,7 +1051,7 @@ test('вход и смена аккаунта через web flow: хроник�
   await seedOAuthConfig(page);
 
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'Вход в консоль' })).toBeVisible();
+  await gotoLoginPage(page);
   const permissionsSection = page.locator('section.permissions');
   const scopeChips = permissionsSection.locator('.permission-scope');
 
@@ -1073,7 +1084,7 @@ test('вход и смена аккаунта через web flow: хроник�
 
   // Выход и вход под аккаунтом B: новый state и новый одноразовый code.
   await page.getByRole('button', { name: 'Выйти' }).click();
-  await expect(page.getByRole('heading', { name: 'Вход в консоль' })).toBeVisible();
+  await gotoLoginPage(page);
   const stateB = await clickLoginAndCaptureState(page);
   await returnFromGithub(page, 'e2e-code-b', stateB);
   await expect(page.locator('.user-login')).toHaveText('@e2e-user-b');
@@ -1093,7 +1104,7 @@ test('вход и смена аккаунта через web flow: хроник�
 
   // Обратная смена на A: та же личная хроника возвращается владельцу.
   await page.getByRole('button', { name: 'Выйти' }).click();
-  await expect(page.getByRole('heading', { name: 'Вход в консоль' })).toBeVisible();
+  await gotoLoginPage(page);
   const stateA2 = await clickLoginAndCaptureState(page);
   await returnFromGithub(page, 'e2e-code-a2', stateA2);
   await expect(page.locator('.user-login')).toHaveText('@e2e-user-a');
@@ -1148,9 +1159,9 @@ test('callback от GitHub: access_denied и неверный state — без �
     await page.evaluate((key) => window.localStorage.getItem(key), SESSION_STORAGE_KEY),
   ).toBeNull();
 
-  // Возврат к входу доступен, страница не падает.
-  await page.getByRole('button', { name: 'Вернуться к входу' }).click();
-  await expect(page.getByRole('heading', { name: 'Вход в консоль' })).toBeVisible();
+  // Возврат в консоль доступен (гостевой режим), страница не падает.
+  await page.getByRole('button', { name: 'Вернуться в консоль' }).click();
+  await expect(page.getByRole('button', { name: 'Войти через GitHub' })).toBeVisible();
 
   // Подмена state в callback (подброшенная ссылка): сессии нет, обмен не идёт.
   await page.goto(`/?code=e2e-auth-code-x&state=${'0'.repeat(32)}`);
@@ -1291,7 +1302,7 @@ test('legacy localStorage harness-console:: одноразовая миграц�
   // Конфигурация не потеряна функционально: после выхода кнопка web-входа
   // активна сразу (мигрировавшие clientId+exchangeUrl сохранены), а сессия убрана.
   await page.getByRole('button', { name: 'Выйти' }).click();
-  await expect(page.getByRole('heading', { name: 'Вход в консоль' })).toBeVisible();
+  await gotoLoginPage(page);
   await expect(page.getByRole('button', { name: 'Войти через GitHub' })).toBeEnabled();
   const afterSignOut = await page.evaluate(() => ({
     session: window.localStorage.getItem('fah-console:session'),
@@ -1851,4 +1862,57 @@ test('P6.5 test-user: ошибка обоих источников — alert с 
   await expect(retry).toBeVisible();
   await retry.click();
   await expect(section.locator('.test-user-error')).toBeVisible();
+});
+
+test('гостевой режим: публичный дашборд без операторских действий; вход сохраняет их', async ({
+  page,
+}) => {
+  await mockGithub(page, {
+    admin: true,
+    dashboard: {
+      aliases: ['fain'],
+      manifests: true,
+      issues: [
+        {
+          number: 42,
+          title: 'Задача на создание репо',
+          state: 'open',
+          labels: [{ name: 'target:fain' }, { name: 'harness:task' }],
+          updated_at: '2026-12-12T12:00:00Z',
+          closed_at: null,
+          comments: 0,
+          html_url: `https://github.com/free-autonomy-harness/fah-core/issues/42`,
+        },
+      ],
+    },
+  });
+
+  // Без сессии консоль открывается сразу (без страницы входа), как гостевой режим.
+  await page.goto('/');
+  await expect(page.getByRole('heading', { name: 'Проекты и задачи FAH' })).toBeVisible();
+  await expect(page.getByText('Гостевой режим')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Войти через GitHub' })).toBeVisible();
+  // Публичный контент виден.
+  await expect(page.locator('.project-card')).toHaveCount(1);
+  await expect(page.locator('.project-card')).toContainText('#42');
+  // Операторские действия не существуют в DOM: ни кнопки создания, ни ключи,
+  // ни права, ни раздел «Оператору»; в радиогруппе только публичные пункты.
+  await expect(page.getByRole('button', { name: /Создать репозиторий/ })).toHaveCount(0);
+  await expect(page.getByText('Создать репозиторий', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Ключи провайдера')).toHaveCount(0);
+  await expect(page.getByText('Ваши права')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Оператору' })).toHaveCount(0);
+  await expect(page.getByRole('radio')).toHaveCount(3);
+
+  // Вход: после появления сессии операторские действия и разделы возвращаются.
+  await page.evaluate(
+    (session) => window.localStorage.setItem('fah-console:session', JSON.stringify(session)),
+    SESSION,
+  );
+  await page.reload();
+  await expect(page.getByRole('button', { name: 'Выйти' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Создать репозиторий' }).first()).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Создать репозиторий по задаче #42' })).toBeVisible();
+  await expect(page.locator('.key-vault').first()).toBeVisible();
+  await expect(page.getByRole('radio')).toHaveCount(5);
 });

@@ -54,7 +54,7 @@ export function OAuthCallbackPage({ config, onSuccess }: OAuthCallbackPageProps)
           Одноразовый code действителен 10 минут и используется один раз — начните вход заново.
         </p>
         <button type="button" className="btn btn-primary" onClick={backToLogin}>
-          Вернуться к входу
+          Вернуться в консоль
         </button>
       </main>
     );

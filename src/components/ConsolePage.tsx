@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { APP_NAME, BASE_PATH, LIVE_URL } from '../config';
 import type { Session } from '../auth/types';
+import { accessFor, hasCapability } from '../access';
 import { useChronicle } from '../chronicle/useChronicle';
-import type { DashboardProjectResult, DashboardTask } from '../dashboard';
-import { CHRONICLE_URL, latestCompletedTasks, repositoryUrl } from '../dashboard';
+import type { DashboardTask } from '../dashboard';
+import { CHRONICLE_URL, latestCompletedTasks } from '../dashboard';
 import {
   dashboardRefreshFailed,
   dashboardRefreshStarted,
@@ -15,6 +16,7 @@ import { permissionsFor, scopeList } from '../permissions';
 import { navItemById, OPERATOR_SECTION_ANCHOR_ID } from '../consoleNav';
 import type { ConsoleSectionId } from '../consoleNav';
 import { CreateRepositoryForm } from './CreateRepositoryForm';
+import { ProjectCard } from './DashboardProjects';
 import { EventBusPanels } from './EventBusPanels';
 import { KeyVaultPanel } from './KeyVaultPanel';
 import { RunbookChecklist } from './RunbookChecklist';
@@ -23,8 +25,11 @@ import { StartNavigation } from './StartNavigation';
 import { TestUserResults } from './TestUserResults';
 
 interface ConsolePageProps {
-  session: Session;
+  /** null — гостевой режим: публичные данные без OAuth, без операторских действий. */
+  session: Session | null;
   onSignOut: () => void;
+  /** Переход к странице входа (гость нажимает «Войти через GitHub»). */
+  onSignIn: () => void;
   /** Повторный вход с операторским scope (web flow; Device Flow — запасной вариант). */
   onOperatorReauth: () => void;
 }
@@ -34,7 +39,10 @@ const dateFormatter = new Intl.DateTimeFormat('ru-RU', {
   timeStyle: 'short',
 });
 
-export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePageProps) {
+export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: ConsolePageProps) {
+  const access = accessFor(session);
+  const isGuest = session === null;
+  const canCreateRepository = hasCapability(access, 'createRepository');
   const { entries, error: chronicleError, add, remove } = useChronicle(session);
   const [draft, setDraft] = useState('');
   const [dashboardView, setDashboardView] = useState(initialDashboardView);
@@ -50,13 +58,15 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
     // Не обнуляем проекты: во время обновления на экране остаётся прошлый снимок.
     setDashboardView((current) => dashboardRefreshStarted(current));
     try {
-      const result = await loadDashboard(session.accessToken, { signal: controller.signal });
+      // null-токен — гостевой режим: дашборд читается анонимно из публичного
+      // GitHub API (лимит ниже, приватные репозитории ответят 404/403).
+      const result = await loadDashboard(session?.accessToken ?? null, { signal: controller.signal });
       if (!controller.signal.aborted) setDashboardView(dashboardRefreshSucceeded(result));
     } catch (cause: unknown) {
       if (controller.signal.aborted || (cause instanceof Error && cause.name === 'AbortError')) {
         return;
       }
-      if (isUnauthorizedError(cause)) {
+      if (!isGuest && isUnauthorizedError(cause)) {
         // 401: OAuth-сессия мертва — выкидываем из залогиненного состояния,
         // а не показываем дашборд с вечной ошибкой.
         onSignOut();
@@ -65,17 +75,19 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
       // Сюда попадает и сбой листинга targets: без списка проектов дашборд
       // не загружается вовсе, причина (401/403/404/сеть) показывается явно.
       // Stale-данные при этом не стираются.
+      const suffix = isGuest
+        ? 'Гостевой режим: данные читаются без токена GitHub (лимит 60 запросов в час); войдите для полного доступа.'
+        : 'Локальная хроника по-прежнему доступна.';
       setDashboardView((current) =>
         dashboardRefreshFailed(
           current,
-          `Не удалось загрузить дашборд: ${dashboardErrorMessage(cause)} ` +
-            'Локальная хроника по-прежнему доступна.',
+          `Не удалось загрузить дашборд: ${dashboardErrorMessage(cause)} ${suffix}`,
         ),
       );
     } finally {
       if (dashboardController.current === controller) dashboardController.current = null;
     }
-  }, [session.accessToken, onSignOut]);
+  }, [session?.accessToken, onSignOut]);
 
   useEffect(() => {
     void refreshDashboard();
@@ -88,7 +100,9 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
 
   // Единственная точка открытия формы: radio-выбор и контекст источника
   // синхронизируются всегда — кнопкой дашборда, карточкой проекта и nav.
+  // Гостю форма недоступна: кнопки скрыты, а прямой вызов — тихо отклоняется.
   const openRepositoryForm = (task: DashboardTask | null): void => {
+    if (!canCreateRepository) return;
     setRepositorySource(task);
     setRepositoryFormOpen(true);
     setActiveSection('create-repository');
@@ -110,8 +124,8 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
   };
 
   const completed = latestCompletedTasks(dashboardView.projects ?? [], 6);
-  const permissions = permissionsFor(session);
-  const scopes = scopeList(session.scopes);
+  const permissions = session !== null ? permissionsFor(session) : null;
+  const scopes = session !== null ? scopeList(session.scopes) : [];
 
   return (
     <main className="console">
@@ -121,63 +135,90 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
           <h1>{APP_NAME}</h1>
         </div>
         <div className="user-box">
-          {session.avatarUrl !== null && (
-            <img
-              className="avatar"
-              src={session.avatarUrl}
-              alt=""
-              width={40}
-              height={40}
-              referrerPolicy="no-referrer"
-            />
+          {session === null ? (
+            <>
+              <span className="guest-badge" title="Публичный просмотр без OAuth-сессии">
+                Гость
+              </span>
+              <button type="button" className="btn btn-primary" onClick={onSignIn}>
+                Войти через GitHub
+              </button>
+            </>
+          ) : (
+            <>
+              {session.avatarUrl !== null && (
+                <img
+                  className="avatar"
+                  src={session.avatarUrl}
+                  alt=""
+                  width={40}
+                  height={40}
+                  referrerPolicy="no-referrer"
+                />
+              )}
+              <div>
+                <div className="user-login">@{session.login}</div>
+                <div className="user-name">{session.name ?? String(session.userId)}</div>
+              </div>
+              <button type="button" className="btn" onClick={onSignOut}>
+                Выйти
+              </button>
+            </>
           )}
-          <div>
-            <div className="user-login">@{session.login}</div>
-            <div className="user-name">{session.name ?? String(session.userId)}</div>
-          </div>
-          <button type="button" className="btn" onClick={onSignOut}>
-            Выйти
-          </button>
         </div>
       </header>
 
-      <StartNavigation value={activeSection} onSelect={handleSelectSection} />
+      {session === null && (
+        <section className="guest-banner" role="status" aria-label="Гостевой режим">
+          <strong>Гостевой режим:</strong> видны только публичные данные GitHub (issues, PR,
+          прогоны — только чтение). Операторские действия — создание репозитория, ключи,
+          запуск workflow — скрыты.{' '}
+          <button type="button" className="btn-link" onClick={onSignIn}>
+            Войти
+          </button>
+          , чтобы получить полный доступ.
+        </section>
+      )}
 
-      <section
-        className="permissions"
-        aria-labelledby="permissions-title"
-        data-user-id={permissions.userId}
-      >
-        <h2 id="permissions-title">Ваши права</h2>
-        <ul>
-          <li>
-            Данные привязаны к GitHub user id: <code>{session.userId}</code> (логин{' '}
-            <code>@{session.login}</code> может смениться — записи останутся вашими).
-          </li>
-          <li>
-            OAuth-scopes сессии:{' '}
-            {scopes.length === 0 ? (
-              <span className="permissions-none">GitHub не выдал ни одного scope</span>
-            ) : (
-              scopes.map((scope) => (
-                <code key={scope} className="permission-scope">
-                  {scope}
-                </code>
-              ))
-            )}
-          </li>
-          <li>
-            Личная хроника:{' '}
-            {permissions.canReadChronicle && permissions.canEditChronicle ? (
-              'доступна — чтение и запись'
-            ) : permissions.canReadChronicle ? (
-              'только чтение'
-            ) : (
-              'нет доступа'
-            )}
-          </li>
-        </ul>
-      </section>
+      <StartNavigation value={activeSection} onSelect={handleSelectSection} access={access} />
+
+      {session !== null && permissions !== null && (
+        <section
+          className="permissions"
+          aria-labelledby="permissions-title"
+          data-user-id={permissions.userId}
+        >
+          <h2 id="permissions-title">Ваши права</h2>
+          <ul>
+            <li>
+              Данные привязаны к GitHub user id: <code>{session.userId}</code> (логин{' '}
+              <code>@{session.login}</code> может смениться — записи останутся вашими).
+            </li>
+            <li>
+              OAuth-scopes сессии:{' '}
+              {scopes.length === 0 ? (
+                <span className="permissions-none">GitHub не выдал ни одного scope</span>
+              ) : (
+                scopes.map((scope) => (
+                  <code key={scope} className="permission-scope">
+                    {scope}
+                  </code>
+                ))
+              )}
+            </li>
+            <li>
+              Личная хроника:{' '}
+              {permissions.canReadChronicle && permissions.canEditChronicle ? (
+                'доступна — чтение и запись'
+              ) : permissions.canReadChronicle ? (
+                'только чтение'
+              ) : (
+                'нет доступа'
+              )}
+            </li>
+          </ul>
+        </section>
+      )}
 
       <section
         className="dashboard"
@@ -187,12 +228,16 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
       >
         <div className="dashboard-intro">
           <div>
-            <p className="eyebrow">GitHub · OAuth-сессия</p>
+            <p className="eyebrow">{session === null ? 'GitHub · публичный режим' : 'GitHub · OAuth-сессия'}</p>
             <h2 id="dashboard-title">Проекты и задачи FAH</h2>
-            <p>Манифесты targets и задачи fah-core, загруженные через вашу OAuth-сессию.</p>
+            <p>
+              {session === null
+                ? 'Манифесты targets и задачи fah-core: публичные данные GitHub, без входа и без операторских действий.'
+                : 'Манифесты targets и задачи fah-core, загруженные через вашу OAuth-сессию.'}
+            </p>
           </div>
           <div className="dashboard-actions">
-            {!repositoryFormOpen && (
+            {canCreateRepository && !repositoryFormOpen && (
               <button
                 type="button"
                 className="btn btn-primary"
@@ -207,10 +252,11 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
           </div>
         </div>
 
-        {repositoryFormOpen && (
+        {repositoryFormOpen && canCreateRepository && session !== null && (
           <div id={navItemById('create-repository').anchorId}>
             <CreateRepositoryForm
               key={repositorySource === null ? 'dashboard' : `${repositorySource.projectAlias}-${repositorySource.number}`}
+              access={access}
               accessToken={session.accessToken}
               sourceTask={repositorySource}
               onClose={closeRepositoryForm}
@@ -267,7 +313,8 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
                 <ProjectCard
                   key={result.alias}
                   result={result}
-                  onCreateRepository={openRepositoryForm}
+                  access={access}
+                  onCreateRepository={canCreateRepository ? openRepositoryForm : undefined}
                 />
               ))}
             </div>
@@ -275,9 +322,11 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
         )}
       </section>
 
-      <div id={navItemById('keys').anchorId}>
-        <KeyVaultPanel session={session} onOperatorReauth={onOperatorReauth} />
-      </div>
+      {session !== null && (
+        <div id={navItemById('keys').anchorId}>
+          <KeyVaultPanel session={session} onOperatorReauth={onOperatorReauth} />
+        </div>
+      )}
 
       <div id={navItemById('runs').anchorId}>
         <RunsSection session={session} />
@@ -285,26 +334,29 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
 
       <TestUserResults session={session} />
 
-      <section
-        className="operator-region"
-        id={OPERATOR_SECTION_ANCHOR_ID}
-        aria-labelledby="operator-title"
-      >
-        <div className="section-heading">
-          <div>
-            <p className="eyebrow">Редкие и ручные функции</p>
-            <h2 id="operator-title">Оператору</h2>
+      {session !== null && (
+        <section
+          className="operator-region"
+          id={OPERATOR_SECTION_ANCHOR_ID}
+          aria-labelledby="operator-title"
+        >
+          <div className="section-heading">
+            <div>
+              <p className="eyebrow">Редкие и ручные функции</p>
+              <h2 id="operator-title">Оператору</h2>
+            </div>
           </div>
-        </div>
-        <p className="operator-region-note">
-          Runbook и ручные шаги вынесены из основного сценария: выберите их здесь, когда
-          они действительно нужны.
-        </p>
-        <RunbookChecklist session={session} />
-      </section>
+          <p className="operator-region-note">
+            Runbook и ручные шаги вынесены из основного сценария: выберите их здесь, когда
+            они действительно нужны.
+          </p>
+          <RunbookChecklist session={session} />
+        </section>
+      )}
 
       <EventBusPanels />
 
+      {session !== null && (
       <section className="chronicle local-chronicle">
         <p className="eyebrow">Дополнительный локальный блок</p>
         <h2>Локальная демо-хроника</h2>
@@ -352,100 +404,12 @@ export function ConsolePage({ session, onSignOut, onOperatorReauth }: ConsolePag
           </ul>
         )}
       </section>
+      )}
 
       <footer className="console-footer">
         base path: <code>{BASE_PATH}</code> · <a href={LIVE_URL}>{LIVE_URL}</a>
       </footer>
     </main>
-  );
-}
-
-function ProjectCard({
-  result,
-  onCreateRepository,
-}: {
-  result: DashboardProjectResult;
-  onCreateRepository: (task: DashboardTask) => void;
-}) {
-  const { alias, project, manifestError, issuesError, tasks } = result;
-  return (
-    <section className="project-card" aria-labelledby={`project-${alias}`}>
-      <div className="project-heading">
-        <div>
-          <h3 id={`project-${alias}`}>{project?.name ?? alias}</h3>
-          <code>target:{alias}</code>
-        </div>
-        <span className="task-count">{tasks.length}</span>
-      </div>
-
-      <div className="project-links">
-        {project !== null && (
-          <a href={repositoryUrl(project.repo)} target="_blank" rel="noreferrer">
-            {project.repo}
-          </a>
-        )}
-        {project?.liveUrl != null ? (
-          <a href={project.liveUrl} target="_blank" rel="noreferrer">Live ↗</a>
-        ) : (
-          <span>Live не настроен</span>
-        )}
-        <a href={project?.chronicleUrl ?? CHRONICLE_URL} target="_blank" rel="noreferrer">
-          Хроника ↗
-        </a>
-      </div>
-
-      {manifestError !== null && (
-        <p className="project-error" role="alert">Манифест: {manifestError}</p>
-      )}
-      {issuesError !== null ? (
-        <p className="project-error" role="alert">Задачи: {issuesError}</p>
-      ) : tasks.length === 0 ? (
-        <p className="empty-state">Нет задач с меткой target:{alias}.</p>
-      ) : (
-        <ul className="task-list">
-          {tasks.map((task) => (
-            <TaskRow key={task.number} task={task} onCreateRepository={onCreateRepository} />
-          ))}
-        </ul>
-      )}
-    </section>
-  );
-}
-
-function TaskRow({
-  task,
-  onCreateRepository,
-}: {
-  task: DashboardTask;
-  onCreateRepository: (task: DashboardTask) => void;
-}) {
-  return (
-    <li className="task-item">
-      <div className="task-heading">
-        <a href={task.issueUrl} target="_blank" rel="noreferrer">#{task.number}</a>
-        <span className={`task-state state-${task.state}`}>{task.state}</span>
-      </div>
-      <p className="task-title">{task.title}</p>
-      <div className="task-meta">
-        <time dateTime={task.updatedAt}>обновлено {formatDate(task.updatedAt)}</time>
-        {task.prUrl !== null && (
-          <a href={task.prUrl} target="_blank" rel="noreferrer">PR #{task.prNumber}</a>
-        )}
-      </div>
-      {task.detailsError !== null && (
-        <p className="task-detail-error">PR и итог недоступны: {task.detailsError}</p>
-      )}
-      <div className="task-actions">
-        <button
-          type="button"
-          className="btn task-create-repository"
-          aria-label={`Создать репозиторий по задаче #${task.number}`}
-          onClick={() => onCreateRepository(task)}
-        >
-          Создать репозиторий
-        </button>
-      </div>
-    </li>
   );
 }
 

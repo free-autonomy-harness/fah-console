@@ -11,17 +11,22 @@ import { useSession } from './auth/useSession';
 import type { OAuthAppConfig, Session } from './auth/types';
 
 type View =
-  | { kind: 'loading' }
+  /**
+   * Консоль открыта всегда и по умолчанию: без сессии — гостевой режим с
+   * публичными данными, после входа — та же страница с операторскими
+   * возможностями. Отдельная «страница входа» — только по явному запросу.
+   */
+  | { kind: 'console' }
+  /** Страница входа по явному запросу гостя («Войти через GitHub»). */
   | { kind: 'login' }
   /** Возврат из GitHub с ?code=…&state=…: завершение Authorization Code Flow. */
   | { kind: 'callback'; config: OAuthAppConfig | null }
   /** Запасной повторный вход оператора через Device Flow (scope с repo). */
-  | { kind: 'device'; config: OAuthAppConfig | null; scope: string }
-  | { kind: 'console' };
+  | { kind: 'device'; config: OAuthAppConfig | null; scope: string };
 
 export function App() {
   const { session, signIn, signOut } = useSession();
-  const [view, setView] = useState<View>({ kind: 'loading' });
+  const [view, setView] = useState<View>({ kind: 'console' });
 
   useEffect(() => {
     // Возврат из GitHub продолжает вход даже при активной сессии: повторный
@@ -30,7 +35,11 @@ export function App() {
       setView({ kind: 'callback', config: resolveOAuthConfig() });
       return;
     }
-    setView(session !== null ? { kind: 'console' } : { kind: 'login' });
+    // По умолчанию — консоль: с сессией операторская, без — гостевая.
+    // Страница входа открывается только по явному действию пользователя.
+    setView((current) =>
+      current.kind === 'login' || current.kind === 'device' ? current : { kind: 'console' },
+    );
     // Сессия читается один раз при монтировании; дальнейшие переходы — по входу/выходу.
   }, [session]);
 
@@ -44,9 +53,13 @@ export function App() {
 
   const handleDeviceCancel = useCallback((): void => {
     // Device Flow остался только запасным вариантом повторного входа оператора:
-    // он начинается из консоли, поэтому отмена возвращает в консоль (или на вход).
-    setView(session !== null ? { kind: 'console' } : { kind: 'login' });
-  }, [session]);
+    // он начинается из консоли, поэтому отмена возвращает в гостевой/свою консоль.
+    setView({ kind: 'console' });
+  }, []);
+
+  const startLogin = useCallback((): void => {
+    setView({ kind: 'login' });
+  }, []);
 
   const startOperatorReauth = useCallback((): void => {
     const config = resolveOAuthConfig();
@@ -69,16 +82,10 @@ export function App() {
 
   const handleSignOut = useCallback((): void => {
     signOut();
-    setView({ kind: 'login' });
+    // После выхода — гостевая консоль, а не страница входа.
+    setView({ kind: 'console' });
   }, [signOut]);
 
-  if (view.kind === 'loading') {
-    return (
-      <main className="loading">
-        <h1>Загрузка…</h1>
-      </main>
-    );
-  }
   if (view.kind === 'callback') {
     return <OAuthCallbackPage config={view.config} onSuccess={handleCallbackSuccess} />;
   }
@@ -92,14 +99,16 @@ export function App() {
       />
     );
   }
-  if (view.kind === 'login' || session === null) {
-    return <LoginPage />;
+  if (view.kind === 'login') {
+    // Гость может передумать и вернуться к публичному просмотру без входа.
+    return <LoginPage onBack={() => setView({ kind: 'console' })} />;
   }
   return (
     <ConsolePage
-      key={session.userId}
+      key={session?.userId ?? 'guest'}
       session={session}
       onSignOut={handleSignOut}
+      onSignIn={startLogin}
       onOperatorReauth={startOperatorReauth}
     />
   );

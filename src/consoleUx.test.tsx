@@ -1,9 +1,22 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { MAIN_NAV_ITEMS, OPERATOR_SECTION_ANCHOR_ID, navItemById } from './consoleNav';
+import { MAIN_NAV_ITEMS, OPERATOR_SECTION_ANCHOR_ID, navItemById, visibleNavItems } from './consoleNav';
 import { StartNavigation } from './components/StartNavigation';
 import { TestUserResultsView } from './components/TestUserResults';
+import { GUEST_ACCESS, accessFor } from './access';
 import type { TestUserVerdictEntry } from './testUser';
+import type { Session } from './auth/types';
+
+const AUTHENTICATED_SESSION: Session = {
+  userId: 42,
+  login: 'e2e-operator',
+  name: 'E2E Operator',
+  avatarUrl: null,
+  accessToken: 'token',
+  scopes: 'read:user,public_repo,repo',
+  createdAt: '2026-12-11T00:00:00.000Z',
+};
+const AUTHENTICATED = accessFor(AUTHENTICATED_SESSION);
 
 /**
  * P6.5 в jsdom-независимом виде: React рендерится в статическую разметку
@@ -37,8 +50,41 @@ describe('P6.5: стартовый выбор основного сценари�
     expect(OPERATOR_SECTION_ANCHOR_ID).toBe('section-operator');
   });
 
+  it('гость видит только read-only пункты: обзор, прогоны, test-user; операторские скрыты', () => {
+    const visible = visibleNavItems(GUEST_ACCESS);
+    expect(visible.map((item) => item.id)).toEqual(['overview', 'runs', 'test-user-results']);
+    expect(visible.map((item) => item.id)).not.toContain('create-repository');
+    expect(visible.map((item) => item.id)).not.toContain('keys');
+  });
+
+  it('авторизованный пользователь видит все пять пунктов', () => {
+    expect(visibleNavItems(AUTHENTICATED).map((item) => item.id)).toEqual([
+      'overview',
+      'create-repository',
+      'keys',
+      'runs',
+      'test-user-results',
+    ]);
+  });
+
+  it('гостевая навигация: ни «Создать репозиторий», ни «Ключи», ни ссылки «Оператору»', () => {
+    const html = renderToStaticMarkup(
+      <StartNavigation value="overview" onSelect={() => undefined} access={GUEST_ACCESS} />,
+    );
+    expect(html).toContain('Обзор');
+    expect(html).toContain('Прогоны');
+    expect(html).toContain('Результаты test-user');
+    expect(html).not.toContain('Создать репозиторий');
+    expect(html).not.toContain('Ключи провайдера');
+    expect(html).not.toContain(`href="#${OPERATOR_SECTION_ANCHOR_ID}"`);
+    const radios = html.match(/type="radio"/g) ?? [];
+    expect(radios).toHaveLength(3);
+  });
+
   it('рендерит доступную radio-группу: один label-контрол на пункт, ровно один checked', () => {
-    const html = renderToStaticMarkup(<StartNavigation value="runs" onSelect={() => undefined} />);
+    const html = renderToStaticMarkup(
+      <StartNavigation value="runs" onSelect={() => undefined} access={AUTHENTICATED} />,
+    );
     expect(html).toContain('role="radiogroup"');
     expect(html).toContain('Что хотите сделать?');
     // Порядок пунктов в разметке совпадает с заявленным.
@@ -59,7 +105,9 @@ describe('P6.5: стартовый выбор основного сценари�
   });
 
   it('операторский раздел предлагается отдельной ссылкой вне основной группы', () => {
-    const html = renderToStaticMarkup(<StartNavigation value="overview" onSelect={() => undefined} />);
+    const html = renderToStaticMarkup(
+      <StartNavigation value="overview" onSelect={() => undefined} access={AUTHENTICATED} />,
+    );
     expect(html).toContain(`href="#${OPERATOR_SECTION_ANCHOR_ID}"`);
     expect(html).toContain('>Оператору<');
     const operatorAt = html.indexOf('Оператору<');

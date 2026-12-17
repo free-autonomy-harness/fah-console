@@ -1,5 +1,7 @@
 import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
+import type { AccessPolicy } from '../access';
+import { hasCapability } from '../access';
 import {
   createRepositoryTask,
   isRepositorySubmissionLocked,
@@ -15,6 +17,7 @@ import type { DashboardTask } from '../dashboard';
 import { CreateRepoStatusPanel } from './CreateRepoStatus';
 
 interface CreateRepositoryFormProps {
+  access: AccessPolicy;
   accessToken: string;
   sourceTask?: DashboardTask | null;
   onClose?: () => void;
@@ -34,6 +37,7 @@ type SubmissionState =
     };
 
 export function CreateRepositoryForm({
+  access,
   accessToken,
   sourceTask = null,
   onClose,
@@ -66,7 +70,7 @@ export function CreateRepositoryForm({
         template,
         description,
         sourceIssue: sourceTask?.number ?? null,
-      });
+      }, { access });
       if (result.ok) {
         setSubmission({ status: 'sent', ...result });
         // После успеха форма очищается и блокируется: второй issue не нужен.
@@ -80,6 +84,10 @@ export function CreateRepositoryForm({
       submitting.current = false;
     }
   };
+
+  // Доступ проверяется и здесь, и в createRepositoryTask: скрытие кнопки не
+  // является единственной защитой от submit/прямого вызова действия.
+  if (!hasCapability(access, 'createRepository')) return null;
 
   return (
     <section className="repository-card" aria-labelledby="create-repository-title">

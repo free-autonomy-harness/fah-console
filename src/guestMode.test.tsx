@@ -1,0 +1,157 @@
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import { GUEST_ACCESS, accessFor, requireCapability, AccessDeniedError } from './access';
+import { GUEST_ACCESS as EXPORTED_GUEST } from './access';
+import { createRepositoryTask } from './repositoryTasks';
+import { ProjectCard } from './components/DashboardProjects';
+import { ConsolePage } from './components/ConsolePage';
+import type { DashboardProjectResult } from './dashboard';
+import { App } from './App';
+import type { Session } from './auth/types';
+
+const SESSION: Session = {
+  userId: 42,
+  login: 'e2e-operator',
+  name: 'E2E Operator',
+  avatarUrl: null,
+  accessToken: 'token',
+  scopes: 'read:user,public_repo,repo',
+  createdAt: '2026-12-11T00:00:00.000Z',
+};
+const AUTHENTICATED = accessFor(SESSION);
+
+const projectResult: DashboardProjectResult = {
+  alias: 'fain',
+  project: {
+    alias: 'fain',
+    name: 'fain',
+    repo: 'free-autonomy-harness/fain',
+    liveUrl: 'https://free-autonomy-harness.github.io/fain/',
+    chronicleUrl: 'https://free-autonomy-harness.github.io/fah-chronicle/',
+  },
+  manifestError: null,
+  issuesError: null,
+  tasks: [
+    {
+      projectAlias: 'fain',
+      number: 42,
+      title: 'Задача на создание репо',
+      state: 'task',
+      issueUrl: 'https://github.com/free-autonomy-harness/fah-core/issues/42',
+      prUrl: null,
+      prNumber: null,
+      updatedAt: '2026-12-17T10:00:00.000Z',
+      closedAt: null,
+      summary: null,
+      detailsError: null,
+    },
+  ],
+};
+
+describe('гостевой режим: политика доступа', () => {
+  it('гость — deny-by-default: ни одна capability не выдаётся, даже новая в будущем', () => {
+    expect(GUEST_ACCESS.mode).toBe('guest');
+    expect(GUEST_ACCESS.userId).toBeNull();
+    expect(GUEST_ACCESS.capabilities.size).toBe(0);
+    expect(GUEST_ACCESS).toBe(EXPORTED_GUEST);
+    expect(() => requireCapability(GUEST_ACCESS, 'createRepository')).toThrow(AccessDeniedError);
+  });
+
+  it('сессия даёт полный набор capability', () => {
+    expect(AUTHENTICATED.mode).toBe('authenticated');
+    expect(AUTHENTICATED.userId).toBe(42);
+    expect(AUTHENTICATED.capabilities.has('createRepository')).toBe(true);
+    expect(AUTHENTICATED.capabilities.has('manageKeys')).toBe(true);
+  });
+
+  it('createRepositoryTask для гостя отклоняется до любого сетевого вызова', async () => {
+    const fetchSpy = vi.fn();
+    const result = await createRepositoryTask(
+      'guest-has-no-token',
+      { name: 'demo-repo', template: 'vite', description: 'Описание', sourceIssue: null },
+      { access: GUEST_ACCESS, fetchImpl: fetchSpy as unknown as typeof fetch },
+    );
+    expect(result).toMatchObject({ ok: false, kind: 'forbidden' });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('гостевой режим: карточки задач не содержат «Создать репозиторий»', () => {
+  it('гость: кнопки создания нет ни в одной карточке issue', () => {
+    const html = renderToStaticMarkup(
+      <ProjectCard result={projectResult} access={GUEST_ACCESS} onCreateRepository={() => undefined} />,
+    );
+    expect(html).not.toContain('Создать репозиторий');
+    expect(html).not.toContain('task-create-repository');
+    // Публичная информация при этом видна.
+    expect(html).toContain('#42');
+    expect(html).toContain('Задача на создание репо');
+  });
+
+  it('авторизованный пользователь: кнопка создания есть и привязана к задаче', () => {
+    const html = renderToStaticMarkup(
+      <ProjectCard result={projectResult} access={AUTHENTICATED} onCreateRepository={() => undefined} />,
+    );
+    expect(html).toContain('Создать репозиторий');
+    expect(html).toContain('Создать репозиторий по задаче #42');
+  });
+
+  it('авторизованный без обработчика (защита в глубину): кнопки нет', () => {
+    const html = renderToStaticMarkup(<ProjectCard result={projectResult} access={AUTHENTICATED} />);
+    expect(html).not.toContain('task-create-repository');
+  });
+});
+
+describe('гостевой режим: консоль', () => {
+  const guestHtml = renderToStaticMarkup(
+    <ConsolePage session={null} onSignOut={() => undefined} onSignIn={() => undefined} onOperatorReauth={() => undefined} />,
+  );
+
+  it('показывает гостевой баннер и кнопку входа справа сверху', () => {
+    expect(guestHtml).toContain('Гостевой режим');
+    expect(guestHtml).toContain('Войти через GitHub');
+    expect(guestHtml).toContain('>Гость<');
+    expect(guestHtml).not.toContain('>Выйти<');
+  });
+
+  it('не содержит операторских действий и приватных данных', () => {
+    expect(guestHtml).not.toContain('Создать репозиторий');
+    expect(guestHtml).not.toContain('Ключи провайдера');
+    expect(guestHtml).not.toContain('Ваши права');
+    expect(guestHtml).not.toContain('Оператору');
+    expect(guestHtml).not.toContain('Личная хроника');
+    expect(guestHtml).not.toContain('Создать репозиторий по задаче');
+  });
+
+  it('гость видит публичные разделы: обзор, прогоны, test-user', () => {
+    expect(guestHtml).toContain('Проекты и задачи FAH');
+    expect(guestHtml).toContain('Прогоны');
+    expect(guestHtml).toContain('Результаты test-user');
+    expect(guestHtml).toContain('публичн');
+  });
+
+  it('авторизованный видит операторские действия и выход', () => {
+    const html = renderToStaticMarkup(
+      <ConsolePage
+        session={SESSION}
+        onSignOut={() => undefined}
+        onSignIn={() => undefined}
+        onOperatorReauth={() => undefined}
+      />,
+    );
+    expect(html).toContain('Выйти');
+    expect(html).toContain('Ваши права');
+    expect(html).toContain('Создать репозиторий');
+    expect(html).toContain('Ключи провайдера');
+    expect(html).toContain('Личная хроника');
+    expect(html).not.toContain('Гостевой режим');
+  });
+});
+
+describe('гостевой режим: App по умолчанию открывает консоль, а не логин', () => {
+  it('без сессии рендерится гостевая консоль', () => {
+    const html = renderToStaticMarkup(<App />);
+    expect(html).toContain('Гостевой режим');
+    expect(html).toContain('Проекты и задачи FAH');
+  });
+});
