@@ -1,0 +1,86 @@
+/* Статическое звёздное небо консоли: тёмный космический фон вместо прежнего
+   пейзажа с Биг-Беном (владелец: «замени этот фон на звёзды»). Звёзды — слои
+   обычных radial-gradient тайлов; анимации нет, небо статично.
+
+   Подключается после styles.css: переопределяет его фоновые правила и
+   тёмную палитру переменных, не редактируя сам styles.css. */
+
+:root {
+  color-scheme: dark;
+  --space-bg: #05060a;
+  --space-mint: #5ef2c8;
+  /* Небо всегда тёмное, поэтому текст и поверхности переводим в тёмную тему
+     даже при светлой системной схеме: иначе тёмный текст потерялся бы на
+     звёздном фоне. */
+  --page-text: #edf2eb;
+  --panel-surface: rgba(13, 19, 24, 0.86);
+  --subtle-surface: rgba(13, 19, 24, 0.72);
+  --input-surface: rgba(8, 13, 17, 0.82);
+}
+
+html {
+  background: var(--space-bg);
+}
+
+body {
+  color: var(--page-text);
+  background-color: var(--space-bg);
+  /* Слои: сначала крупные яркие звёзды, затем средние, затем мелкая пыль.
+     Позиция точки задаётся внутри тайла, а background-size задаёт период
+     повтора у каждого слоя свой — рисунок не выглядит регулярной сеткой. */
+  background-image:
+    radial-gradient(2px 2px at 30px 70px, #ffffff 50%, transparent 51%),
+    radial-gradient(2px 2px at 210px 160px, #e6f2ff 50%, transparent 51%),
+    radial-gradient(2px 2px at 130px 330px, #ffffff 50%, transparent 51%),
+    radial-gradient(1.5px 1.5px at 80px 200px, rgba(255, 255, 255, 0.8) 50%, transparent 51%),
+    radial-gradient(1.5px 1.5px at 240px 40px, rgba(206, 228, 255, 0.85) 50%, transparent 51%),
+    radial-gradient(1.5px 1.5px at 300px 260px, rgba(255, 255, 255, 0.75) 50%, transparent 51%),
+    radial-gradient(1.5px 1.5px at 40px 300px, rgba(220, 236, 255, 0.8) 50%, transparent 51%),
+    radial-gradient(1px 1px at 20px 20px, rgba(255, 255, 255, 0.5) 50%, transparent 51%),
+    radial-gradient(1px 1px at 120px 90px, rgba(255, 255, 255, 0.45) 50%, transparent 51%),
+    radial-gradient(1px 1px at 180px 180px, rgba(200, 225, 255, 0.5) 50%, transparent 51%),
+    radial-gradient(1px 1px at 260px 120px, rgba(255, 255, 255, 0.4) 50%, transparent 51%),
+    radial-gradient(1px 1px at 60px 260px, rgba(255, 255, 255, 0.5) 50%, transparent 51%);
+  background-size:
+    480px 480px,
+    440px 440px,
+    520px 520px,
+    320px 320px,
+    360px 360px,
+    300px 300px,
+    340px 340px,
+    180px 180px,
+    200px 200px,
+    220px 220px,
+    240px 240px,
+    260px 260px;
+  background-repeat: repeat;
+  /* Небо закреплено за вьюпортом: контент прокручивается поверх звёзд. */
+  background-attachment: fixed;
+}
+
+/* Логотип консоли: мятный контур на тёмном фоне.
+   Новые классы (.console-brand/.console-logo/.login-logo) живут только здесь,
+   существующие классы styles.css не переиспользуются. */
+.console-brand {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+}
+
+.console-logo {
+  flex: none;
+  width: 3rem;
+  height: 3rem;
+  border-radius: 0.75rem;
+  box-shadow: 0 0 1.5rem rgba(94, 242, 200, 0.18);
+}
+
+.login-logo {
+  display: block;
+  width: 4rem;
+  height: 4rem;
+  margin-bottom: 0.75rem;
+  border-radius: 1rem;
+  box-shadow: 0 0 1.5rem rgba(94, 242, 200, 0.18);
+}

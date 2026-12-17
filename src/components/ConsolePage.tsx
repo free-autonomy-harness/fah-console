@@ -130,9 +130,18 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: 
   return (
     <main className="console">
       <header className="console-header">
-        <div>
-          <p className="eyebrow">Free Autonomy Harness</p>
-          <h1>{APP_NAME}</h1>
+        <div className="console-brand">
+          <img
+            className="console-logo"
+            src={`${BASE_PATH}logo.svg`}
+            alt=""
+            width={48}
+            height={48}
+          />
+          <div>
+            <p className="eyebrow">Free Autonomy Harness</p>
+            <h1>{APP_NAME}</h1>
+          </div>
         </div>
         <div className="user-box">
           {session === null ? (
