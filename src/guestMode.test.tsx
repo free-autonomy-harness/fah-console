@@ -54,6 +54,7 @@ describe('гостевой режим: политика доступа', () => {
     expect(GUEST_ACCESS.userId).toBeNull();
     expect(GUEST_ACCESS.capabilities.size).toBe(0);
     expect(GUEST_ACCESS).toBe(EXPORTED_GUEST);
+    expect(accessFor(null)).toBe(GUEST_ACCESS);
     expect(() => requireCapability(GUEST_ACCESS, 'createRepository')).toThrow(AccessDeniedError);
   });
 
@@ -100,6 +101,40 @@ describe('гостевой режим: карточки задач не соде
     const html = renderToStaticMarkup(<ProjectCard result={projectResult} access={AUTHENTICATED} />);
     expect(html).not.toContain('task-create-repository');
   });
+
+  it('гость: 0 кнопок «Создать репозиторий» сразу на нескольких issue-карточках', () => {
+    const secondProject: DashboardProjectResult = {
+      ...projectResult,
+      alias: 'fah-core',
+      project: {
+        alias: 'fah-core',
+        name: 'fah-core',
+        repo: 'free-autonomy-harness/fah-core',
+        liveUrl: null,
+        chronicleUrl: 'https://free-autonomy-harness.github.io/fah-chronicle/',
+      },
+      tasks: [
+        ...projectResult.tasks,
+        {
+          ...projectResult.tasks[0],
+          projectAlias: 'fah-core',
+          number: 99,
+          title: 'Вторая публичная задача',
+          issueUrl: 'https://github.com/free-autonomy-harness/fah-core/issues/99',
+        },
+      ],
+    };
+    const html = renderToStaticMarkup(
+      <div>
+        <ProjectCard result={projectResult} access={GUEST_ACCESS} onCreateRepository={() => undefined} />
+        <ProjectCard result={secondProject} access={GUEST_ACCESS} onCreateRepository={() => undefined} />
+      </div>,
+    );
+    expect(html.match(/Создать репозиторий/g)).toBeNull();
+    expect(html.match(/task-create-repository/g)).toBeNull();
+    expect(html).toContain('#42');
+    expect(html).toContain('#99');
+  });
 });
 
 describe('гостевой режим: консоль', () => {
@@ -112,6 +147,14 @@ describe('гостевой режим: консоль', () => {
     expect(guestHtml).toContain('Войти через GitHub');
     expect(guestHtml).toContain('>Гость<');
     expect(guestHtml).not.toContain('>Выйти<');
+    const headerMatch = guestHtml.match(/<header class="console-header">[\s\S]*?<\/header>/);
+    expect(headerMatch).not.toBeNull();
+    const headerHtml = headerMatch![0];
+    expect(headerHtml).toContain('class="user-box"');
+    expect(headerHtml).toContain('Войти через GitHub');
+    expect(headerHtml).toContain('>Гость<');
+    expect(headerHtml).not.toContain('class="avatar"');
+    expect(headerHtml).not.toContain('class="user-login"');
   });
 
   it('не содержит операторских действий и приватных данных', () => {
