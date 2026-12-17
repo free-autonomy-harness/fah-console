@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   AUDIT_COMMENT_MARKER,
-  AUDIT_ISSUE_NUMBER,
   CORE_REPO,
   FALLBACK_INPUT_SCHEMAS,
   RETRY_COMMENT_BODY,
@@ -29,6 +28,7 @@ import {
   writeAuditEntry,
 } from './runs';
 import type { ResolvedWorkflow } from './runs';
+import { CORE_REPO as CANON_CORE_REPO, KEY_AUDIT_ISSUE_NUMBER } from './config';
 
 function json(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -61,7 +61,7 @@ function runPayload(overrides: Record<string, unknown> = {}): Record<string, unk
     status: 'completed',
     conclusion: 'success',
     display_title: 'console #66',
-    html_url: 'https://github.com/free-autonomy-harness/fah-core/actions/runs/9001',
+    html_url: `https://github.com/${CORE_REPO}/actions/runs/9001`,
     created_at: '2026-12-11T10:00:00Z',
     event: 'workflow_dispatch',
     ...overrides,
@@ -303,7 +303,7 @@ describe('buildAuditComment', () => {
       repo: CORE_REPO,
       issue: 66,
       target: 'console',
-      link: 'https://github.com/free-autonomy-harness/fah-core/actions/workflows/dispatch.yml',
+      link: `https://github.com/${CORE_REPO}/actions/workflows/dispatch.yml`,
       at: '2026-12-11T20:00:00.000Z',
     });
     expect(body.startsWith(`${AUDIT_COMMENT_MARKER} `)).toBe(true);
@@ -455,17 +455,17 @@ describe('postIssueComment', () => {
     expect(result).toMatchObject({ ok: false, kind: 'response' });
   });
 
-  it('audit-запись уходит в issue #15 с маркером и без токена', async () => {
+  it('audit-запись уходит в канонический audit-issue с маркером и без токена', async () => {
     const bodies: string[] = [];
     const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       expect(String(input)).toBe(
-        `https://api.github.com/repos/${CORE_REPO}/issues/${AUDIT_ISSUE_NUMBER}/comments`,
+        `https://api.github.com/repos/${CANON_CORE_REPO}/issues/${KEY_AUDIT_ISSUE_NUMBER}/comments`,
       );
       const body = JSON.parse(String(init?.body)).body as string;
       bodies.push(body);
       expect(new Headers(init?.headers).get('authorization')).toBe('Bearer secret-token');
       expect(body).not.toContain('secret-token');
-      return json({ html_url: `https://github.com/${CORE_REPO}/issues/${AUDIT_ISSUE_NUMBER}#issuecomment-7` }, 201);
+      return json({ html_url: `https://github.com/${CANON_CORE_REPO}/issues/${KEY_AUDIT_ISSUE_NUMBER}#issuecomment-7` }, 201);
     });
     const result = await writeAuditEntry(
       'secret-token',
@@ -528,7 +528,7 @@ describe('loadWorkflowCatalog', () => {
     return async (input: RequestInfo | URL) => {
       const url = new URL(String(input));
       if (url.pathname === `/repos/${CORE_REPO}/contents/targets/core.yml`) {
-        return text('alias: core\nrepo: free-autonomy-harness/fah-core\n');
+        return text(`alias: core\nrepo: ${CORE_REPO}\n`);
       }
       if (url.pathname === `/repos/${CORE_REPO}/contents/targets/work.yml`) {
         if (options.workManifest === undefined) return text('missing', 404);
