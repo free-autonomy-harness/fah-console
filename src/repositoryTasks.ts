@@ -1,5 +1,6 @@
 import type { AccessPolicy } from './access';
 import { requireCapability } from './access';
+import { CORE_REPO } from './config';
 
 /**
  * Slug имени нового репозитория — зеркало AUTO_SLUG_RE из core/scripts/dispatch.py:
@@ -12,7 +13,7 @@ export const REPOSITORY_TEMPLATES = ['vite'] as const;
 export const MAX_REPOSITORY_NAME_LENGTH = 31;
 export const MAX_REPOSITORY_DESCRIPTION_LENGTH = 280;
 
-const CREATE_ISSUE_URL = 'https://api.github.com/repos/free-autonomy-harness/fah-core/issues';
+const CREATE_ISSUE_URL = `https://api.github.com/repos/${CORE_REPO}/issues`;
 const FUTURE_REPOSITORY_URL = 'https://github.com/free-autonomy-harness/';
 
 export type RepositoryTemplate = (typeof REPOSITORY_TEMPLATES)[number];
