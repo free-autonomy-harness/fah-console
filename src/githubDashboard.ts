@@ -117,9 +117,13 @@ export function parseTargetAliases(payload: unknown): string[] {
   return [...aliases].sort((left, right) => left.localeCompare(right));
 }
 
-/** Только GET: токен существующей OAuth-сессии уходит лишь в Authorization header. */
+/**
+ * Только GET. Токен существующей OAuth-сессии уходит лишь в Authorization header;
+ * `null` — гостевой режим: запросы идут без Authorization к публичным данным
+ * GitHub (лимит 60 запросов/час на IP, для приватных репозиториев вернётся 404).
+ */
 export async function loadDashboard(
-  accessToken: string,
+  accessToken: string | null,
   options: LoadDashboardOptions = {},
 ): Promise<DashboardProjectResult[]> {
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -161,7 +165,7 @@ export async function loadDashboard(
 
 /** Листинг каталога targets в fah-core: единственный источник алиасов. */
 async function listTargetAliases(
-  accessToken: string,
+  accessToken: string | null,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
 ): Promise<string[]> {
@@ -176,7 +180,7 @@ async function listTargetAliases(
 
 async function loadManifest(
   alias: string,
-  accessToken: string,
+  accessToken: string | null,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
 ) {
@@ -192,7 +196,7 @@ async function loadManifest(
 
 async function loadTasks(
   alias: string,
-  accessToken: string,
+  accessToken: string | null,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
   commentsQueue: <T>(task: () => Promise<T>) => Promise<T>,
@@ -249,7 +253,7 @@ async function loadTasks(
 
 async function loadComments(
   issueNumber: number,
-  accessToken: string,
+  accessToken: string | null,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
 ): Promise<unknown[]> {
@@ -271,7 +275,7 @@ async function loadComments(
 
 async function requestJson(
   url: string,
-  accessToken: string,
+  accessToken: string | null,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
 ): Promise<unknown> {
@@ -294,7 +298,7 @@ async function requestJson(
 
 async function requestText(
   url: string,
-  accessToken: string,
+  accessToken: string | null,
   accept: string,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
@@ -317,7 +321,7 @@ function errorDetail(cause: unknown): string {
 
 async function request(
   url: string,
-  accessToken: string,
+  accessToken: string | null,
   accept: string,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
@@ -328,7 +332,7 @@ async function request(
     response = await fetchImpl(url, {
       method: 'GET',
       headers: {
-        Authorization: `Bearer ${accessToken}`,
+        ...(accessToken !== null ? { Authorization: `Bearer ${accessToken}` } : {}),
         Accept: accept,
         'X-GitHub-Api-Version': '2022-11-28',
       },

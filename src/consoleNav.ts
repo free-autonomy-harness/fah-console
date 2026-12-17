@@ -9,6 +9,9 @@
  * focus и клик по всей карточке работают без самодельного JS.
  */
 
+import type { AccessPolicy, ConsoleCapability } from './access';
+import { hasCapability } from './access';
+
 export type ConsoleSectionId =
   | 'overview'
   | 'create-repository'
@@ -62,6 +65,28 @@ export const MAIN_NAV_ITEMS: readonly ConsoleNavItem[] = [
 
 /** Якорь отдельного операторского раздела (вне радиогруппы основных действий). */
 export const OPERATOR_SECTION_ANCHOR_ID = 'section-operator';
+
+/**
+ * Какая capability открывает пункт навигации; null — пункт публичный
+ * (доступен и гостю, только чтение). Операторские сценарии скрыты по
+ * роли, а не «серые»: гость вообще не видит, что они существуют как
+ * действие.
+ */
+const NAV_ITEM_CAPABILITY: Record<ConsoleSectionId, ConsoleCapability | null> = {
+  overview: null,
+  'create-repository': 'createRepository',
+  keys: 'manageKeys',
+  runs: null,
+  'test-user-results': null,
+};
+
+/** Пункты стартового выбора, доступные этому режиму доступа. */
+export function visibleNavItems(access: AccessPolicy): readonly ConsoleNavItem[] {
+  return MAIN_NAV_ITEMS.filter((item) => {
+    const capability = NAV_ITEM_CAPABILITY[item.id];
+    return capability === null || hasCapability(access, capability);
+  });
+}
 
 export function navItemById(id: ConsoleSectionId): ConsoleNavItem {
   const item = MAIN_NAV_ITEMS.find((candidate) => candidate.id === id);

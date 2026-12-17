@@ -51,7 +51,8 @@ interface RunsContext {
 }
 
 interface RunsSectionProps {
-  session: Session;
+  /** null — гость: только публичная история прогонов, без операторских действий. */
+  session: Session | null;
 }
 
 /**
@@ -60,6 +61,7 @@ interface RunsSectionProps {
  * ошибки GitHub показываются явно и не затрагивают остальной дашборд.
  */
 export function RunsSection({ session }: RunsSectionProps) {
+  const accessToken = session?.accessToken ?? null;
   const [context, setContext] = useState<RunsContext | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -76,24 +78,29 @@ export function RunsSection({ session }: RunsSectionProps) {
       setLoading(true);
       setLoadError(null);
       try {
-        const catalog = await loadWorkflowCatalog(session.accessToken, { signal });
+        // Гость: токен null — читательские вызовы идут без Authorization к
+        // публичным данным; мутирующие действия скрыты, isOperator=false.
+        const catalog = await loadWorkflowCatalog(accessToken, { signal });
         if (signal.aborted) return;
         // Права проверяются по каждому репозиторию workflow отдельно:
         // test-user живёт в fah-work и требует push именно там.
         const operator = await loadOperatorStatus(
-          session.accessToken,
+          accessToken,
           operatorRepos(catalog.workflows),
           { signal },
         );
         const [history, schemaEntries] = await Promise.all([
-          loadRunsHistory(session.accessToken, catalog.workflows, { signal }),
-          Promise.all(
-            DISPATCHABLE_WORKFLOW_KEYS.map(async (key): Promise<[DispatchableWorkflowKey, InputsSchemaResult | null]> => {
-              const resolved = catalog.workflows.find((workflow) => workflow.key === key);
-              if (resolved === undefined) return [key, null];
-              return [key, await loadWorkflowInputsSchema(session.accessToken, resolved, { signal })];
-            }),
-          ),
+          loadRunsHistory(accessToken, catalog.workflows, { signal }),
+          // Гостю формы запуска не нужны: схемы workflow не запрашиваем.
+          accessToken === null
+            ? Promise.resolve([] as Array<[DispatchableWorkflowKey, InputsSchemaResult | null]>)
+            : Promise.all(
+                DISPATCHABLE_WORKFLOW_KEYS.map(async (key): Promise<[DispatchableWorkflowKey, InputsSchemaResult | null]> => {
+                  const resolved = catalog.workflows.find((workflow) => workflow.key === key);
+                  if (resolved === undefined) return [key, null];
+                  return [key, await loadWorkflowInputsSchema(accessToken, resolved, { signal })];
+                }),
+              ),
         ]);
         if (signal.aborted) return;
         const schemas: Partial<Record<DispatchableWorkflowKey, InputsSchemaResult>> = {};
@@ -115,7 +122,7 @@ export function RunsSection({ session }: RunsSectionProps) {
         if (!signal.aborted) setLoading(false);
       }
     },
-    [session.accessToken],
+    [accessToken],
   );
 
   useEffect(() => {
@@ -156,6 +163,9 @@ export function RunsSection({ session }: RunsSectionProps) {
     okMessage: string,
     entry: Parameters<typeof writeAuditEntry>[1],
   ): Promise<void> => {
+    // auditAndFinish вызывается только после успешных действий, которые
+    // сами требуют сессию; гостю сюда путь закрыт.
+    if (session === null) return;
     const audit = await writeAuditEntry(session.accessToken, entry);
     if (audit.ok) {
       setActionInfo(`${okMessage} Audit-запись добавлена в issue #15.`);
@@ -181,6 +191,10 @@ export function RunsSection({ session }: RunsSectionProps) {
     if (busy !== null || context === null) return;
     const entry = dispatchable.find((item) => item.key === selectedKey);
     if (entry === undefined) return;
+    if (session === null) {
+      setActionError('Войдите через GitHub, чтобы запускать workflow.');
+      return;
+    }
     if (!canOperateRepo(context.operator, entry.workflow.repo)) {
       setActionError(
         `Нет push-доступа к ${entry.workflow.repo}: запуск «${entry.workflow.name}» недоступен.`,
@@ -219,6 +233,10 @@ export function RunsSection({ session }: RunsSectionProps) {
 
   const handleCancel = async (run: RunRecord): Promise<void> => {
     if (busy !== null) return;
+    if (session === null) {
+      setActionError('Войдите через GitHub, чтобы отменить прогон.');
+      return;
+    }
     if (!canOperateRepo(context?.operator ?? null, run.repo)) {
       setActionError(`Нет push-доступа к ${run.repo}: отмена прогона недоступна.`);
       return;
@@ -248,6 +266,10 @@ export function RunsSection({ session }: RunsSectionProps) {
 
   const handleRetry = async (run: RunRecord): Promise<void> => {
     if (busy !== null) return;
+    if (session === null) {
+      setActionError('Войдите через GitHub, чтобы отправить retry.');
+      return;
+    }
     if (run.issue === null) {
       setActionError(`У прогона ${run.id} не распознан номер задачи: retry-комментарий некуда писать.`);
       return;
@@ -304,14 +326,26 @@ export function RunsSection({ session }: RunsSectionProps) {
       </div>
 
       <p className="runs-intro">
-        История последних {RUNS_HISTORY_LIMIT} прогонов{' '}
-        <code>{WORKFLOW_NAMES.dispatch}</code>, <code>{WORKFLOW_NAMES.publish}</code> и{' '}
-        <code>{WORKFLOW_NAMES.agent}</code>. Ручной запуск, отмена и retry выполняются
-        существующими workflow и комментариями через ваш OAuth-токен; каждое действие
-        фиксируется в{' '}
-        <a href={AUDIT_ISSUE_URL} target="_blank" rel="noreferrer">
-          audit-дневнике #{AUDIT_ISSUE_NUMBER}
-        </a>.
+        {session === null ? (
+          <>
+            Публичная история последних {RUNS_HISTORY_LIMIT} прогонов{' '}
+            <code>{WORKFLOW_NAMES.dispatch}</code>, <code>{WORKFLOW_NAMES.publish}</code> и{' '}
+            <code>{WORKFLOW_NAMES.agent}</code>. Операторские действия (запуск, отмена,
+            retry) скрыты: войдите через GitHub, чтобы получить доступ.
+          </>
+        ) : (
+          <>
+            История последних {RUNS_HISTORY_LIMIT} прогонов{' '}
+            <code>{WORKFLOW_NAMES.dispatch}</code>, <code>{WORKFLOW_NAMES.publish}</code> и{' '}
+            <code>{WORKFLOW_NAMES.agent}</code>. Ручной запуск, отмена и retry выполняются
+            существующими workflow и комментариями через ваш OAuth-токен; каждое действие
+            фиксируется в{' '}
+            <a href={AUDIT_ISSUE_URL} target="_blank" rel="noreferrer">
+              audit-дневнике #{AUDIT_ISSUE_NUMBER}
+            </a>
+            .
+          </>
+        )}
       </p>
 
       {loading && <p className="runs-loading" role="status">Загружаем каталог workflow и историю прогонов…</p>}

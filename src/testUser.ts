@@ -339,7 +339,7 @@ function mapRun(run: RunRecord): TestUserRunEntry {
  * Ошибка одного источника — warning; ошибка обоих — ok:false.
  */
 export async function loadTestUserResults(
-  accessToken: string,
+  accessToken: string | null,
   options: TestUserRequestOptions = {},
 ): Promise<TestUserLoadResult> {
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -431,7 +431,7 @@ export async function loadTestUserResults(
 }
 
 async function enrichVerdicts(
-  accessToken: string,
+  accessToken: string | null,
   verdicts: TestUserVerdictEntry[],
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
@@ -520,7 +520,7 @@ function dedupeComments(comments: unknown[]): unknown[] {
  * чтение с первой страницы в пределах maxPages.
  */
 async function fetchAllComments(
-  accessToken: string,
+  accessToken: string | null,
   repo: string,
   issueNumber: number,
   maxPages: number,
@@ -569,7 +569,7 @@ async function fetchAllComments(
 
 /** Число комментариев из карточки issue; null при любой недоступности пробы. */
 async function probeIssueCommentCount(
-  accessToken: string,
+  accessToken: string | null,
   repo: string,
   issueNumber: number,
   fetchImpl: typeof fetch,
@@ -593,7 +593,7 @@ async function probeIssueCommentCount(
 
 async function requestJson(
   url: string,
-  accessToken: string,
+  accessToken: string | null,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
 ): Promise<unknown> {
@@ -602,7 +602,7 @@ async function requestJson(
 
 async function requestJsonWithLink(
   url: string,
-  accessToken: string,
+  accessToken: string | null,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
 ): Promise<{ payload: unknown; link: string | null }> {
@@ -612,7 +612,7 @@ async function requestJsonWithLink(
     response = await fetchImpl(url, {
       method: 'GET',
       headers: {
-        Authorization: `Bearer ${accessToken}`,
+        ...(accessToken !== null ? { Authorization: `Bearer ${accessToken}` } : {}),
         Accept: 'application/vnd.github+json',
         'X-GitHub-Api-Version': '2022-11-28',
       },

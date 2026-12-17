@@ -195,6 +195,32 @@ textarea {
   gap: 0.6rem;
 }
 
+.guest-badge {
+  border: 1px solid currentcolor;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding: 0.2rem 0.7rem;
+  opacity: 0.85;
+}
+
+.guest-banner {
+  background: var(--subtle-surface, rgba(255, 255, 255, 0.06));
+  border: 1px solid rgba(127, 127, 127, 0.35);
+  border-radius: 0.75rem;
+  margin: 0 0 1rem;
+  padding: 0.7rem 1rem;
+}
+
+.guest-banner .btn-link {
+  font-weight: 600;
+}
+
+.login-back {
+  margin: 0 0 1rem;
+}
+
 .avatar {
   border-radius: 50%;
 }

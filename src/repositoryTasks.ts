@@ -1,3 +1,6 @@
+import type { AccessPolicy } from './access';
+import { requireCapability } from './access';
+
 /**
  * Slug имени нового репозитория — зеркало AUTO_SLUG_RE из core/scripts/dispatch.py:
  * произвольное имя без обязательного префикса `harness-`/`fah-` (build_repo_name
@@ -61,7 +64,7 @@ export type CreateRepositoryTaskResult =
     }
   | {
       ok: false;
-      kind: 'validation' | 'github' | 'network' | 'response';
+      kind: 'forbidden' | 'validation' | 'github' | 'network' | 'response';
       message: string;
       status?: number;
       fieldErrors?: RepositoryTaskValidationErrors;
@@ -70,6 +73,8 @@ export type CreateRepositoryTaskResult =
 export interface CreateRepositoryTaskOptions {
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
+  /** Контекст доступа вызывающего UI; гость отсекается до любой сети. */
+  access?: AccessPolicy;
 }
 
 export function validateRepositoryName(name: string): string | null {
@@ -137,6 +142,17 @@ export async function createRepositoryTask(
   draft: RepositoryTaskDraft,
   options: CreateRepositoryTaskOptions = {},
 ): Promise<CreateRepositoryTaskResult> {
+  if (options.access !== undefined) {
+    try {
+      requireCapability(options.access, 'createRepository');
+    } catch (cause) {
+      return {
+        ok: false,
+        kind: 'forbidden',
+        message: cause instanceof Error ? cause.message : 'Гостю создание репозитория недоступно.',
+      };
+    }
+  }
   const fieldErrors = validateRepositoryTask(draft);
   const firstError = fieldErrors.name ?? fieldErrors.template ?? fieldErrors.description;
   if (firstError !== undefined) {

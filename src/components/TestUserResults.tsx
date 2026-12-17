@@ -197,10 +197,12 @@ function TestUserReady({ result }: { result: Extract<TestUserLoadResult, { ok: t
 }
 
 interface TestUserResultsProps {
-  session: Session;
+  /** null — гость: только публичные данные дневника и прогонов, без токена. */
+  session: Session | null;
 }
 
 export function TestUserResults({ session }: TestUserResultsProps) {
+  const accessToken = session?.accessToken ?? null;
   const [view, setView] = useState<TestUserViewState>({ phase: 'loading' });
   const [nonce, setNonce] = useState(0);
   const controllerRef = useRef<AbortController | null>(null);
@@ -209,7 +211,7 @@ export function TestUserResults({ session }: TestUserResultsProps) {
     async (signal: AbortSignal): Promise<void> => {
       setView({ phase: 'loading' });
       try {
-        const result = await loadTestUserResults(session.accessToken, { signal });
+        const result = await loadTestUserResults(accessToken, { signal });
         if (signal.aborted) return;
         setView(
           result.ok
@@ -224,7 +226,7 @@ export function TestUserResults({ session }: TestUserResultsProps) {
         });
       }
     },
-    [session.accessToken],
+    [accessToken],
   );
 
   useEffect(() => {
