@@ -690,7 +690,9 @@ test('фон: статическое звёздное небо вместо пе
       };
     });
     expect(initial.backgroundColor).toBe('rgb(5, 6, 10)');
-    expect(initial.starLayers).toBeGreaterThanOrEqual(3);
+    // Ровно 12 слоёв, как в src/space.css: порог «>= 3» пропустил бы
+    // молчаливую потерю слоёв при будущей правке фона.
+    expect(initial.starLayers).toBe(12);
     expect(initial.allRepeated).toBe(true);
     expect(initial.allFixed).toBe(true);
     // Небо статично: у фона нет анимации.
