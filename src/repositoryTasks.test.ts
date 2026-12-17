@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { CORE_REPO } from './config';
 import {
   buildCreateRepoIssue,
   createRepositoryTask,
@@ -25,7 +26,7 @@ function jsonResponse(payload: unknown, status = 201): Response {
 function createdIssue(number = 101): Record<string, unknown> {
   return {
     number,
-    html_url: `https://github.com/free-autonomy-harness/fah-core/issues/${number}`,
+    html_url: `https://github.com/${CORE_REPO}/issues/${number}`,
   };
 }
 
@@ -126,13 +127,13 @@ describe('createRepositoryTask', () => {
     expect(result).toEqual({
       ok: true,
       issueNumber: 101,
-      issueUrl: 'https://github.com/free-autonomy-harness/fah-core/issues/101',
+      issueUrl: `https://github.com/${CORE_REPO}/issues/101`,
       repositoryName: 'shop-front-2',
       repositoryUrl: 'https://github.com/free-autonomy-harness/shop-front-2',
     });
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     const [url, init] = fetchImpl.mock.calls[0] ?? [];
-    expect(String(url)).toBe('https://api.github.com/repos/free-autonomy-harness/fah-core/issues');
+    expect(String(url)).toBe(`https://api.github.com/repos/${CORE_REPO}/issues`);
     expect(init?.method).toBe('POST');
     expect(new Headers(init?.headers).get('authorization')).toBe('Bearer oauth-user-token');
     expect(String(url)).not.toContain('oauth-user-token');
