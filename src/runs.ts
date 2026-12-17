@@ -11,14 +11,15 @@
  */
 
 import { parseTargetManifest } from './dashboard';
+import { CORE_REPO, KEY_AUDIT_ISSUE_NUMBER } from './config';
 
 const GITHUB_API_URL = 'https://api.github.com';
 
 /** Репозиторий задач harness: issues, retry-комментарии и audit-дневник. */
-export const CORE_REPO = 'free-autonomy-harness/fah-core';
+export { CORE_REPO };
 
 /** Audit-дневник harness (issue, в который консоль пишет каждое действие). */
-export const AUDIT_ISSUE_NUMBER = 15;
+export const AUDIT_ISSUE_NUMBER = KEY_AUDIT_ISSUE_NUMBER;
 
 /** Команда retry: комментарий к задаче запускает существующий контур харнеса. */
 export const RETRY_COMMENT_BODY = '/harness retry';

@@ -484,6 +484,11 @@ textarea {
   margin: 0.75rem 0 0;
 }
 
+.repository-status-unknown {
+  padding-left: 0.75rem;
+  border-left: 3px solid rgba(127, 127, 127, 0.55);
+}
+
 .repository-status-note {
   font-size: 0.85rem;
   opacity: 0.75;

@@ -14,6 +14,7 @@ import type {
   RepositoryTemplate,
 } from '../repositoryTasks';
 import type { DashboardTask } from '../dashboard';
+import { CORE_REPO } from '../config';
 import { CreateRepoStatusPanel } from './CreateRepoStatus';
 
 interface CreateRepositoryFormProps {
@@ -111,7 +112,7 @@ export function CreateRepositoryForm({
         </p>
       )}
       <p className="repository-intro">
-        Консоль создаёт issue в <code>free-autonomy-harness/fah-core</code>.
+        Консоль создаёт issue в <code>{CORE_REPO}</code>.
         Дальше его разбирает triage харнеса: он вешает labels и запускает задачу,
         а репозиторий создаёт доверенный workflow <code>manage/repo-new</code>.
         Текст <code>create_repo</code> в теле — только маркер для triage;
