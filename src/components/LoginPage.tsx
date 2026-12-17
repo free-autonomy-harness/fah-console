@@ -78,7 +78,17 @@ export function LoginPage({ onBack }: LoginPageProps) {
           </button>
         </p>
       )}
-      <img className="login-logo" src={`${BASE_PATH}logo.svg`} alt="" width={64} height={64} />
+      <img
+        className="login-logo"
+        src={`${BASE_PATH}logo.png`}
+        onError={(event) => {
+          event.currentTarget.onerror = null;
+          event.currentTarget.src = `${BASE_PATH}logo.svg`;
+        }}
+        alt=""
+        width={64}
+        height={64}
+      />
       <h1>Вход в консоль</h1>
       <p className="login-lead">
         Вход через GitHub без паролей: консоль перенаправит вас на
