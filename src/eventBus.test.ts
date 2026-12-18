@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  EVENT_FEED_SCHEMA,
   fetchEventFeed,
   fetchModuleRegistry,
   latestEvents,
@@ -124,6 +125,135 @@ describe('parseEventFeed', () => {
   });
 });
 
+describe('fah-event/v1 consumer contract (T103)', () => {
+  const canonicalLine = (overrides: Record<string, unknown> = {}): string =>
+    JSON.stringify({ schema: EVENT_FEED_SCHEMA, type: 'task.done', title: 'Каноническое событие', ...overrides });
+
+  it('canonical minimal: schema + type + title достаточно, остальные поля пустые', () => {
+    const parsed = parseEventFeed(canonicalLine());
+    expect(parsed.malformedCount).toBe(0);
+    expect(parsed.events[0]).toMatchObject({
+      type: 'task.done',
+      title: 'Каноническое событие',
+      detail: null,
+      url: null,
+      receivedAt: null,
+      source: null,
+      runId: null,
+    });
+  });
+
+  it('canonical full: id, url, received_at, source, run_id сохраняются без потерь', () => {
+    const parsed = parseEventFeed(
+      canonicalLine({
+        detail: 'полная запись',
+        url: 'https://github.com/free-autonomy-harness/fah-core/issues/77',
+        received_at: '2026-12-18T12:00:00Z',
+        source: 'fah-work',
+        run_id: 'run-42',
+        id: 'evt-42',
+      }),
+    );
+    expect(parsed.events[0]).toEqual({
+      id: 'evt-42',
+      type: 'task.done',
+      title: 'Каноническое событие',
+      detail: 'полная запись',
+      url: 'https://github.com/free-autonomy-harness/fah-core/issues/77',
+      receivedAt: '2026-12-18T12:00:00Z',
+      source: 'fah-work',
+      runId: 'run-42',
+    });
+  });
+
+  it('legacy без schema: прежние терпимость, fallback title/detail и run_id', () => {
+    const byDetail = parseEventFeed(JSON.stringify({ type: 'legacy.ok', detail: 'деталь-заголовок', run_id: 'run-9' }));
+    expect(byDetail.malformedCount).toBe(0);
+    expect(byDetail.events[0]?.title).toBe('деталь-заголовок');
+    expect(byDetail.events[0]?.runId).toBe('run-9');
+    const byType = parseEventFeed(JSON.stringify({ type: 'bus.restart' }));
+    expect(byType.events[0]?.title).toBe('bus.restart');
+    const bareTitle = parseEventFeed(JSON.stringify({ title: 'только заголовок' }));
+    expect(bareTitle.events[0]?.type).toBe('unknown');
+    // Пустой type при непустом title legacy по-прежнему терпит.
+    const emptyType = parseEventFeed(JSON.stringify({ type: '   ', title: 'Заголовок' }));
+    expect(emptyType.malformedCount).toBe(0);
+    expect(emptyType.events[0]).toMatchObject({ type: 'unknown', title: 'Заголовок' });
+  });
+
+  it('чужая schema отбрасывается построчно и не роняет feed', () => {
+    const mixed = parseEventFeed(
+      [
+        canonicalLine(),
+        JSON.stringify({ schema: 'fah-event/v2', type: 't', title: 'чужой' }),
+        canonicalLine({ type: 'publish.ok', title: 'Второе' }),
+        canonicalLine(),
+      ].join('\n'),
+    );
+    expect(mixed.events.map((event) => event.title)).toEqual(['Каноническое событие', 'Второе', 'Каноническое событие']);
+    expect(mixed.malformedCount).toBe(1);
+    // schema: null и не-строка — тоже не fah-event/v1.
+    const variants = parseEventFeed(
+      [
+        JSON.stringify({ schema: null, type: 't', title: 'T' }),
+        JSON.stringify({ schema: 123, type: 't', title: 'T' }),
+      ].join('\n'),
+    );
+    expect(variants).toEqual({ events: [], malformedCount: 2 });
+    // Лента из одних чужих schema — пустая лента, а не формат-ошибка.
+    const onlyForeign = parseEventFeed(JSON.stringify({ schema: 'fah-event/v2', type: 't', title: 'T' }));
+    expect(onlyForeign).toEqual({ events: [], malformedCount: 1 });
+  });
+
+  it('canonical требует непустые type и title: отсутствие или пустота — malformed-строка', () => {
+    const noTitle = parseEventFeed([canonicalLine({ title: undefined }), canonicalLine()].join('\n'));
+    expect(noTitle.events).toHaveLength(1);
+    expect(noTitle.malformedCount).toBe(1);
+
+    const noType = parseEventFeed([canonicalLine({ type: undefined }), canonicalLine()].join('\n'));
+    expect(noType.events).toHaveLength(1);
+    expect(noType.malformedCount).toBe(1);
+
+    const emptyFields = parseEventFeed(
+      [canonicalLine({ type: '  ', title: 'T' }), canonicalLine({ type: 'T', title: '' })].join('\n'),
+    );
+    expect(emptyFields).toEqual({ events: [], malformedCount: 2 });
+  });
+
+  it('run_id не теряется: строка попадает в runId, не-строка отбрасывается', () => {
+    const parsed = parseEventFeed([canonicalLine({ run_id: 'run-2026-12-18' }), canonicalLine({ run_id: 42 })].join('\n'));
+    expect(parsed.events[0]?.runId).toBe('run-2026-12-18');
+    expect(parsed.events[1]?.runId).toBeNull();
+    expect(parsed.malformedCount).toBe(0);
+  });
+
+  it('повторный id в canonical-записях даёт уникальные React-key', () => {
+    const parsed = parseEventFeed(
+      [canonicalLine({ id: 'evt-7', title: 'первый' }), canonicalLine({ id: 'evt-7', title: 'второй' })].join('\n'),
+    );
+    expect(parsed.events.map((event) => event.id)).toEqual(['evt-7', 'evt-7#2']);
+  });
+
+  it('смешанная лента: canonical + legacy + чужая schema + malformed JSON', () => {
+    const parsed = parseEventFeed(
+      [
+        canonicalLine({ type: 'a.start', title: 'A' }),
+        'not json {',
+        JSON.stringify({ type: 'legacy.ok', detail: 'legacy fallback' }),
+        JSON.stringify({ schema: 'fah-event/v2', type: 'x', title: 'чужой' }),
+        canonicalLine({ type: undefined, title: 'без type' }),
+        canonicalLine({ type: 'a.done', title: 'B', run_id: 'run-1' }),
+      ].join('\n'),
+    );
+    expect(parsed.events.map((event) => [event.type, event.title, event.runId])).toEqual([
+      ['a.start', 'A', null],
+      ['legacy.ok', 'legacy fallback', null],
+      ['a.done', 'B', 'run-1'],
+    ]);
+    expect(parsed.malformedCount).toBe(3);
+  });
+});
+
 describe('latestEvents', () => {
   const events: BusEvent[] = [1, 2, 3, 4, 5].map((index) => ({
     id: `event-${index}`,
@@ -133,6 +263,7 @@ describe('latestEvents', () => {
     url: null,
     receivedAt: null,
     source: null,
+    runId: null,
   }));
 
   it('возвращает хвост лога — самые новые сверху', () => {
