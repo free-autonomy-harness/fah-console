@@ -11,14 +11,23 @@ import {
  * публикуются в открытом raw/Pages-хранилище, никаких токенов шины в
  * клиенте нет и быть не должно.
  *
- * Контракт ленты (append-only JSONL, новые строки дописываются в конец):
- *   {"type":"task.done","title":"...","detail":"...","url":"https://...",
- *    "received_at":"2026-12-11T10:00:00Z","source":"fah-core"}
+ * Контракт ленты (append-only JSONL, новые строки дописываются в конец).
+ * Каноническая запись несёт ровно одну схему — `fah-event/v1` (P4.2):
+ *   {"schema":"fah-event/v1","type":"task.done","title":"...","detail":"...",
+ *    "url":"https://...","received_at":"2026-12-11T10:00:00Z",
+ *    "source":"fah-core","run_id":"...","id":"..."}
+ * Для canonical обязательны непустые type и title; запись без schema —
+ * legacy и читается по прежним правилам (fallback title/detail, терпимость).
+ * Запись с чужой schema отбрасывается построчно и учитывается в
+ * malformedCount — одна плохая строка не роняет весь feed.
  * Контракт реестра — JSON-массив объектов:
  *   {"name":"fah-console","kind":"console","enabled":true,
  *    "healthcheck":"https://...","repo":"owner/name",
  *    "readme":"README.md","entrypoint":"src/main.tsx"}
  */
+
+/** Единственная каноническая схема записи ленты (второй не вводится). */
+export const EVENT_FEED_SCHEMA = 'fah-event/v1';
 
 export interface BusEvent {
   /** Устойчивый ключ для React: индекс строки в файле. */
@@ -31,6 +40,8 @@ export interface BusEvent {
   /** ISO-строка received_at, если поле присутствует и парсится как дата. */
   receivedAt: string | null;
   source: string | null;
+  /** run_id записи (`run_id` в JSONL); не теряется при разборе ленты. */
+  runId: string | null;
 }
 
 export interface BusModule {
@@ -72,7 +83,7 @@ export interface BusFetchOptions {
  * Разбирает текст ленты. Пустой/пробельный файл — валидная пустая лента;
  * отдельные malformed-строки пропускаются с подсчётом. Ошибка формата — только
  * когда ни одна строка не оказалась JSON-объектом: валидный JSON без type/title
- * не фатален (строка уходит в malformedCount).
+ * (или с чужой schema) не фатален — строка уходит в malformedCount.
  */
 export function parseEventFeed(text: string): ParsedEventFeed {
   const events: BusEvent[] = [];
@@ -97,10 +108,22 @@ export function parseEventFeed(text: string): ParsedEventFeed {
       continue;
     }
     parsedObjects += 1;
-    const title = optionalNonEmptyString(payload.title) ?? optionalNonEmptyString(payload.detail);
+    // Чужая schema: строка отбрасывается с подсчётом, лента продолжает жить.
+    const schema = payload.schema;
+    if (schema !== undefined && schema !== EVENT_FEED_SCHEMA) {
+      malformedCount += 1;
+      continue;
+    }
+    const canonical = schema === EVENT_FEED_SCHEMA;
     const type = optionalNonEmptyString(payload.type);
-    if (title === null && type === null) {
-      // Валидный JSON-объект без типа и заголовка: пропускаем строку, но
+    const title = canonical
+      ? optionalNonEmptyString(payload.title)
+      : (optionalNonEmptyString(payload.title) ?? optionalNonEmptyString(payload.detail));
+    // Canonical требует оба непустых поля; legacy терпим к одному из них
+    // (fallback title/detail, type как заголовок).
+    const missingRequired = canonical ? type === null || title === null : type === null && title === null;
+    if (missingRequired) {
+      // Валидный JSON-объект без обязательных полей: пропускаем строку, но
       // файл не считаем битым.
       malformedCount += 1;
       continue;
@@ -113,6 +136,7 @@ export function parseEventFeed(text: string): ParsedEventFeed {
       url: optionalHttpsUrl(payload.url),
       receivedAt: optionalTimestamp(payload.received_at),
       source: optionalNonEmptyString(payload.source),
+      runId: optionalNonEmptyString(payload.run_id),
     });
   }
 
