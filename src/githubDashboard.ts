@@ -90,7 +90,17 @@ export function createTaskQueue(limit: number = COMMENTS_CONCURRENCY): <T>(task:
     new Promise<T>((resolve, reject) => {
       waiting.push(() => {
         active += 1;
-        task()
+        let running: Promise<T>;
+        try {
+          running = task();
+        } catch (cause) {
+          // Синхронное исключение не должно навсегда занимать слот очереди.
+          active -= 1;
+          reject(cause);
+          pump();
+          return;
+        }
+        running
           .then(resolve, reject)
           .finally(() => {
             active -= 1;
@@ -340,7 +350,11 @@ async function request(
     });
   } catch (cause) {
     throwIfAborted(signal, cause);
-    throw new DashboardRequestError('GitHub API недоступен. Проверьте соединение и обновите страницу.');
+    // Причина сети сохраняется в тексте: без cause.message диагностика в UI
+    // сводится к общему «недоступен» и не отличает CORS от обрыва связи.
+    throw new DashboardRequestError(
+      `GitHub API недоступен${errorDetail(cause)}. Проверьте соединение и обновите страницу.`,
+    );
   }
   if (!response.ok) throw new DashboardRequestError(statusMessage(response.status), response.status);
   return response;

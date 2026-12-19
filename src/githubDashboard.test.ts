@@ -286,6 +286,30 @@ describe('comments: очередь, кеш и ошибки разбора', () =
     expect(maxActive).toBe(2);
   });
 
+  it('очередь соблюдает FIFO: задачи стартуют в порядке постановки', async () => {
+    const queue = createTaskQueue(2);
+    const started: number[] = [];
+    await Promise.all(
+      Array.from({ length: 8 }, (_, index) =>
+        queue(async () => {
+          started.push(index);
+          await new Promise((resolve) => setTimeout(resolve, 1));
+        }),
+      ),
+    );
+    expect(started).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  it('синхронное исключение задачи не занимает слот навсегда', async () => {
+    const queue = createTaskQueue(1);
+    await expect(
+      queue((): Promise<never> => {
+        throw new Error('sync boom');
+      }),
+    ).rejects.toThrow('sync boom');
+    await expect(queue(async () => 'ok')).resolves.toBe('ok');
+  });
+
   it('кеш комментариев валиден по updated_at: без изменений issue в API не ходим', async () => {
     const cache = createCommentsCache();
     let commentCalls = 0;
@@ -326,6 +350,42 @@ describe('comments: очередь, кеш и ошибки разбора', () =
     const error = byAlias(result, 'fain')?.issuesError ?? '';
     expect(error).toContain('некорректный JSON');
     expect(error).toMatch(/некорректный JSON: .+/);
+  });
+
+  it('сетевая ошибка сохраняет cause.message, а не только общий текст', async () => {
+    const fetchImpl = baseFetch({
+      issues: () => {
+        throw new TypeError('network down');
+      },
+    });
+
+    const result = await loadDashboard('token', { fetchImpl });
+    expect(byAlias(result, 'fain')?.issuesError).toContain('недоступен: network down');
+  });
+
+  it('abort сигнала отклоняет загрузку как AbortError, а не ошибку карточки', async () => {
+    const controller = new AbortController();
+    const fetchImpl = baseFetch({
+      issues: () => {
+        controller.abort();
+        throw new DOMException('Aborted', 'AbortError');
+      },
+    });
+
+    await expect(
+      loadDashboard('token', { fetchImpl, signal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('уже отменённый signal не делает ни одного запроса', async () => {
+    const fetchImpl = baseFetch();
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      loadDashboard('token', { fetchImpl, signal: controller.signal }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 
   it('401 помечается как мёртвая сессия, остальные ошибки — нет', async () => {
