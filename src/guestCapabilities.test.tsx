@@ -1,0 +1,290 @@
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import {
+  AccessDeniedError,
+  CONSOLE_CAPABILITIES,
+  GUEST_ACCESS,
+  accessFor,
+  hasCapability,
+  requireCapability,
+} from './access';
+import type { ConsoleCapability } from './access';
+import type { Session } from './auth/types';
+import { ConsolePage } from './components/ConsolePage';
+import { CreateRepositoryForm } from './components/CreateRepositoryForm';
+import { ProjectCard } from './components/DashboardProjects';
+import { EventBusPanels } from './components/EventBusPanels';
+import { RunsSection } from './components/RunsSection';
+import { StartNavigation } from './components/StartNavigation';
+import { TestUserResults, TestUserResultsView } from './components/TestUserResults';
+import type { DashboardProjectResult } from './dashboard';
+import type { TestUserLoadResult } from './testUser';
+
+const SESSION: Session = {
+  userId: 101,
+  login: 'console-operator',
+  name: 'Console Operator',
+  avatarUrl: null,
+  accessToken: 'operator-oauth-token',
+  scopes: 'read:user,public_repo,repo',
+  createdAt: '2026-12-17T00:00:00.000Z',
+};
+
+const AUTHENTICATED = accessFor(SESSION);
+
+const PROJECT_RESULT: DashboardProjectResult = {
+  alias: 'fain',
+  project: {
+    alias: 'fain',
+    name: 'fain',
+    repo: 'free-autonomy-harness/fain',
+    liveUrl: 'https://free-autonomy-harness.github.io/fain/',
+    chronicleUrl: 'https://free-autonomy-harness.github.io/fah-chronicle/',
+  },
+  manifestError: null,
+  issuesError: null,
+  tasks: [
+    {
+      projectAlias: 'fain',
+      number: 77,
+      title: 'Публичная задача проекта',
+      state: 'task',
+      issueUrl: 'https://github.com/free-autonomy-harness/fah-core/issues/77',
+      prUrl: null,
+      prNumber: null,
+      updatedAt: '2026-12-17T10:00:00.000Z',
+      closedAt: null,
+      summary: null,
+      detailsError: null,
+    },
+  ],
+};
+
+const TEST_USER_READY: Extract<TestUserLoadResult, { ok: true }> = {
+  ok: true,
+  verdicts: [
+    {
+      project: 'fain',
+      verdictToken: 'done',
+      verdictRaw: 'done',
+      dateLabel: '2026-12-17',
+      mismatches: 0,
+      tasks: 0,
+      liveUrl: 'https://free-autonomy-harness.github.io/fain/',
+      issueUrl: 'https://github.com/free-autonomy-harness/fah-core/issues/77',
+      issueRepo: 'free-autonomy-harness/fah-core',
+      issueNumber: 77,
+      commentUrl: 'https://github.com/free-autonomy-harness/fah-core/issues/15#issuecomment-1',
+      createdAt: '2026-12-17T08:00:00.000Z',
+      reason: null,
+      prLinks: [],
+    },
+  ],
+  runs: [
+    {
+      id: 9001,
+      runNumber: 12,
+      status: 'completed',
+      conclusion: 'success',
+      htmlUrl: 'https://github.com/free-autonomy-harness/fah-work/actions/runs/9001',
+      createdAt: '2026-12-17T08:05:00.000Z',
+      failureReason: null,
+    },
+  ],
+  workflowRunsUrl: 'https://github.com/free-autonomy-harness/fah-work/actions/workflows/test-user.yml',
+  warnings: [],
+};
+
+describe('матрица capability гостевого и авторизованного доступа', () => {
+  it('перечисляет все 5 capability контракта', () => {
+    expect(CONSOLE_CAPABILITIES).toEqual([
+      'readPrivateData',
+      'createRepository',
+      'manageKeys',
+      'writeRuns',
+      'editChronicle',
+    ]);
+  });
+
+  it.each(CONSOLE_CAPABILITIES)(
+    'capability «%s»: гость получает AccessDeniedError, authenticated проходит guard',
+    (capability: ConsoleCapability) => {
+      expect(hasCapability(GUEST_ACCESS, capability)).toBe(false);
+      expect(hasCapability(accessFor(null), capability)).toBe(false);
+
+      let caught: unknown = null;
+      try {
+        requireCapability(GUEST_ACCESS, capability);
+      } catch (cause) {
+        caught = cause;
+      }
+      expect(caught).toBeInstanceOf(AccessDeniedError);
+      expect((caught as AccessDeniedError).capability).toBe(capability);
+
+      expect(hasCapability(AUTHENTICATED, capability)).toBe(true);
+      expect(() => requireCapability(AUTHENTICATED, capability)).not.toThrow();
+    },
+  );
+});
+
+describe('отсутствие операторских DOM-узлов у гостя по каждой capability', () => {
+  const guestConsoleHtml = renderToStaticMarkup(
+    <ConsolePage
+      session={null}
+      onSignOut={() => undefined}
+      onSignIn={() => undefined}
+      onOperatorReauth={() => undefined}
+    />,
+  );
+  const operatorConsoleHtml = renderToStaticMarkup(
+    <ConsolePage
+      session={SESSION}
+      onSignOut={() => undefined}
+      onSignIn={() => undefined}
+      onOperatorReauth={() => undefined}
+    />,
+  );
+
+  it('readPrivateData: приватные секции (права, user id, scopes, логин) не монтируются у гостя', () => {
+    expect(guestConsoleHtml).not.toContain('class="permissions"');
+    expect(guestConsoleHtml).not.toContain('id="permissions-title"');
+    expect(guestConsoleHtml).not.toContain('Ваши права');
+    expect(guestConsoleHtml).not.toContain('data-user-id');
+    expect(guestConsoleHtml).not.toContain('OAuth-scopes');
+    expect(guestConsoleHtml).not.toContain('class="user-login"');
+
+    expect(operatorConsoleHtml).toContain('class="permissions"');
+    expect(operatorConsoleHtml).toContain('Ваши права');
+    expect(operatorConsoleHtml).toContain(`data-user-id="${SESSION.userId}"`);
+  });
+
+  it('createRepository: у гостя нет пункта навигации, кнопок в карточках и формы создания', () => {
+    const guestNav = renderToStaticMarkup(
+      <StartNavigation value="overview" onSelect={() => undefined} access={GUEST_ACCESS} />,
+    );
+    const operatorNav = renderToStaticMarkup(
+      <StartNavigation value="overview" onSelect={() => undefined} access={AUTHENTICATED} />,
+    );
+    expect(guestNav).not.toContain('value="create-repository"');
+    expect(guestNav).not.toContain('Создать репозиторий');
+    expect(operatorNav).toContain('value="create-repository"');
+
+    const guestCard = renderToStaticMarkup(
+      <ProjectCard result={PROJECT_RESULT} access={GUEST_ACCESS} onCreateRepository={() => undefined} />,
+    );
+    expect(guestCard).not.toContain('task-create-repository');
+    expect(guestCard).not.toContain('Создать репозиторий');
+
+    const guestForm = renderToStaticMarkup(
+      <CreateRepositoryForm access={GUEST_ACCESS} accessToken="ignored" />,
+    );
+    const operatorForm = renderToStaticMarkup(
+      <CreateRepositoryForm access={AUTHENTICATED} accessToken={SESSION.accessToken} />,
+    );
+    expect(guestForm).toBe('');
+    expect(operatorForm).toContain('Создать репозиторий');
+
+    expect(guestConsoleHtml).not.toContain('Создать репозиторий');
+    expect(guestConsoleHtml).not.toContain('section-create-repository');
+  });
+
+  it('manageKeys: у гостя нет пункта навигации и панели ключей провайдера', () => {
+    const guestNav = renderToStaticMarkup(
+      <StartNavigation value="overview" onSelect={() => undefined} access={GUEST_ACCESS} />,
+    );
+    const operatorNav = renderToStaticMarkup(
+      <StartNavigation value="overview" onSelect={() => undefined} access={AUTHENTICATED} />,
+    );
+    expect(guestNav).not.toContain('value="keys"');
+    expect(guestNav).not.toContain('Ключи провайдера');
+    expect(operatorNav).toContain('value="keys"');
+
+    expect(guestConsoleHtml).not.toContain('id="section-keys"');
+    expect(guestConsoleHtml).not.toContain('Ключи провайдера');
+    expect(operatorConsoleHtml).toContain('id="section-keys"');
+  });
+
+  it('writeRuns: у гостя в разделе прогонов нет форм запуска, отмены и retry', () => {
+    const guestRunsHtml = renderToStaticMarkup(<RunsSection session={null} />);
+    expect(guestRunsHtml).toContain('Прогоны');
+    expect(guestRunsHtml).not.toContain('runs-form');
+    expect(guestRunsHtml).not.toContain('Запустить прогон');
+    expect(guestRunsHtml).not.toContain('>Отменить<');
+    expect(guestRunsHtml).not.toContain('Retry в #');
+
+    expect(guestConsoleHtml).toContain('id="section-runs"');
+    expect(guestConsoleHtml).not.toContain('Запустить прогон');
+    expect(guestConsoleHtml).not.toContain('runs-form');
+  });
+
+  it('editChronicle: локальная хроника не монтируется в DOM гостя (без CSS-скрытия)', () => {
+    expect(guestConsoleHtml).not.toContain('local-chronicle');
+    expect(guestConsoleHtml).not.toContain('Локальная демо-хроника');
+    expect(guestConsoleHtml).not.toContain('Добавить запись');
+    expect(guestConsoleHtml).not.toContain('display:none');
+
+    expect(operatorConsoleHtml).toContain('local-chronicle');
+    expect(operatorConsoleHtml).toContain('Локальная демо-хроника');
+    expect(operatorConsoleHtml).toContain('Добавить запись');
+  });
+
+  it('operator-region и ссылка «Оператору» не монтируются у гостя', () => {
+    const guestNav = renderToStaticMarkup(
+      <StartNavigation value="overview" onSelect={() => undefined} access={GUEST_ACCESS} />,
+    );
+    const operatorNav = renderToStaticMarkup(
+      <StartNavigation value="overview" onSelect={() => undefined} access={AUTHENTICATED} />,
+    );
+
+    expect(guestNav).not.toContain('start-nav-operator');
+    expect(guestNav).not.toContain('Оператору');
+    expect(operatorNav).toContain('start-nav-operator');
+    expect(operatorNav).toContain('Оператору');
+
+    expect(guestConsoleHtml).not.toContain('operator-region');
+    expect(guestConsoleHtml).not.toContain('id="section-operator"');
+    expect(guestConsoleHtml).not.toContain('Оператору');
+
+    expect(operatorConsoleHtml).toContain('operator-region');
+    expect(operatorConsoleHtml).toContain('id="section-operator"');
+    expect(operatorConsoleHtml).toContain('Оператору');
+  });
+});
+
+describe('компоненты вне issue-страниц: только публичное чтение для гостя', () => {
+  it('TestUserResults (session=null) и TestUserResultsView показывают только публичные данные и чтение', () => {
+    const wrapperHtml = renderToStaticMarkup(<TestUserResults session={null} />);
+    const readyHtml = renderToStaticMarkup(
+      <TestUserResultsView state={{ phase: 'ready', result: TEST_USER_READY }} onRetry={() => undefined} />,
+    );
+
+    expect(wrapperHtml).toContain('Загружаем результаты test-user…');
+    expect(readyHtml).toContain('Обновить');
+
+    for (const html of [wrapperHtml, readyHtml]) {
+      expect(html).toContain('Результаты test-user');
+      expect(html).not.toContain('Создать репозиторий');
+      expect(html).not.toContain('Ключи провайдера');
+      expect(html).not.toContain('Запустить прогон');
+      expect(html).not.toContain('Оператору');
+      expect(html).not.toContain('Локальная демо-хроника');
+    }
+    expect(readyHtml).toContain('fain');
+    expect(readyHtml).toContain('done');
+    expect(readyHtml).toContain('work / test-user');
+  });
+
+  it('EventBusPanels рендерит публичные блоки шины без сессии и без операторских действий', () => {
+    const html = renderToStaticMarkup(<EventBusPanels />);
+    expect(html).toContain('События и модули FAH');
+    expect(html).toContain('События');
+    expect(html).toContain('Модули');
+    expect(html).toContain('Обновить');
+    expect(html).not.toContain('Создать репозиторий');
+    expect(html).not.toContain('Ключи провайдера');
+    expect(html).not.toContain('Запустить прогон');
+    expect(html).not.toContain('Оператору');
+    expect(html).not.toContain('Локальная демо-хроника');
+    expect(html).not.toContain('Ваши права');
+  });
+});
