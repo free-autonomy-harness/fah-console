@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  COMMENTS_CONCURRENCY,
+  DashboardRequestError,
   createCommentsCache,
   createTaskQueue,
   dashboardErrorMessage,
@@ -300,6 +302,54 @@ describe('comments: очередь, кеш и ошибки разбора', () =
     expect(started).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
   });
 
+  it('дашборд держит не больше 4 одновременных запросов комментариев', async () => {
+    // P4-контракт: дефолт очереди комментариев — ровно 4, и loadDashboard
+    // действительно прогоняет комментарии через эту общую очередь.
+    expect(COMMENTS_CONCURRENCY).toBe(4);
+    const issueCount = 9;
+    let started = 0;
+    let active = 0;
+    let maxActive = 0;
+    const releases: Array<() => void> = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+      const url = new URL(String(input));
+      if (url.pathname === TARGETS_LISTING_PATH) return json(targetsListing(['core']));
+      if (manifestAlias(url) !== null) return text(manifest('core'));
+      if (url.pathname.endsWith('/issues')) {
+        return json(
+          Array.from({ length: issueCount }, (_, index) => issue(100 + index, 'core', 1)),
+        );
+      }
+      if (/\/issues\/\d+\/comments$/.test(url.pathname)) {
+        started += 1;
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await new Promise<void>((resolve) => {
+          releases.push(() => {
+            active -= 1;
+            resolve();
+          });
+        });
+        return json([]);
+      }
+      throw new Error(`unexpected URL ${url.toString()}`);
+    });
+
+    const loading = loadDashboard('token', { fetchImpl });
+    await vi.waitFor(() => expect(started).toBe(COMMENTS_CONCURRENCY));
+    expect(maxActive).toBe(COMMENTS_CONCURRENCY);
+    // Каждое освобождение слота запускает ровно следующую задачу, не больше.
+    while (started < issueCount) {
+      const before = started;
+      releases.shift()!();
+      await vi.waitFor(() => expect(started).toBe(before + 1));
+      expect(maxActive).toBe(COMMENTS_CONCURRENCY);
+    }
+    while (releases.length > 0) releases.shift()!();
+    await loading;
+    expect(maxActive).toBe(COMMENTS_CONCURRENCY);
+  });
+
   it('синхронное исключение задачи не занимает слот навсегда', async () => {
     const queue = createTaskQueue(1);
     await expect(
@@ -340,6 +390,46 @@ describe('comments: очередь, кеш и ошибки разбора', () =
     expect(byAlias(refreshed, 'core')?.tasks[0]?.summary).toBe('итог из кеша');
   });
 
+  it('кеш комментариев ключуется по issue и очищается clear()', () => {
+    const cache = createCommentsCache();
+    const updatedAt = '2026-12-11T12:00:00Z';
+    cache.set(1, updatedAt, [{ body: 'issue 1' }]);
+    expect(cache.get(1, updatedAt)).toEqual([{ body: 'issue 1' }]);
+    // Тот же updated_at у другого issue не отдаёт чужие комментарии.
+    expect(cache.get(2, updatedAt)).toBeNull();
+    expect(cache.get(1, '2026-12-12T00:00:00Z')).toBeNull();
+    cache.clear();
+    expect(cache.get(1, updatedAt)).toBeNull();
+  });
+
+  it('битый кеш комментариев не ломает карточку: перечитывает из API и кеширует ответ', async () => {
+    const cache = createCommentsCache();
+    let commentCalls = 0;
+    const fetchImpl = baseFetch({
+      issues: (alias) => (alias === 'core' ? json([issue(15, 'core', 1)]) : json([])),
+      comments: () => {
+        commentCalls += 1;
+        return json([
+          {
+            user: { login: 'free-autonomy-harness-bot[bot]' },
+            body: 'Сделано: итог из API',
+          },
+        ]);
+      },
+    });
+    // В кеше не-массив: extractTaskDetails бросит, и карточка обязана
+    // перечитать комментарии из API, а не показать ошибку.
+    cache.set(15, '2026-12-11T12:00:00Z', { broken: true } as unknown as readonly unknown[]);
+
+    const result = await loadDashboard('token', { fetchImpl, commentsCache: cache });
+    expect(commentCalls).toBe(1);
+    expect(byAlias(result, 'core')?.tasks[0]?.summary).toBe('итог из API');
+    expect(byAlias(result, 'core')?.tasks[0]?.detailsError).toBeNull();
+
+    await loadDashboard('token', { fetchImpl, commentsCache: cache });
+    expect(commentCalls).toBe(1);
+  });
+
   it('parse-ошибка JSON сохраняет cause.message, а не только generic-текст', async () => {
     const fetchImpl = baseFetch({
       issues: (alias) =>
@@ -361,6 +451,19 @@ describe('comments: очередь, кеш и ошибки разбора', () =
 
     const result = await loadDashboard('token', { fetchImpl });
     expect(byAlias(result, 'fain')?.issuesError).toContain('недоступен: network down');
+  });
+
+  it('ошибка чтения текста ответа сохраняет cause.message', async () => {
+    const broken = new Response('ok');
+    broken.text = () => Promise.reject(new Error('stream broke'));
+    const fetchImpl = baseFetch({
+      manifest: (alias) => (alias === 'fain' ? broken : null),
+    });
+
+    const result = await loadDashboard('token', { fetchImpl });
+    expect(byAlias(result, 'fain')?.manifestError).toContain(
+      'Не удалось прочитать ответ GitHub: stream broke',
+    );
   });
 
   it('abort сигнала отклоняет загрузку как AbortError, а не ошибку карточки', async () => {
@@ -405,6 +508,20 @@ describe('comments: очередь, кеш и ошибки разбора', () =
       (cause: unknown) => cause,
     );
     expect(isUnauthorizedError(other)).toBe(false);
+  });
+
+  it('isUnauthorizedError узнаёт только 401-ошибку дашборда и ничего больше', () => {
+    // Единый предикат выхода из сессии: 401 дашборда — да, любой другой
+    // статус/тип/обрывок без статуса — нет (иначе гость или сетевая ошибка
+    // выкидывали бы пользователя из залогиненного состояния).
+    expect(isUnauthorizedError(new DashboardRequestError('сессия мертва', 401))).toBe(true);
+    expect(isUnauthorizedError(new DashboardRequestError('нет прав', 403))).toBe(false);
+    expect(isUnauthorizedError(new DashboardRequestError('без статуса'))).toBe(false);
+    expect(isUnauthorizedError(new Error('401'))).toBe(false);
+    expect(isUnauthorizedError(new DOMException('Aborted', 'AbortError'))).toBe(false);
+    expect(isUnauthorizedError('401')).toBe(false);
+    expect(isUnauthorizedError(null)).toBe(false);
+    expect(isUnauthorizedError(undefined)).toBe(false);
   });
 });
 
