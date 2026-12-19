@@ -767,13 +767,20 @@ export async function dispatchWorkflow(
       options.signal,
       JSON.stringify({ ref: ref.trim(), inputs }),
     );
+    const workflowPageUrl = workflow.path === ''
+      ? `https://github.com/${workflow.repo}/actions`
+      : `https://github.com/${workflow.repo}/actions/workflows/${workflow.path.split('/').pop()}`;
+    const detail = `Запуск отправлен: ${workflow.name} @ ${ref.trim()}.`;
     if (response.status === 204) {
-      const runsUrl = workflow.path === ''
-        ? `https://github.com/${workflow.repo}/actions`
-        : `https://github.com/${workflow.repo}/actions/workflows/${workflow.path.split('/').pop()}`;
-      return { ok: true, link: runsUrl, detail: `Запуск отправлен: ${workflow.name} @ ${ref.trim()}.` };
+      return { ok: true, link: workflowPageUrl, detail };
     }
     const text = await safeText(response);
+    if (response.status === 200 || response.status === 201) {
+      // 200/201: GitHub может вернуть { workflow_run_id, run_url, html_url } —
+      // тогда audit получает точную ссылку на run; иначе — страницу workflow.
+      const runLink = extractRunLink(parseJson(text));
+      return { ok: true, link: runLink ?? workflowPageUrl, detail };
+    }
     if (!response.ok) return githubActionFailure(response.status, text);
     return {
       ok: false,
@@ -871,6 +878,16 @@ export async function writeAuditEntry(
 // ---------------------------------------------------------------------------
 // Внутренние помощники
 // ---------------------------------------------------------------------------
+
+/** Точная ссылка на run из тела ответа dispatch: html_url предпочтительнее run_url. */
+function extractRunLink(payload: unknown): string | null {
+  if (!isRecord(payload)) return null;
+  for (const key of ['html_url', 'run_url'] as const) {
+    const value = payload[key];
+    if (typeof value === 'string' && /^https:\/\//.test(value)) return value;
+  }
+  return null;
+}
 
 function githubActionFailure(status: number, responseText: string): WorkflowActionResult {
   const detail = githubErrorDetail(responseText);

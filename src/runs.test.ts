@@ -370,6 +370,51 @@ describe('dispatchWorkflow', () => {
     if (result.ok) expect(result.link).toContain('/actions/workflows/dispatch.yml');
   });
 
+  it('200 с телом { html_url } → ok со ссылкой на run', async () => {
+    const runUrl = `https://github.com/${CORE_REPO}/actions/runs/777001`;
+    const fetchImpl = vi.fn(async () =>
+      json({ workflow_run_id: 777001, run_url: `https://api.github.com/repos/${CORE_REPO}/actions/runs/777001`, html_url: runUrl }, 200),
+    );
+    const result = await dispatchWorkflow('token', workflow(), 'main', {}, { fetchImpl });
+    expect(result).toMatchObject({ ok: true, link: runUrl });
+  });
+
+  it('200 с телом только с run_url → ok со ссылкой из run_url', async () => {
+    const apiUrl = `https://api.github.com/repos/${CORE_REPO}/actions/runs/777002`;
+    const result = await dispatchWorkflow(
+      'token',
+      workflow(),
+      'main',
+      {},
+      { fetchImpl: async () => json({ workflow_run_id: 777002, run_url: apiUrl }, 200) },
+    );
+    expect(result).toMatchObject({ ok: true, link: apiUrl });
+  });
+
+  it('200 без тела → ok со ссылкой на страницу workflow', async () => {
+    const result = await dispatchWorkflow(
+      'token',
+      workflow(),
+      'main',
+      {},
+      { fetchImpl: async () => new Response(null, { status: 200 }) },
+    );
+    expect(result).toMatchObject({ ok: true });
+    if (result.ok) expect(result.link).toContain('/actions/workflows/dispatch.yml');
+  });
+
+  it('200 с телом без ссылок → ok со ссылкой на страницу workflow', async () => {
+    const result = await dispatchWorkflow(
+      'token',
+      workflow(),
+      'main',
+      {},
+      { fetchImpl: async () => json({ workflow_run_id: 777003 }, 200) },
+    );
+    expect(result).toMatchObject({ ok: true });
+    if (result.ok) expect(result.link).toContain('/actions/workflows/dispatch.yml');
+  });
+
   it('показывает явную ошибку 422 с текстом GitHub', async () => {
     const fetchImpl = vi.fn(async () =>
       json({ message: 'Unexpected inputs provided', errors: [] }, 422),

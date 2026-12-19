@@ -27,8 +27,10 @@ import { expect, test, type Locator, type Page, type Route } from '@playwright/t
  */
 
 const REPO = 'free-autonomy-harness/fah-core';
+const WORK_REPO = 'free-autonomy-harness/fah-work';
 // Сравнивать нужно pathname (без origin): URL(route).pathname не содержит хост.
 const PATH = `/repos/${REPO}`;
+const WORK_PATH = `/repos/${WORK_REPO}`;
 // Runbook живёт в fah-docs (primary runbooks/operator-runbook.md), не в key vault.
 const RUNBOOK_REPO = 'free-autonomy-harness/fah-docs';
 const RUNBOOK_PATH = `/repos/${RUNBOOK_REPO}`;
@@ -38,6 +40,82 @@ const SLOTS_VARIABLE = ['HARNESS', 'KEY', 'SLOTS'].join('_');
 const E2E_SECRET_VALUE = 'e2e-secret-value-12345';
 const E2E_ROTATE_VALUE = 'e2e-rotate-value-67890';
 const E2E_RENAME_VALUE = 'e2e-rename-value-abcde';
+
+// P6.4: фикстуры раздела «Прогоны» — прогоны harness-workflow из двух репозиториев.
+const CORE_DISPATCH_RUN: Record<string, unknown> = {
+  id: 3001,
+  run_number: 11,
+  name: 'core / dispatch',
+  status: 'completed',
+  conclusion: 'success',
+  display_title: 'console #66',
+  html_url: `https://github.com/${REPO}/actions/runs/3001`,
+  created_at: '2026-12-14T10:00:00Z',
+  event: 'workflow_dispatch',
+};
+const CORE_PUBLISH_RUN: Record<string, unknown> = {
+  id: 3002,
+  run_number: 12,
+  name: 'core / publish',
+  status: 'in_progress',
+  conclusion: null,
+  display_title: 'publish console #67',
+  html_url: `https://github.com/${REPO}/actions/runs/3002`,
+  created_at: '2026-12-15T10:00:00Z',
+  event: 'workflow_dispatch',
+};
+const WORK_AGENT_RUN: Record<string, unknown> = {
+  id: 4001,
+  run_number: 3,
+  name: 'work / agent',
+  status: 'completed',
+  conclusion: 'success',
+  display_title: 'work / agent #68',
+  html_url: `https://github.com/${WORK_REPO}/actions/runs/4001`,
+  created_at: '2026-12-13T10:00:00Z',
+  event: 'workflow_dispatch',
+};
+
+const DISPATCH_WORKFLOW_YAML = [
+  'name: core / dispatch',
+  'on:',
+  '  workflow_dispatch:',
+  '    inputs:',
+  '      target:',
+  '        required: true',
+  '      issue:',
+  '        required: false',
+].join('\n');
+
+const PUBLISH_WORKFLOW_YAML = [
+  'name: core / publish',
+  'on:',
+  '  workflow_dispatch:',
+  '    inputs:',
+  '      target:',
+  '        required: true',
+  '      issue:',
+  '        required: true',
+  '      run_id:',
+  '        required: false',
+].join('\n');
+
+const TEST_USER_WORKFLOW_YAML = [
+  'name: work / test-user',
+  'on:',
+  '  workflow_dispatch:',
+  '    inputs:',
+  '      target:',
+  '        required: true',
+  '      issue:',
+  '        required: true',
+].join('\n');
+
+/** OWNER/REPO из пути GitHub API /repos/{owner}/{repo}/...; null — не репозиторий. */
+function repoFromPath(pathname: string): string | null {
+  const match = /^\/repos\/([^/]+\/[^/]+)(\/|$)/.exec(pathname);
+  return match ? match[1] : null;
+}
 
 // Хранилище шины (P8.1): публичные файлы events.jsonl / modules.json читаются
 // консолью без токена. Приложение пробует оба кандидата из src/config.ts
@@ -177,6 +255,8 @@ interface MockState {
   nonGetRequests: string[];
   /** Тела POST /issues (create_repo-заявки). */
   issuePosts: Array<Record<string, unknown>>;
+  /** Публикации комментариев к issue: номер задачи + тело (retry + audit #15). */
+  commentPosts: Array<{ number: number; body: string }>;
   /** Тело запросов к хранилищу шины и изменяемые ответы (events/modules). */
   busRequests: string[];
   /** Запросы к хранилищу шины, ушедшие с Authorization (должно быть пусто). */
@@ -237,6 +317,23 @@ async function mockGithub(
       issueComments?: Record<string, Array<Record<string, unknown>>>;
       workflowsStatus?: number;
     };
+    /** P6.4 Прогоны: история по репозиториям, права оператора за репозиторий и действия над workflow. */
+    runs?: {
+      /** push-доступ по репозиторию (по умолчанию options.admin для каждого известного репо). */
+      permissions?: Record<string, boolean>;
+      /** Прогоны по репозиторию 'owner/repo' → массив пейлоадов run для GET /actions/runs. */
+      byRepo?: Record<string, Array<Record<string, unknown>>>;
+      /** Источники workflow-файлов по пути для схемы inputs запуска (GET contents/<path>). */
+      workflowSources?: Record<string, string>;
+      /** Ответ POST диспатча: 200 (с телом {html_url}), 204 или 422. */
+      dispatchStatus?: 200 | 204 | 422;
+      /** Ссылка на run в теле ответа 200 (по умолчанию https://github.com/<repo>/actions/runs/<id>). */
+      dispatchRunUrl?: string;
+      /** Ответ POST отмены прогона: 202 или 409. */
+      cancelStatus?: 202 | 409;
+      /** Ответ POST аудита в issue #15: 201 или 403. */
+      auditStatus?: 201 | 403;
+    };
   },
 ): Promise<MockState> {
   const state: MockState = {
@@ -246,6 +343,7 @@ async function mockGithub(
     auditBodies: [],
     nonGetRequests: [],
     issuePosts: [],
+    commentPosts: [],
     busRequests: [],
     busAuthRequests: [],
     bus: {
@@ -268,6 +366,9 @@ async function mockGithub(
   let slotsValue = '2';
   let createdTargetAlias: string | undefined;
   const fail = options.failWritesWith403 === true;
+  const runsOptions = options.runs ?? {};
+  const resolvedWorkflows: Array<{ repo: string; id: number; name: string }> = [];
+  let dispatchRunCounter = 9000;
   // Хранилище шины: публичное чтение events.jsonl/modules.json без токена.
   // Тексты читаются из state.bus при каждом запросе, поэтому тест может
   // менять их между refresh-ами. Оба кандидата адреса отвечают одинаково.
@@ -319,9 +420,13 @@ async function mockGithub(
 
     // Права и секреты зрителя runbook живут в key vault (fah-core), не в
     // fah-docs: мок отвечает только для key vault.
-    if (pathname === `${PATH}` && method === 'GET') {
+    // Права оператора по репозиторию workflow (fah-core и fah-work раздельно).
+    if ((pathname === `${PATH}` || pathname === WORK_PATH) && method === 'GET') {
+      const repo = repoFromPath(pathname) ?? '';
+      const allowed = runsOptions.permissions?.[repo] ?? options.admin;
       return fulfillJson(route, 200, {
-        permissions: { admin: options.admin, push: options.admin, pull: true },
+        default_branch: 'main',
+        permissions: { push: allowed, admin: allowed, pull: true },
       });
     }
     if (pathname === `${PATH}/actions/secrets` && method === 'GET') {
@@ -371,10 +476,20 @@ async function mockGithub(
       state.deletes.push(name);
       return route.fulfill({ status: 204 });
     }
-    if (pathname === `${PATH}/issues/15/comments` && method === 'POST') {
-      state.auditBodies.push(request.postData() ?? '');
+    // Публикация комментария к задаче: retry («/harness retry» в задачу) и
+    // audit-запись в issue #15. Тело не содержит токена — аудит без секретов.
+    const commentMatch = /^\/repos\/[^/]+\/[^/]+\/issues\/(\d+)\/comments$/.exec(pathname);
+    if (commentMatch !== null && method === 'POST') {
+      const number = Number(commentMatch[1]!);
+      const body = request.postData() ?? '';
+      state.commentPosts.push({ number, body });
+      const status = runsOptions.auditStatus ?? 201;
+      if (status === 403) {
+        return fulfillJson(route, 403, { message: 'Resource not accessible by integration' });
+      }
+      if (number === 15) state.auditBodies.push(body);
       return fulfillJson(route, 201, {
-        html_url: `https://github.com/${REPO}/issues/15#issuecomment-e2e`,
+        html_url: `https://github.com/${REPO}/issues/${number}#issuecomment-e2e`,
       });
     }
     // create_repo: POST /issues — создание заявки (номер фиксирован для детерминизма).
@@ -453,26 +568,71 @@ async function mockGithub(
     if (pathname.endsWith('/actions/workflows') && method === 'GET') {
       const status = options.testUser?.workflowsStatus ?? 200;
       if (status !== 200) return fulfillJson(route, status, { message: 'error' });
-      return fulfillJson(route, 200, {
-        workflows: [
-          ...(pathname.startsWith('/repos/free-autonomy-harness/fah-work/')
-            ? [
-                { id: 220, name: 'work / agent', path: '.github/workflows/agent.yml', state: 'active' },
-                { id: 440, name: 'work / test-user', path: '.github/workflows/test-user.yml', state: 'active' },
-              ]
-            : [
-                { id: 101, name: 'core / dispatch', path: '.github/workflows/dispatch.yml', state: 'active' },
-                { id: 102, name: 'core / publish', path: '.github/workflows/publish.yml', state: 'active' },
-              ]),
-        ],
-      });
+      const repo = repoFromPath(pathname) ?? '';
+      const workflows = [
+        ...(pathname.startsWith('/repos/free-autonomy-harness/fah-work/')
+          ? [
+              { id: 220, name: 'work / agent', path: '.github/workflows/agent.yml', state: 'active' },
+              { id: 440, name: 'work / test-user', path: '.github/workflows/test-user.yml', state: 'active' },
+            ]
+          : [
+              { id: 101, name: 'core / dispatch', path: '.github/workflows/dispatch.yml', state: 'active' },
+              { id: 102, name: 'core / publish', path: '.github/workflows/publish.yml', state: 'active' },
+            ]),
+      ];
+      for (const item of workflows) resolvedWorkflows.push({ repo, id: item.id, name: item.name });
+      return fulfillJson(route, 200, { workflows });
     }
     if (/\/actions\/workflows\/440\/runs$/.test(pathname) && method === 'GET') {
       const runs = options.testUser?.runs ?? [];
       return fulfillJson(route, 200, { workflow_runs: runs, total_count: runs.length });
     }
     if (pathname.endsWith('/actions/runs') && method === 'GET') {
-      return fulfillJson(route, 200, { workflow_runs: [], total_count: 0 });
+      const repo = repoFromPath(pathname) ?? '';
+      const runs = runsOptions.byRepo?.[repo] ?? [];
+      return fulfillJson(route, 200, { workflow_runs: runs, total_count: runs.length });
+    }
+    // P6.4: POST диспатча workflow_dispatch — успех 200/201/204, 422 — отклонение.
+    const dispatchMatch = new RegExp('^/repos/[^/]+/[^/]+/actions/workflows/([0-9]+)/dispatches$').exec(pathname);
+    if (dispatchMatch !== null && method === 'POST') {
+      const workflowId = Number(dispatchMatch[1]!);
+      const repo = repoFromPath(pathname) ?? '';
+      const workflow = resolvedWorkflows.find((item) => item.repo === repo && item.id === workflowId);
+      const status = runsOptions.dispatchStatus ?? 200;
+      if (status === 422) {
+        return fulfillJson(route, 422, { message: 'Unexpected inputs provided', errors: [] });
+      }
+      dispatchRunCounter += 1;
+      const runId = dispatchRunCounter;
+      const runUrl = runsOptions.dispatchRunUrl ?? `https://github.com/${repo}/actions/runs/${runId}`;
+      const run = {
+        id: runId,
+        run_number: runId - 9000,
+        name: workflow?.name ?? 'core / dispatch',
+        status: 'queued',
+        conclusion: null,
+        display_title: 'e2e: запуск прогонов',
+        html_url: runUrl,
+        created_at: '2026-12-16T10:00:00Z',
+        event: 'workflow_dispatch',
+        repo,
+      };
+      const byRepo = runsOptions.byRepo ?? (runsOptions.byRepo = {});
+      const repoRuns = byRepo[repo] ?? (byRepo[repo] = []);
+      repoRuns.push(run);
+      if (status === 204) return route.fulfill({ status: 204 });
+      return fulfillJson(route, 200, {
+        workflow_run_id: runId,
+        run_url: `https://api.github.com/repos/${repo}/actions/runs/${runId}`,
+        html_url: runUrl,
+      });
+    }
+    // P6.4: POST отмены прогона — 202 или 409.
+    const cancelMatch = new RegExp('^/repos/[^/]+/[^/]+/actions/runs/([0-9]+)/cancel$').exec(pathname);
+    if (cancelMatch !== null && method === 'POST') {
+      const status = runsOptions.cancelStatus ?? 202;
+      if (status === 409) return fulfillJson(route, 409, { message: 'conflict' });
+      return route.fulfill({ status: 202 });
     }
     // P6.5 обогащение: полные вердикты учредительных issue (GET comments прочих ишью).
     const tuComments = /\/issues\/(\d+)\/comments$/.exec(pathname);
@@ -490,6 +650,16 @@ async function mockGithub(
         contentType: 'text/plain; charset=utf-8',
         body: RUNBOOK_FIXTURE,
       });
+    }
+    // P6.4: источник workflow-файла для схемы inputs запуска (раздел «Прогоны»
+    // читает live-файл workflow по path resolved-워크флоу).
+    const workflowSourceMatch = /^\/repos\/[^/]+\/[^/]+\/contents\/(.github\/workflows\/[^/?#]+\.yml)$/.exec(pathname);
+    if (workflowSourceMatch !== null && method === 'GET') {
+      const source = runsOptions.workflowSources?.[workflowSourceMatch[1]!];
+      if (source !== undefined) {
+        return route.fulfill({ status: 200, contentType: 'text/plain; charset=utf-8', body: source });
+      }
+      return fulfillJson(route, 404, { message: 'Not Found' });
     }
     // Дашборд: манифесты недоступны, задачи пустые — панели это не мешает.
     if (pathname.startsWith(`${PATH}/contents/`)) {
@@ -641,6 +811,12 @@ function collectBusErrors(page: Page): string[] {
 
 function statusOf(row: Locator): Locator {
   return row.locator('.key-slot-status');
+}
+
+/** Выбор пункта «Прогоны» в стартовой навигации и вход в раздел. */
+async function openRunsSection(page: Page): Promise<void> {
+  await page.locator('input[name="console-main-section"][value="runs"]').click();
+  await expect(page.getByRole('heading', { name: 'Прогоны' })).toBeVisible();
 }
 
 test('логин-страница рендерится без ошибок', async ({ page }) => {
@@ -1908,4 +2084,316 @@ test('гостевой режим: публичный дашборд без оп
   await expect(page.getByRole('button', { name: 'Создать репозиторий по задаче #42' })).toBeVisible();
   await expect(page.locator('.key-vault').first()).toBeVisible();
   await expect(page.getByRole('radio')).toHaveCount(5);
+});
+
+test('P6.4 Прогоны: история прогонов из двух репозиториев с правами за репозиторий', async ({ page }) => {
+  const mock = await mockGithub(page, {
+    admin: true,
+    dashboard: { manifests: true },
+    runs: {
+      byRepo: {
+        [REPO]: [CORE_DISPATCH_RUN, CORE_PUBLISH_RUN],
+        [WORK_REPO]: [WORK_AGENT_RUN],
+      },
+      workflowSources: {
+        '.github/workflows/dispatch.yml': DISPATCH_WORKFLOW_YAML,
+        '.github/workflows/publish.yml': PUBLISH_WORKFLOW_YAML,
+        '.github/workflows/test-user.yml': TEST_USER_WORKFLOW_YAML,
+      },
+    },
+  });
+  await seedSession(page);
+
+  await page.goto('/');
+  await openRunsSection(page);
+
+  await expect(page.locator('.runs-operator-badge.is-operator')).toContainText('оператор');
+  await expect(page.locator('.runs-permissions li')).toHaveCount(2);
+  await expect(page.locator('.runs-permissions li').first()).toContainText(`${REPO}: admin`);
+  await expect(page.locator('.runs-permissions li').last()).toContainText(`${WORK_REPO}: admin`);
+
+  await expect(page.locator('.runs-list .run-item')).toHaveCount(3);
+  await expect(page.locator('.run-item').first()).toContainText('core / publish · run #12');
+  await expect(page.locator('.run-item').nth(1)).toContainText('core / dispatch · run #11');
+  await expect(page.locator('.run-item').last()).toContainText('work / agent · run #3');
+
+  expect(mock.nonGetRequests).toEqual([]);
+});
+
+test('P6.4 Прогоны: гость — только чтение, операторские действия скрыты, не-GET запросов нет', async ({
+  page,
+}) => {
+  const mock = await mockGithub(page, {
+    admin: false,
+    dashboard: { manifests: true },
+    runs: {
+      byRepo: { [REPO]: [CORE_DISPATCH_RUN], [WORK_REPO]: [WORK_AGENT_RUN] },
+      workflowSources: {
+        '.github/workflows/dispatch.yml': DISPATCH_WORKFLOW_YAML,
+        '.github/workflows/publish.yml': PUBLISH_WORKFLOW_YAML,
+        '.github/workflows/test-user.yml': TEST_USER_WORKFLOW_YAML,
+      },
+    },
+  });
+
+  await page.goto('/');
+  await openRunsSection(page);
+
+  await expect(page.locator('.runs-operator-badge:not(.is-operator)')).toContainText('только чтение');
+  await expect(page.locator('.runs-form')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Отменить/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /^Retry в #/ })).toHaveCount(0);
+  await expect(page.locator('.runs-list .run-item')).toHaveCount(2);
+
+  expect(mock.nonGetRequests).toEqual([]);
+});
+
+test('P6.4 Прогоны: за запуск отвечают права именно за репозиторий workflow', async ({ page }) => {
+  const mock = await mockGithub(page, {
+    admin: true,
+    dashboard: { manifests: true },
+    runs: {
+      permissions: { [REPO]: true, [WORK_REPO]: false },
+      byRepo: { [REPO]: [CORE_DISPATCH_RUN], [WORK_REPO]: [WORK_AGENT_RUN] },
+      workflowSources: {
+        '.github/workflows/dispatch.yml': DISPATCH_WORKFLOW_YAML,
+        '.github/workflows/publish.yml': PUBLISH_WORKFLOW_YAML,
+        '.github/workflows/test-user.yml': TEST_USER_WORKFLOW_YAML,
+      },
+    },
+  });
+  await seedSession(page);
+
+  await page.goto('/');
+  await openRunsSection(page);
+
+  await expect(page.locator('.runs-permissions li').first()).toContainText(`${REPO}: admin`);
+  await expect(page.locator('.runs-permissions li').last()).toContainText(`${WORK_REPO}: только чтение`);
+
+  // Запуск core / dispatch доступен (push в fah-core).
+  await expect(page.getByRole('button', { name: 'Запустить прогон' })).toBeEnabled();
+  // work / test-user живёт в fah-work — без push за репо запуск недоступен.
+  await page.locator('#runs-workflow').selectOption('testUser');
+  await expect(page.getByRole('button', { name: 'Запустить прогон' })).toBeDisabled();
+  await expect(page.locator('.runs-form .runs-note')).toContainText(`Нет push-доступа к ${WORK_REPO}`);
+
+  // Прогон из fah-work: отмена недоступна, retry — доступен (push в core есть).
+  const workRun = page.locator('.run-item').filter({ hasText: 'work / agent · run #3' });
+  await expect(workRun.getByRole('button', { name: 'Отменить' })).toHaveCount(0);
+  await expect(workRun.getByRole('button', { name: 'Retry в #68' })).toBeVisible();
+
+  expect(mock.nonGetRequests).toEqual([]);
+});
+
+test('P6.4 Прогоны: диспатч пишет аудит в #15 и обновляет историю', async ({ page }) => {
+  const dispatchRunUrl = `https://github.com/${REPO}/actions/runs/9003`;
+  const mock = await mockGithub(page, {
+    admin: true,
+    dashboard: { manifests: true },
+    runs: {
+      dispatchStatus: 200,
+      dispatchRunUrl,
+      byRepo: {
+        [REPO]: [CORE_DISPATCH_RUN, CORE_PUBLISH_RUN],
+        [WORK_REPO]: [WORK_AGENT_RUN],
+      },
+      workflowSources: {
+        '.github/workflows/dispatch.yml': DISPATCH_WORKFLOW_YAML,
+        '.github/workflows/publish.yml': PUBLISH_WORKFLOW_YAML,
+        '.github/workflows/test-user.yml': TEST_USER_WORKFLOW_YAML,
+      },
+    },
+  });
+  await seedSession(page);
+
+  await page.goto('/');
+  await openRunsSection(page);
+
+  await page.locator('#runs-input-target').fill('console');
+  await page.locator('#runs-input-issue').fill('66');
+  await page.getByRole('button', { name: 'Запустить прогон' }).click();
+
+  await expect(page.locator('.runs-action-ok')).toContainText('Запуск отправлен');
+  await expect(page.locator('.runs-action-ok')).toContainText('Audit-запись добавлена в issue #15.');
+  await expect(page.locator('.runs-list .run-item')).toHaveCount(4);
+  await expect(page.locator(`a[href="${dispatchRunUrl}"]`)).toBeVisible();
+
+  const auditBody = mock.auditBodies[0] ?? '';
+  expect(auditBody).toContain('action=dispatch');
+  expect(auditBody).toContain('issue=66');
+  expect(auditBody).toContain('target=console');
+  expect(auditBody).toContain(`link=${dispatchRunUrl}`);
+  expect(auditBody).not.toContain('e2e-fake-token');
+
+  expect(mock.nonGetRequests).toEqual([
+    `POST /repos/${REPO}/actions/workflows/101/dispatches`,
+    `POST /repos/${REPO}/issues/15/comments`,
+  ]);
+});
+
+test('P6.4 Прогоны: 422 при диспатче — ошибка без аудита и без новой записи в истории', async ({
+  page,
+}) => {
+  const mock = await mockGithub(page, {
+    admin: true,
+    dashboard: { manifests: true },
+    runs: {
+      dispatchStatus: 422,
+      byRepo: { [REPO]: [CORE_DISPATCH_RUN] },
+      workflowSources: { '.github/workflows/dispatch.yml': DISPATCH_WORKFLOW_YAML },
+    },
+  });
+  await seedSession(page);
+
+  await page.goto('/');
+  await openRunsSection(page);
+
+  await page.locator('#runs-input-target').fill('console');
+  await page.locator('#runs-input-issue').fill('66');
+  await page.getByRole('button', { name: 'Запустить прогон' }).click();
+
+  await expect(page.locator('.runs-action-error')).toContainText('422');
+  await expect(page.locator('.runs-action-error')).toContainText('Unexpected inputs provided');
+  await expect(mock.auditBodies).toHaveLength(0);
+  await expect(page.locator('.runs-list .run-item')).toHaveCount(1);
+
+  expect(mock.nonGetRequests).toEqual([`POST /repos/${REPO}/actions/workflows/101/dispatches`]);
+});
+
+test('P6.4 Прогоны: отмена активного прогона пишет аудит', async ({ page }) => {
+  const mock = await mockGithub(page, {
+    admin: true,
+    dashboard: { manifests: true },
+    runs: {
+      cancelStatus: 202,
+      byRepo: {
+        [REPO]: [CORE_DISPATCH_RUN, CORE_PUBLISH_RUN],
+        [WORK_REPO]: [WORK_AGENT_RUN],
+      },
+      workflowSources: {
+        '.github/workflows/dispatch.yml': DISPATCH_WORKFLOW_YAML,
+        '.github/workflows/publish.yml': PUBLISH_WORKFLOW_YAML,
+        '.github/workflows/test-user.yml': TEST_USER_WORKFLOW_YAML,
+      },
+    },
+  });
+  await seedSession(page);
+
+  await page.goto('/');
+  await openRunsSection(page);
+
+  const publishRun = page.locator('.run-item').filter({ hasText: 'core / publish · run #12' });
+  await expect(publishRun.getByRole('button', { name: 'Отменить' })).toBeVisible();
+  await publishRun.getByRole('button', { name: 'Отменить' }).click();
+
+  await expect(page.locator('.runs-action-ok')).toContainText('Отмена запрошена');
+  await expect(page.locator('.runs-action-ok')).toContainText('Audit-запись добавлена в issue #15.');
+  const auditBody = mock.auditBodies[0] ?? '';
+  expect(auditBody).toContain('action=cancel');
+  expect(auditBody).toContain('run=3002');
+  expect(auditBody).toContain('issue=67');
+
+  expect(mock.nonGetRequests).toEqual([
+    `POST /repos/${REPO}/actions/runs/3002/cancel`,
+    `POST /repos/${REPO}/issues/15/comments`,
+  ]);
+});
+
+test('P6.4 Прогоны: 409 при отмене — ошибка без аудита', async ({ page }) => {
+  const mock = await mockGithub(page, {
+    admin: true,
+    dashboard: { manifests: true },
+    runs: {
+      cancelStatus: 409,
+      byRepo: { [REPO]: [CORE_PUBLISH_RUN] },
+      workflowSources: { '.github/workflows/publish.yml': PUBLISH_WORKFLOW_YAML },
+    },
+  });
+  await seedSession(page);
+
+  await page.goto('/');
+  await openRunsSection(page);
+
+  const publishRun = page.locator('.run-item').filter({ hasText: 'core / publish · run #12' });
+  await publishRun.getByRole('button', { name: 'Отменить' }).click();
+
+  await expect(page.locator('.runs-action-error')).toContainText('409');
+  await expect(page.locator('.runs-action-error')).toContainText('нельзя отменить');
+  await expect(mock.auditBodies).toHaveLength(0);
+
+  expect(mock.nonGetRequests).toEqual([`POST /repos/${REPO}/actions/runs/3002/cancel`]);
+});
+
+test('P6.4 Прогоны: retry публикует комментарий «/harness retry» и пишет аудит', async ({
+  page,
+}) => {
+  const mock = await mockGithub(page, {
+    admin: true,
+    dashboard: { manifests: true },
+    runs: {
+      byRepo: { [REPO]: [CORE_DISPATCH_RUN], [WORK_REPO]: [WORK_AGENT_RUN] },
+      workflowSources: {
+        '.github/workflows/dispatch.yml': DISPATCH_WORKFLOW_YAML,
+        '.github/workflows/publish.yml': PUBLISH_WORKFLOW_YAML,
+        '.github/workflows/test-user.yml': TEST_USER_WORKFLOW_YAML,
+      },
+    },
+  });
+  await seedSession(page);
+
+  await page.goto('/');
+  await openRunsSection(page);
+
+  const dispatchRun = page.locator('.run-item').filter({ hasText: 'core / dispatch · run #11' });
+  await expect(dispatchRun.getByRole('button', { name: 'Retry в #66' })).toBeVisible();
+  await dispatchRun.getByRole('button', { name: 'Retry в #66' }).click();
+
+  await expect(page.locator('.runs-action-ok')).toContainText('Retry отправлен');
+  await expect(page.locator('.runs-action-ok')).toContainText('Audit-запись добавлена в issue #15.');
+
+  const retryComment = mock.commentPosts.find((item) => item.number === 66);
+  expect(retryComment?.body).toContain('/harness retry');
+  const auditBody = mock.auditBodies[0] ?? '';
+  expect(auditBody).toContain('action=retry');
+  expect(auditBody).toContain('run=3001');
+  expect(auditBody).toContain('issue=66');
+
+  expect(mock.nonGetRequests).toEqual([
+    `POST /repos/${REPO}/issues/66/comments`,
+    `POST /repos/${REPO}/issues/15/comments`,
+  ]);
+});
+
+test('P6.4 Прогоны: сбой аудита (403) — предупреждение без ложного успеха', async ({
+  page,
+}) => {
+  const dispatchRunUrl = `https://github.com/${REPO}/actions/runs/9004`;
+  const mock = await mockGithub(page, {
+    admin: true,
+    dashboard: { manifests: true },
+    runs: {
+      dispatchStatus: 200,
+      dispatchRunUrl,
+      auditStatus: 403,
+      byRepo: { [REPO]: [CORE_DISPATCH_RUN], [WORK_REPO]: [WORK_AGENT_RUN] },
+      workflowSources: { '.github/workflows/dispatch.yml': DISPATCH_WORKFLOW_YAML },
+    },
+  });
+  await seedSession(page);
+
+  await page.goto('/');
+  await openRunsSection(page);
+
+  await page.locator('#runs-input-target').fill('console');
+  await page.locator('#runs-input-issue').fill('66');
+  await page.getByRole('button', { name: 'Запустить прогон' }).click();
+
+  await expect(page.locator('.runs-action-ok')).toContainText('Запуск отправлен');
+  await expect(page.locator('.runs-note').filter({ hasText: /не записана/ })).toBeVisible();
+  await expect(mock.auditBodies).toHaveLength(0);
+
+  expect(mock.nonGetRequests).toEqual([
+    `POST /repos/${REPO}/actions/workflows/101/dispatches`,
+    `POST /repos/${REPO}/issues/15/comments`,
+  ]);
 });
