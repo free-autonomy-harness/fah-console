@@ -822,7 +822,19 @@ async function openRunsSection(page: Page): Promise<void> {
 test('логин-страница рендерится без ошибок', async ({ page }) => {
   const consoleErrors: string[] = [];
   page.on('console', (message) => {
-    if (message.type() === 'error') consoleErrors.push(message.text());
+    if (message.type() !== 'error') return;
+    // Шумные 404 ресурсов, а не ошибки приложения: отсутствующий alternate-icon
+    // (/logo.svg) и публичная шина, пока fah-core/data не заполнена.
+    const url = message.location()?.url ?? '';
+    if (
+      /^Failed to load resource/.test(message.text()) &&
+      (url.endsWith('/logo.svg') ||
+        url.startsWith(BUS_RAW_BASE) ||
+        url.startsWith(BUS_PAGES_BASE))
+    ) {
+      return;
+    }
+    consoleErrors.push(message.text());
   });
   page.on('pageerror', (error) => consoleErrors.push(String(error)));
 
