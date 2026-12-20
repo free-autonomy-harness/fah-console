@@ -324,3 +324,36 @@ test('гостевой сценарий: только публичная ист�
   expect(mock.runsAuthHeaders.length).toBeGreaterThan(0);
   expect(mock.runsAuthHeaders.every((header) => header === undefined)).toBe(true);
 });
+
+test('guard wiring: гость без capability не вызывает мутации даже при mock push', async ({
+  page,
+}) => {
+  // Синтетическое состояние: GitHub «подтверждает» push гостю. Реальный гость
+  // push не получает; мок нужен, чтобы пройти первый (per-repo) гейт и дойти
+  // до второго — capability writeRuns. Так тест пинит wiring guard'а в
+  // обработчиках dispatch/cancel/retry: заглушка вместо гейта или удалённый
+  // вызов не дадут AccessDeniedError и (для заглушки) уйдут в API.
+  const mock = await mockGithub(page, { operator: true });
+  const pageErrors: string[] = [];
+  page.on('pageerror', (error) => pageErrors.push(error.message));
+
+  await page.goto('/');
+  const runs = page.locator('#section-runs');
+  await expect(runs.locator('.runs-form')).toBeVisible();
+  await expect(runs.locator('.runs-operator-badge')).toHaveText('оператор');
+
+  await page.locator('#runs-input-target').fill('console');
+  await page.locator('#runs-input-issue').fill(String(TASK_ISSUE));
+  await runs.getByRole('button', { name: 'Запустить прогон' }).click();
+  await runItem(page, 41).getByRole('button', { name: 'Отменить' }).click();
+  await runItem(page, 41).getByRole('button', { name: `Retry в #${TASK_ISSUE}` }).click();
+
+  // Каждая мутация падает на requireCapability(writeRuns), а не уходит в API.
+  await expect.poll(() => pageErrors.length).toBe(3);
+  for (const message of pageErrors) expect(message).toContain('writeRuns');
+  expect(mock.dispatches).toEqual([]);
+  expect(mock.cancels).toEqual([]);
+  expect(mock.retryComments).toEqual([]);
+  expect(mock.auditBodies).toEqual([]);
+  expect(mock.nonGetRequests).toEqual([]);
+});
