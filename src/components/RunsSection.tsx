@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, FormEvent } from 'react';
+import { accessFor, requireCapability } from '../access';
 import {
   AUDIT_ISSUE_NUMBER,
   CORE_REPO,
@@ -13,6 +14,7 @@ import {
   cancelWorkflowRun,
   defaultBranchForRepo,
   dispatchWorkflow,
+  gateRunMutation,
   isActiveRun,
   loadOperatorStatus,
   loadRunsHistory,
@@ -62,6 +64,7 @@ interface RunsSectionProps {
  */
 export function RunsSection({ session }: RunsSectionProps) {
   const accessToken = session?.accessToken ?? null;
+  const access = accessFor(session);
   const [context, setContext] = useState<RunsContext | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -166,6 +169,8 @@ export function RunsSection({ session }: RunsSectionProps) {
     // auditAndFinish вызывается только после успешных действий, которые
     // сами требуют сессию; гостю сюда путь закрыт.
     if (session === null) return;
+    // Audit-пост — тоже мутация раздела: capability writeRuns проверяется и здесь.
+    requireCapability(access, 'writeRuns');
     const audit = await writeAuditEntry(session.accessToken, entry);
     if (audit.ok) {
       setActionInfo(`${okMessage} Audit-запись добавлена в issue #15.`);
@@ -191,16 +196,18 @@ export function RunsSection({ session }: RunsSectionProps) {
     if (busy !== null || context === null) return;
     const entry = dispatchable.find((item) => item.key === selectedKey);
     if (entry === undefined) return;
-    if (session === null) {
-      setActionError('Войдите через GitHub, чтобы запускать workflow.');
+    const gate = gateRunMutation(
+      access,
+      context.operator,
+      entry.workflow.repo,
+      `Нет push-доступа к ${entry.workflow.repo}: запуск «${entry.workflow.name}» недоступен.`,
+    );
+    if (!gate.ok) {
+      setActionError(gate.message);
       return;
     }
-    if (!canOperateRepo(context.operator, entry.workflow.repo)) {
-      setActionError(
-        `Нет push-доступа к ${entry.workflow.repo}: запуск «${entry.workflow.name}» недоступен.`,
-      );
-      return;
-    }
+    // Второй гейт гарантирует writeRuns, а он есть только у OAuth-сессии.
+    if (session === null) return;
     const busyKey = `dispatch:${selectedKey}`;
     setBusy(busyKey);
     setActionError(null);
@@ -233,14 +240,18 @@ export function RunsSection({ session }: RunsSectionProps) {
 
   const handleCancel = async (run: RunRecord): Promise<void> => {
     if (busy !== null) return;
-    if (session === null) {
-      setActionError('Войдите через GitHub, чтобы отменить прогон.');
+    const gate = gateRunMutation(
+      access,
+      context?.operator ?? null,
+      run.repo,
+      `Нет push-доступа к ${run.repo}: отмена прогона недоступна.`,
+    );
+    if (!gate.ok) {
+      setActionError(gate.message);
       return;
     }
-    if (!canOperateRepo(context?.operator ?? null, run.repo)) {
-      setActionError(`Нет push-доступа к ${run.repo}: отмена прогона недоступна.`);
-      return;
-    }
+    // Второй гейт гарантирует writeRuns, а он есть только у OAuth-сессии.
+    if (session === null) return;
     const busyKey = `cancel:${run.id}`;
     setBusy(busyKey);
     setActionError(null);
@@ -266,18 +277,22 @@ export function RunsSection({ session }: RunsSectionProps) {
 
   const handleRetry = async (run: RunRecord): Promise<void> => {
     if (busy !== null) return;
-    if (session === null) {
-      setActionError('Войдите через GitHub, чтобы отправить retry.');
-      return;
-    }
     if (run.issue === null) {
       setActionError(`У прогона ${run.id} не распознан номер задачи: retry-комментарий некуда писать.`);
       return;
     }
-    if (!canOperateRepo(context?.operator ?? null, CORE_REPO)) {
-      setActionError(`Нет push-доступа к ${CORE_REPO}: retry-комментарий недоступен.`);
+    const gate = gateRunMutation(
+      access,
+      context?.operator ?? null,
+      CORE_REPO,
+      `Нет push-доступа к ${CORE_REPO}: retry-комментарий недоступен.`,
+    );
+    if (!gate.ok) {
+      setActionError(gate.message);
       return;
     }
+    // Второй гейт гарантирует writeRuns, а он есть только у OAuth-сессии.
+    if (session === null) return;
     const busyKey = `retry:${run.id}`;
     setBusy(busyKey);
     setActionError(null);
