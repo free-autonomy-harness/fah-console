@@ -12,6 +12,8 @@
 
 import { parseTargetManifest } from './dashboard';
 import { CORE_REPO, KEY_AUDIT_ISSUE_NUMBER } from './config';
+import { requireCapability } from './access';
+import type { AccessPolicy } from './access';
 
 const GITHUB_API_URL = 'https://api.github.com';
 
@@ -120,13 +122,44 @@ export function canOperateRepo(
   operator: OperatorStatus | null,
   repo: string,
 ): boolean {
-  if (operator === null) return false;
-  return operator.repos.some((item) => item.repo === repo && (item.push || item.admin));
+  if (operator === null || typeof operator !== 'object') return false;
+  if (typeof repo !== 'string' || repo === '') return false;
+  if (!Array.isArray(operator.repos)) return false;
+  // Только строгий boolean из ответа GitHub: truthy-мусор не даёт права.
+  return operator.repos.some(
+    (item) => item?.repo === repo && (item?.push === true || item?.admin === true),
+  );
+}
+
+export type RunMutationGate = { ok: true } | { ok: false; message: string };
+
+/**
+ * Единый гейт мутирующих действий «Прогонов» (dispatch/cancel/retry): сначала
+ * per-repo право push/admin (как и раньше), затем capability writeRuns.
+ *
+ * Per-repo отказ возвращается значением — UI показывает его в actionError.
+ * Отсутствие capability бросает AccessDeniedError: гостю закрыт и программный
+ * путь, а не только скрытая кнопка. Для authenticated обе capability есть,
+ * поэтому второй гейт там всегда проходит.
+ */
+export function gateRunMutation(
+  access: AccessPolicy,
+  operator: OperatorStatus | null,
+  repo: string,
+  deniedMessage: string,
+): RunMutationGate {
+  if (!canOperateRepo(operator, repo)) return { ok: false, message: deniedMessage };
+  requireCapability(access, 'writeRuns');
+  return { ok: true };
 }
 
 /** Default branch конкретного репо из прав оператора; fallback — main. */
 export function defaultBranchForRepo(operator: OperatorStatus | null, repo: string): string {
-  return operator?.repos.find((item) => item.repo === repo)?.defaultBranch ?? 'main';
+  if (operator === null || typeof operator !== 'object' || !Array.isArray(operator.repos)) {
+    return 'main';
+  }
+  const branch = operator.repos.find((item) => item?.repo === repo)?.defaultBranch;
+  return typeof branch === 'string' && branch !== '' ? branch : 'main';
 }
 
 /** Репозитории, где живут workflow: core всегда, work/publish-репо из резолва. */

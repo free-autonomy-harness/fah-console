@@ -11,6 +11,7 @@ import {
   cancelWorkflowRun,
   defaultBranchForRepo,
   dispatchWorkflow,
+  gateRunMutation,
   isActiveRun,
   loadOperatorStatus,
   loadRunsHistory,
@@ -27,8 +28,10 @@ import {
   sanitizeAuditValue,
   writeAuditEntry,
 } from './runs';
-import type { ResolvedWorkflow } from './runs';
+import type { OperatorStatus, ResolvedWorkflow } from './runs';
 import { CORE_REPO as CANON_CORE_REPO, KEY_AUDIT_ISSUE_NUMBER } from './config';
+import { AccessDeniedError, GUEST_ACCESS, accessFor } from './access';
+import type { Session } from './auth/types';
 
 function json(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -750,5 +753,191 @@ describe('loadWorkflowInputsSchema', () => {
     expect(failed.source).toBe('fallback');
     expect(failed.schema).toEqual(FALLBACK_INPUT_SCHEMAS.dispatch);
     expect(failed.note).toContain('404');
+  });
+
+  it('неизвестный path и workflow без workflow_dispatch → fallback с note, без запроса', async () => {
+    const noPath = await loadWorkflowInputsSchema('token', workflow({ path: '' }), {
+      fetchImpl: async () => {
+        throw new Error('не должно быть запроса');
+      },
+    });
+    expect(noPath).toMatchObject({ source: 'fallback' });
+    expect(noPath.schema).toEqual(FALLBACK_INPUT_SCHEMAS.dispatch);
+    expect(noPath.note).toContain('Путь');
+
+    const noDispatch = await loadWorkflowInputsSchema('token', workflow(), {
+      fetchImpl: async () => text('name: publish\non:\n  workflow_call: {}\n'),
+    });
+    expect(noDispatch).toMatchObject({ source: 'fallback' });
+    expect(noDispatch.note).toContain('workflow_dispatch');
+  });
+});
+
+const PUSH_OPERATOR: OperatorStatus = {
+  isOperator: true,
+  defaultBranch: 'main',
+  note: null,
+  repos: [{ repo: CORE_REPO, push: true, admin: false, defaultBranch: 'main' }],
+};
+
+const SESSION: Session = {
+  userId: 42,
+  login: 'octo-operator',
+  name: 'Octo Operator',
+  avatarUrl: null,
+  accessToken: 'oauth-token',
+  scopes: 'read:user,public_repo,repo',
+  createdAt: '2026-12-18T00:00:00.000Z',
+};
+
+describe('gateRunMutation', () => {
+  it('per-repo право остаётся первым гейтом: без него отказ-значение, а не throw', () => {
+    expect(gateRunMutation(GUEST_ACCESS, null, CORE_REPO, 'Нет push-доступа')).toEqual({
+      ok: false,
+      message: 'Нет push-доступа',
+    });
+    expect(gateRunMutation(accessFor(SESSION), null, CORE_REPO, 'Нет push-доступа')).toEqual({
+      ok: false,
+      message: 'Нет push-доступа',
+    });
+  });
+
+  it('гость с подтверждённым per-repo правом падает на capability writeRuns: AccessDeniedError', () => {
+    let caught: unknown = null;
+    try {
+      gateRunMutation(GUEST_ACCESS, PUSH_OPERATOR, CORE_REPO, 'Нет push-доступа');
+    } catch (cause) {
+      caught = cause;
+    }
+    expect(caught).toBeInstanceOf(AccessDeniedError);
+    expect((caught as AccessDeniedError).capability).toBe('writeRuns');
+
+    expect(() => gateRunMutation(accessFor(null), PUSH_OPERATOR, CORE_REPO, 'x')).toThrow(AccessDeniedError);
+  });
+
+  it('authenticated оператор с push/admin проходит оба гейта', () => {
+    expect(gateRunMutation(accessFor(SESSION), PUSH_OPERATOR, CORE_REPO, 'x')).toEqual({ ok: true });
+    const admin: OperatorStatus = {
+      ...PUSH_OPERATOR,
+      repos: [{ repo: CORE_REPO, push: false, admin: true, defaultBranch: 'main' }],
+    };
+    expect(gateRunMutation(accessFor(SESSION), admin, CORE_REPO, 'x')).toEqual({ ok: true });
+  });
+
+  it('authenticated без прав на конкретный репозиторий получает per-repo отказ', () => {
+    const workOnly: OperatorStatus = {
+      ...PUSH_OPERATOR,
+      repos: [{ repo: 'free-autonomy-harness/fah-work', push: true, admin: false, defaultBranch: 'main' }],
+    };
+    expect(gateRunMutation(accessFor(SESSION), workOnly, CORE_REPO, 'Нет push-доступа к core')).toEqual({
+      ok: false,
+      message: 'Нет push-доступа к core',
+    });
+  });
+});
+
+describe('ошибки и края мутирующих действий', () => {
+  it('dispatch без ref не делает запрос и возвращает validation', async () => {
+    const fetchImpl = vi.fn();
+    const result = await dispatchWorkflow('token', workflow(), '  ', {}, { fetchImpl });
+    expect(result).toMatchObject({ ok: false, kind: 'validation' });
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('dispatch: 401 объясняет мёртвую OAuth-сессию, path без файла даёт общий runs-URL', async () => {
+    const unauthorized = await dispatchWorkflow('token', workflow(), 'main', {}, {
+      fetchImpl: async () => json({ message: 'Bad credentials' }, 401),
+    });
+    expect(unauthorized).toMatchObject({ ok: false, kind: 'github', status: 401 });
+    if (!unauthorized.ok) expect(unauthorized.message).toContain('Выйдите и войдите снова');
+
+    const noPath = await dispatchWorkflow('token', workflow({ path: '' }), 'main', {}, {
+      fetchImpl: async () => new Response(null, { status: 204 }),
+    });
+    expect(noPath).toMatchObject({ ok: true, link: `https://github.com/${CORE_REPO}/actions` });
+  });
+
+  it('cancel: 200 тоже успех, сетевой сбой не маскируется', async () => {
+    const active = mapWorkflowRun(runPayload({ status: 'queued', conclusion: null }), CORE_REPO)!;
+    const ok = await cancelWorkflowRun('token', active, {
+      fetchImpl: async () => new Response(null, { status: 200 }),
+    });
+    expect(ok).toMatchObject({ ok: true, link: active.htmlUrl });
+
+    const failed = await cancelWorkflowRun('token', active, {
+      fetchImpl: async () => {
+        throw new TypeError('network down');
+      },
+    });
+    expect(failed).toMatchObject({ ok: false, kind: 'network' });
+  });
+
+  it('retry-комментарий: 403 и сетевой сбой возвращают явные ошибки', async () => {
+    const forbidden = await postIssueComment('token', 66, RETRY_COMMENT_BODY, {
+      fetchImpl: async () => json({ message: 'forbidden' }, 403),
+    });
+    expect(forbidden).toMatchObject({ ok: false, kind: 'github', status: 403 });
+    if (!forbidden.ok) expect(forbidden.message).toContain('Нет прав');
+
+    const network = await postIssueComment('token', 66, RETRY_COMMENT_BODY, {
+      fetchImpl: async () => {
+        throw new TypeError('network down');
+      },
+    });
+    expect(network).toMatchObject({ ok: false, kind: 'network' });
+  });
+
+  it('loadRunsHistory: пустой каталог не делает запросов; malformed ответ → ошибка репо', async () => {
+    const fetchImpl = vi.fn();
+    await expect(loadRunsHistory('token', [], { fetchImpl })).resolves.toEqual({ runs: [], errors: [] });
+    expect(fetchImpl).not.toHaveBeenCalled();
+
+    const malformed = await loadRunsHistory('token', [workflow()], {
+      fetchImpl: async () => json({ nope: true }),
+    });
+    expect(malformed.runs).toEqual([]);
+    expect(malformed.errors[0]).toContain('workflow_runs');
+  });
+
+  it('loadRunsHistory: сортировка по времени и лимит истории', async () => {
+    const many = Array.from({ length: 20 }, (_unused, index) =>
+      runPayload({
+        id: index + 1,
+        created_at: `2026-12-11T${String(index).padStart(2, '0')}:00:00Z`,
+      }),
+    );
+    const result = await loadRunsHistory('token', [workflow()], {
+      fetchImpl: async () => json({ workflow_runs: many }),
+    });
+    expect(result.runs).toHaveLength(15);
+    expect(result.runs[0]?.id).toBe(20);
+    expect(result.runs.at(-1)?.id).toBe(6);
+  });
+
+  it('loadWorkflowCatalog пропускает удалённый вручную workflow', async () => {
+    const result = await loadWorkflowCatalog('token', {
+      fetchImpl: async (input) => {
+        const url = new URL(String(input));
+        if (url.pathname === `/repos/${CORE_REPO}/contents/targets/core.yml`) {
+          return text(`alias: core\nrepo: ${CORE_REPO}\n`);
+        }
+        if (url.pathname === `/repos/${CORE_REPO}/contents/targets/work.yml`) return text('missing', 404);
+        if (url.pathname === `/repos/${CORE_REPO}/actions/workflows`) {
+          return json({
+            workflows: [
+              {
+                id: 101,
+                name: WORKFLOW_NAMES.dispatch,
+                path: '.github/workflows/dispatch.yml',
+                state: 'deleted_manually_without_disabled',
+              },
+            ],
+          });
+        }
+        throw new Error(`unexpected URL ${url.toString()}`);
+      },
+    });
+    expect(result.workflows).toEqual([]);
+    expect(result.notes.some((note) => note.includes(WORKFLOW_NAMES.dispatch))).toBe(true);
   });
 });
