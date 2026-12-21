@@ -21,8 +21,42 @@ export interface AccessPolicy {
   readonly capabilities: ReadonlySet<ConsoleCapability>;
 }
 
-const AUTHENTICATED_CAPABILITIES: ReadonlySet<ConsoleCapability> = new Set(CONSOLE_CAPABILITIES);
-const GUEST_CAPABILITIES: ReadonlySet<ConsoleCapability> = new Set();
+/** Единственный источник истины, что вообще может значить capability. */
+const CAPABILITY_VALUES: ReadonlySet<string> = new Set<string>(CONSOLE_CAPABILITIES);
+
+/** Наборы, созданные immutableCapabilities: только им доверяем как контейнеру. */
+const TRUSTED_CAPABILITY_SETS = new WeakSet<object>();
+
+/**
+ * Иммутабельный набор capability: снаружи виден только ReadonlySet-фасад
+ * (size/has/итерация), а backing Set живёт в замыкании и недоступен.
+ * Object.freeze закрывает подмену методов через props/кэш, а сам Set нельзя
+ * получить и мутировать: add/delete/clear не существуют.
+ */
+function immutableCapabilities(values: Iterable<ConsoleCapability>): ReadonlySet<ConsoleCapability> {
+  const backing = new Set<ConsoleCapability>();
+  for (const value of values) {
+    if (CAPABILITY_VALUES.has(value)) backing.add(value);
+  }
+  const facade: ReadonlySet<ConsoleCapability> = {
+    get size(): number {
+      return backing.size;
+    },
+    has: (value: ConsoleCapability): boolean =>
+      CAPABILITY_VALUES.has(value) && backing.has(value),
+    entries: () => backing.entries(),
+    keys: () => backing.keys(),
+    values: () => backing.values(),
+    forEach: (callbackfn, thisArg) => backing.forEach(callbackfn, thisArg),
+    [Symbol.iterator]: () => backing.values(),
+  };
+  TRUSTED_CAPABILITY_SETS.add(facade);
+  return Object.freeze(facade);
+}
+
+const AUTHENTICATED_CAPABILITIES: ReadonlySet<ConsoleCapability> =
+  immutableCapabilities(CONSOLE_CAPABILITIES);
+const GUEST_CAPABILITIES: ReadonlySet<ConsoleCapability> = immutableCapabilities([]);
 
 export const GUEST_ACCESS: AccessPolicy = Object.freeze({
   mode: 'guest',
@@ -30,9 +64,16 @@ export const GUEST_ACCESS: AccessPolicy = Object.freeze({
   capabilities: GUEST_CAPABILITIES,
 });
 
+/** Подтверждённая личность: положительный целый GitHub user id. */
+function isValidUserId(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0;
+}
+
 /** Профиль должен прийти из серверной OAuth-сессии, а не из client input/storage. */
 export function accessFor(session: Session | null): AccessPolicy {
-  if (session === null) return GUEST_ACCESS;
+  // Сессия с повреждённым/подменённым user id не даёт даже authenticated mode:
+  // fail-closed в гостя, а не «авторизован, но без capability».
+  if (session === null || !isValidUserId(session.userId)) return GUEST_ACCESS;
   return Object.freeze({
     mode: 'authenticated' as const,
     userId: session.userId,
@@ -40,15 +81,41 @@ export function accessFor(session: Session | null): AccessPolicy {
   });
 }
 
+/**
+ * Локальная копия набора capability. Контейнеру и его has() не доверяем:
+ * принимаем только настоящий Set или наш иммутабельный фасад, копируем
+ * значения и отбрасываем набор целиком, если хоть одно значение вне
+ * whitelist. null — набор недоверенный (fail closed).
+ */
+function snapshotCapabilities(value: unknown): Set<ConsoleCapability> | null {
+  const isTrusted =
+    typeof value === 'object' && value !== null && TRUSTED_CAPABILITY_SETS.has(value);
+  if (!isTrusted && !(value instanceof Set)) return null;
+  let snapshot: Set<unknown>;
+  try {
+    // Итерация, а не value.has: прокси/подделка не решает, что попадёт в копию.
+    snapshot = new Set(value as Iterable<unknown>);
+  } catch {
+    return null;
+  }
+  const checked = new Set<ConsoleCapability>();
+  for (const item of snapshot) {
+    if (typeof item !== 'string' || !CAPABILITY_VALUES.has(item)) return null;
+    checked.add(item as ConsoleCapability);
+  }
+  return checked;
+}
+
 export function hasCapability(access: AccessPolicy, capability: ConsoleCapability): boolean {
-  // Подтверждённый mode сессии решает доступ, а не содержимое набора:
-  // Object.freeze не защищает внутренности Set от мутации, поэтому гость
-  // не получает capability даже из изменённого/подсунутого контейнера.
-  if (access?.mode !== 'authenticated') return false;
-  const capabilities = access.capabilities;
-  if (capabilities === null || capabilities === undefined) return false;
-  if (typeof capabilities.has !== 'function') return false;
-  return capabilities.has(capability);
+  // Подтверждённые mode и user id сессии решают доступ, а содержимое набора
+  // проверяется отдельно: Object.freeze не защищает внутренности Set, поэтому
+  // подмена/мутация контейнера через props, JSON или кэш не даёт capability.
+  if (access === null || typeof access !== 'object') return false;
+  if (access.mode !== 'authenticated') return false;
+  if (!isValidUserId(access.userId)) return false;
+  if (typeof capability !== 'string' || !CAPABILITY_VALUES.has(capability)) return false;
+  const capabilities = snapshotCapabilities(access.capabilities);
+  return capabilities !== null && capabilities.has(capability);
 }
 
 export class AccessDeniedError extends Error {

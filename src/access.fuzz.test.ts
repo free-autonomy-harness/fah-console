@@ -25,15 +25,13 @@ function forgedAccess(mode: unknown, capabilities: unknown): AccessPolicy {
 }
 
 describe('fuzz16 access: мусорные capability не обходят гейт', () => {
-  it('мутация экспортированного GUEST_ACCESS.capabilities не даёт гостю capability', () => {
-    const caps = GUEST_ACCESS.capabilities as Set<string>;
-    caps.add('writeRuns');
-    try {
-      expect(hasCapability(GUEST_ACCESS, 'writeRuns')).toBe(false);
-      expect(() => requireCapability(GUEST_ACCESS, 'writeRuns')).toThrow(AccessDeniedError);
-    } finally {
-      caps.delete('writeRuns');
-    }
+  it('экспортированный GUEST_ACCESS.capabilities нельзя мутировать', () => {
+    const caps = GUEST_ACCESS.capabilities;
+    expect(Object.isFrozen(caps)).toBe(true);
+    expect(() => (caps as unknown as Set<string>).add('writeRuns')).toThrow(TypeError);
+    expect(() => (caps as unknown as Set<string>).delete('readPrivateData')).toThrow(TypeError);
+    expect(hasCapability(GUEST_ACCESS, 'writeRuns')).toBe(false);
+    expect(() => requireCapability(GUEST_ACCESS, 'writeRuns')).toThrow(AccessDeniedError);
     expect(GUEST_ACCESS.capabilities.size).toBe(0);
   });
 
@@ -101,6 +99,76 @@ describe('fuzz16 access: мусорные capability не обходят гей�
   });
 
   it('подтверждённая сессия по-прежнему проходит все capability', () => {
+    const access = accessFor(SESSION);
+    for (const capability of CONSOLE_CAPABILITIES) {
+      expect(hasCapability(access, capability)).toBe(true);
+      expect(() => requireCapability(access, capability)).not.toThrow();
+    }
+  });
+});
+
+describe('caphardening: authenticated capabilities иммутабельны и валидируются', () => {
+  it('набор из accessFor нельзя мутировать, соседние policy не меняются', () => {
+    const first = accessFor(SESSION);
+    const second = accessFor(SESSION);
+    const caps = first.capabilities as unknown as Set<string>;
+    expect(Object.isFrozen(caps)).toBe(true);
+    expect(() => caps.add('writeRuns')).toThrow(TypeError);
+    expect(() => caps.delete('writeRuns')).toThrow(TypeError);
+    expect(() => caps.clear()).toThrow(TypeError);
+    expect(second.capabilities.size).toBe(CONSOLE_CAPABILITIES.length);
+    expect(hasCapability(second, 'writeRuns')).toBe(true);
+  });
+
+  it('подменённый контейнер (props/JSON/кэш) не даёт прав authenticated-политике', () => {
+    const cached = JSON.parse(JSON.stringify(accessFor(SESSION))) as {
+      capabilities: unknown;
+    };
+    const forged: unknown[] = [
+      { has: () => true },
+      new Map([['writeRuns', true]]),
+      ['writeRuns'],
+      'writeRuns',
+      cached.capabilities,
+      null,
+      undefined,
+    ];
+    for (const capabilities of forged) {
+      const access = { mode: 'authenticated', userId: 1, capabilities } as unknown as AccessPolicy;
+      expect(hasCapability(access, 'writeRuns')).toBe(false);
+      expect(() => requireCapability(access, 'writeRuns')).toThrow(AccessDeniedError);
+    }
+  });
+
+  it('capability вне whitelist не проходит, мусор в наборе отравляет весь набор', () => {
+    const access = {
+      mode: 'authenticated',
+      userId: 1,
+      capabilities: new Set(['writeRuns', 'rootAdmin']),
+    } as unknown as AccessPolicy;
+    expect(hasCapability(access, 'rootAdmin' as ConsoleCapability)).toBe(false);
+    expect(hasCapability(access, 'writeRuns')).toBe(false);
+  });
+
+  it('authenticated mode без подтверждённого user id → отказ', () => {
+    const ids: unknown[] = [null, undefined, 0, -1, 1.5, Number.NaN, '101', {}];
+    for (const userId of ids) {
+      const access = {
+        mode: 'authenticated',
+        userId,
+        capabilities: new Set(CONSOLE_CAPABILITIES),
+      } as unknown as AccessPolicy;
+      expect(hasCapability(access, 'writeRuns')).toBe(false);
+    }
+  });
+
+  it('accessFor с повреждённым user id возвращает гостевую policy', () => {
+    const broken = { ...SESSION, userId: 0 } as Session;
+    expect(accessFor(broken)).toBe(GUEST_ACCESS);
+    expect(hasCapability(accessFor(broken), 'writeRuns')).toBe(false);
+  });
+
+  it('нормальный оператор сохраняет все capability', () => {
     const access = accessFor(SESSION);
     for (const capability of CONSOLE_CAPABILITIES) {
       expect(hasCapability(access, capability)).toBe(true);
