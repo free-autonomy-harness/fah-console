@@ -47,7 +47,11 @@ function immutableCapabilities(values: Iterable<ConsoleCapability>): ReadonlySet
     entries: () => backing.entries(),
     keys: () => backing.keys(),
     values: () => backing.values(),
-    forEach: (callbackfn, thisArg) => backing.forEach(callbackfn, thisArg),
+    // Третий аргумент callback — сам facade, а не backing Set: иначе через
+    // forEach можно получить мутабельный Set и испортить общий singleton.
+    forEach: (callbackfn, thisArg) => {
+      for (const value of backing) callbackfn.call(thisArg, value, value, facade);
+    },
     [Symbol.iterator]: () => backing.values(),
   };
   TRUSTED_CAPABILITY_SETS.add(facade);

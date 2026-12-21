@@ -120,6 +120,32 @@ describe('caphardening: authenticated capabilities иммутабельны и �
     expect(hasCapability(second, 'writeRuns')).toBe(true);
   });
 
+  it('forEach отдаёт facade, а не backing Set: мутация через третий аргумент невозможна', () => {
+    const first = accessFor(SESSION);
+    const second = accessFor(SESSION);
+    const seen: unknown[] = [];
+    first.capabilities.forEach((_value, _key, set) => {
+      seen.push(set);
+      try {
+        (set as unknown as Set<string>).clear();
+      } catch {
+        // facade не имеет clear: ожидаемый TypeError
+      }
+      try {
+        (set as unknown as Set<string>).add('rootAdmin');
+      } catch {
+        // facade не имеет add: ожидаемый TypeError
+      }
+    });
+    // backing Set мутабелен: при утечке первый callback очистил бы набор и цикл оборвался.
+    expect(seen.length).toBe(CONSOLE_CAPABILITIES.length);
+    for (const set of seen) expect(set).toBe(first.capabilities);
+    expect(first.capabilities.size).toBe(CONSOLE_CAPABILITIES.length);
+    expect(second.capabilities.size).toBe(CONSOLE_CAPABILITIES.length);
+    expect(hasCapability(second, 'writeRuns')).toBe(true);
+    expect(hasCapability(second, 'rootAdmin' as ConsoleCapability)).toBe(false);
+  });
+
   it('подменённый контейнер (props/JSON/кэш) не даёт прав authenticated-политике', () => {
     const cached = JSON.parse(JSON.stringify(accessFor(SESSION))) as {
       capabilities: unknown;
