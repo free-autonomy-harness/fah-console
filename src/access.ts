@@ -41,7 +41,14 @@ export function accessFor(session: Session | null): AccessPolicy {
 }
 
 export function hasCapability(access: AccessPolicy, capability: ConsoleCapability): boolean {
-  return access.capabilities.has(capability);
+  // Подтверждённый mode сессии решает доступ, а не содержимое набора:
+  // Object.freeze не защищает внутренности Set от мутации, поэтому гость
+  // не получает capability даже из изменённого/подсунутого контейнера.
+  if (access?.mode !== 'authenticated') return false;
+  const capabilities = access.capabilities;
+  if (capabilities === null || capabilities === undefined) return false;
+  if (typeof capabilities.has !== 'function') return false;
+  return capabilities.has(capability);
 }
 
 export class AccessDeniedError extends Error {

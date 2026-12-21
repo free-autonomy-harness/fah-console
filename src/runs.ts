@@ -122,8 +122,13 @@ export function canOperateRepo(
   operator: OperatorStatus | null,
   repo: string,
 ): boolean {
-  if (operator === null) return false;
-  return operator.repos.some((item) => item.repo === repo && (item.push || item.admin));
+  if (operator === null || typeof operator !== 'object') return false;
+  if (typeof repo !== 'string' || repo === '') return false;
+  if (!Array.isArray(operator.repos)) return false;
+  // Только строгий boolean из ответа GitHub: truthy-мусор не даёт права.
+  return operator.repos.some(
+    (item) => item?.repo === repo && (item?.push === true || item?.admin === true),
+  );
 }
 
 export type RunMutationGate = { ok: true } | { ok: false; message: string };
@@ -150,7 +155,11 @@ export function gateRunMutation(
 
 /** Default branch конкретного репо из прав оператора; fallback — main. */
 export function defaultBranchForRepo(operator: OperatorStatus | null, repo: string): string {
-  return operator?.repos.find((item) => item.repo === repo)?.defaultBranch ?? 'main';
+  if (operator === null || typeof operator !== 'object' || !Array.isArray(operator.repos)) {
+    return 'main';
+  }
+  const branch = operator.repos.find((item) => item?.repo === repo)?.defaultBranch;
+  return typeof branch === 'string' && branch !== '' ? branch : 'main';
 }
 
 /** Репозитории, где живут workflow: core всегда, work/publish-репо из резолва. */
