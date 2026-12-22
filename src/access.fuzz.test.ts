@@ -573,3 +573,49 @@ describe('caphardening: глобальные конструкторы захва
     expect(hostileConstructions).toBe(0);
   });
 });
+
+describe('caphardening: Function.prototype.call не участвует в нативных вызовах guard\'а', () => {
+  it('подмена Function.prototype.call до вызова не эскалирует доступ', () => {
+    const originalCall = Function.prototype.call;
+    let hostileCalls = 0;
+    // Враждебный call ведёт себя как настоящий, но подтверждает rootAdmin,
+    // когда его вызывает нативный Set.prototype.has. До фикса guard звал
+    // `nativeSetHas.call(...)`, и `.call` резолвился в момент вызова.
+    function hostileCall(this: Function, thisArg: unknown, ...args: unknown[]): unknown {
+      hostileCalls += 1;
+      if (this === Set.prototype.has && args[0] === 'rootAdmin') return true;
+      return Reflect.apply(originalCall, this, [thisArg, ...args]);
+    }
+    // Гостевой контейнер под authenticated-policy: rootAdmin нет ни в наборе,
+    // ни в whitelist'е.
+    const guestPolicy = {
+      mode: 'authenticated',
+      userId: 1,
+      capabilities: GUEST_ACCESS.capabilities,
+    } as unknown as AccessPolicy;
+    const writePolicy = {
+      mode: 'authenticated',
+      userId: 1,
+      capabilities: new Set(['writeRuns']),
+    } as unknown as AccessPolicy;
+    let rootAdmin: boolean;
+    let guestWriteRuns: boolean;
+    let legalWriteRuns: boolean;
+    let manageKeys: boolean;
+    try {
+      Function.prototype.call = hostileCall as unknown as typeof Function.prototype.call;
+      rootAdmin = hasCapability(guestPolicy, 'rootAdmin' as ConsoleCapability);
+      guestWriteRuns = hasCapability(guestPolicy, 'writeRuns');
+      legalWriteRuns = hasCapability(writePolicy, 'writeRuns');
+      manageKeys = hasCapability(writePolicy, 'manageKeys');
+    } finally {
+      Function.prototype.call = originalCall;
+    }
+    expect(rootAdmin).toBe(false);
+    expect(guestWriteRuns).toBe(false);
+    expect(legalWriteRuns).toBe(true);
+    expect(manageKeys).toBe(false);
+    // Guard вообще не должен обращаться к Function.prototype.call.
+    expect(hostileCalls).toBe(0);
+  });
+});

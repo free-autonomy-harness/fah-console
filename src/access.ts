@@ -34,6 +34,11 @@ const NativeSet = Set;
 const nativeObjectFreeze = Object.freeze;
 const nativeNumberIsSafeInteger = Number.isSafeInteger;
 const nativeSymbolIterator: typeof Symbol.iterator = Symbol.iterator;
+// Function.prototype.call резолвится в момент вызова: `nativeFn.call(...)`
+// читает `.call` у функции уже во время guard'а, и подмена call перехватила бы
+// каждый нативный вызов (has для чужой capability → true). Reflect.apply
+// захвачен на загрузке и выполняет [[Call]] напрямую, минуя call/apply/bind.
+const nativeReflectApply = Reflect.apply;
 const nativeSetHas = Set.prototype.has;
 const nativeSetAdd = Set.prototype.add;
 const nativeSetValues = Set.prototype.values;
@@ -42,13 +47,23 @@ const nativeSetEntries = Set.prototype.entries;
 const nativeSetIterator = Set.prototype[nativeSymbolIterator];
 // next живёт в %SetIteratorPrototype%: берём его у итератора, созданного
 // захваченным нативным values, а не через живой Set.prototype[Symbol.iterator].
-const nativeSetIteratorNext = Object.getPrototypeOf(nativeSetValues.call(new NativeSet<unknown>())).next;
+const nativeSetIteratorNext: (this: SetIterator<unknown>) => IteratorResult<unknown> =
+  Object.getPrototypeOf(nativeReflectApply(nativeSetValues, new NativeSet<unknown>(), [])).next;
 const nativeSetSizeGet = Object.getOwnPropertyDescriptor(Set.prototype, 'size')?.get;
 const nativeWeakSetHas = WeakSet.prototype.has;
 const nativeWeakSetAdd = WeakSet.prototype.add;
 
+/** Единственная точка нативного вызова: никакого `.call` в guard'е. */
+function nativeApply<This, Args extends unknown[], Result>(
+  fn: (this: This, ...args: Args) => Result,
+  thisArg: This,
+  args: Args,
+): Result {
+  return nativeReflectApply(fn, thisArg, args);
+}
+
 function setSize(set: ReadonlySet<unknown>): number {
-  return nativeSetSizeGet === undefined ? set.size : nativeSetSizeGet.call(set);
+  return nativeSetSizeGet === undefined ? set.size : nativeApply(nativeSetSizeGet, set, []);
 }
 
 /** Единственный источник истины, что вообще может значить capability. */
@@ -59,7 +74,7 @@ function isWhitelistedCapability(value: unknown): value is ConsoleCapability {
   return (
     typeof value === 'string' &&
     // CAPABILITY_VALUES реально Set, ReadonlySet только сужает намерение.
-    nativeSetHas.call(CAPABILITY_VALUES as Set<string>, value)
+    nativeApply(nativeSetHas, CAPABILITY_VALUES, [value])
   );
 }
 
@@ -75,30 +90,30 @@ const TRUSTED_CAPABILITY_SETS = new WeakSet<object>();
 function immutableCapabilities(values: Iterable<ConsoleCapability>): ReadonlySet<ConsoleCapability> {
   const backing = new NativeSet<ConsoleCapability>();
   for (const value of values) {
-    if (isWhitelistedCapability(value)) nativeSetAdd.call(backing, value);
+    if (isWhitelistedCapability(value)) nativeApply(nativeSetAdd, backing, [value]);
   }
   const facade: ReadonlySet<ConsoleCapability> = {
     get size(): number {
       return setSize(backing);
     },
     has: (value: ConsoleCapability): boolean =>
-      isWhitelistedCapability(value) && nativeSetHas.call(backing, value),
-    entries: () => nativeSetEntries.call(backing),
-    keys: () => nativeSetKeys.call(backing),
-    values: () => nativeSetValues.call(backing),
+      isWhitelistedCapability(value) && nativeApply(nativeSetHas, backing, [value]),
+    entries: () => nativeApply(nativeSetEntries, backing, []),
+    keys: () => nativeApply(nativeSetKeys, backing, []),
+    values: () => nativeApply(nativeSetValues, backing, []),
     // Третий аргумент callback — сам facade, а не backing Set: иначе через
     // forEach можно получить мутабельный Set и испортить общий singleton.
     // Итератор берётся нативный: подмена Set.prototype[Symbol.iterator] не
     // подменит обход backing-набора.
     forEach: (callbackfn, thisArg) => {
-      const iterator = nativeSetValues.call(backing);
+      const iterator = nativeApply(nativeSetValues, backing, []);
       for (let step = iterator.next(); !step.done; step = iterator.next()) {
-        callbackfn.call(thisArg, step.value, step.value, facade);
+        nativeApply(callbackfn, thisArg, [step.value, step.value, facade]);
       }
     },
-    [nativeSymbolIterator]: () => nativeSetValues.call(backing),
+    [nativeSymbolIterator]: () => nativeApply(nativeSetValues, backing, []),
   };
-  nativeWeakSetAdd.call(TRUSTED_CAPABILITY_SETS, facade);
+  nativeApply(nativeWeakSetAdd, TRUSTED_CAPABILITY_SETS, [facade]);
   return nativeObjectFreeze(facade);
 }
 
@@ -163,14 +178,14 @@ function snapshotCapabilities(value: unknown): Set<ConsoleCapability> | null {
   const isTrusted =
     typeof value === 'object' &&
     value !== null &&
-    nativeWeakSetHas.call(TRUSTED_CAPABILITY_SETS, value);
+    nativeApply(nativeWeakSetHas, TRUSTED_CAPABILITY_SETS, [value]);
   if (!isTrusted) {
     // Бренд проверяем нативным has в try/catch, а не instanceof/hasInstance:
     // обычный объект или Proxy с getPrototypeOf → Set.prototype проходит
     // проверку прототипной цепочки, но [[SetData]] у него нет, и нативный
     // метод бросает TypeError. Бросающий getPrototypeOf тоже попадает сюда.
     try {
-      nativeSetHas.call(value as Set<unknown>, SET_BRAND_SENTINEL);
+      nativeApply(nativeSetHas, value as Set<unknown>, [SET_BRAND_SENTINEL]);
     } catch {
       return null;
     }
@@ -187,17 +202,17 @@ function snapshotCapabilities(value: unknown): Set<ConsoleCapability> | null {
     // iterator.return() не зовём: на отказе это снова был бы недоверенный код.
     const iterator = isTrusted
       ? (value as ReadonlySet<unknown>)[nativeSymbolIterator]()
-      : nativeSetIterator.call(value);
+      : nativeApply(nativeSetIterator, value as Set<unknown>, []);
     let count = 0;
     while (true) {
-      const step = nativeSetIteratorNext.call(iterator as SetIterator<unknown>);
+      const step = nativeApply(nativeSetIteratorNext, iterator as SetIterator<unknown>, []);
       if (step.done) break;
       const item: unknown = step.value;
       // has/add — захваченные нативные методы: враждебный next() мог только
       // что перезаписать Set.prototype.has/add, и подменённые методы не
       // должны ни пропустить мусор, ни добавить лишнее в checked.
       if (!isWhitelistedCapability(item)) return null;
-      nativeSetAdd.call(checked, item);
+      nativeApply(nativeSetAdd, checked, [item]);
       count += 1;
       if (count > MAX_SNAPSHOT_ENTRIES) return null;
     }
@@ -231,7 +246,7 @@ export function hasCapability(access: AccessPolicy, capability: ConsoleCapabilit
   const capabilities = snapshotCapabilities(rawCapabilities);
   // has здесь нативный: если враждебный итератор успел подменить
   // Set.prototype.has, подменённый метод не должен подтвердить capability.
-  return capabilities !== null && nativeSetHas.call(capabilities, capability);
+  return capabilities !== null && nativeApply(nativeSetHas, capabilities, [capability]);
 }
 
 export class AccessDeniedError extends Error {
