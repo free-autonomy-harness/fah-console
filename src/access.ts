@@ -68,9 +68,13 @@ export const GUEST_ACCESS: AccessPolicy = Object.freeze({
   capabilities: GUEST_CAPABILITIES,
 });
 
-/** Подтверждённая личность: положительный целый GitHub user id. */
+/**
+ * Подтверждённая личность: положительный безопасно представимый целый
+ * GitHub user id. Number.isInteger пропускает 2**53, для которого
+ * value + 1 === value: такой id вне контракта, поэтому isSafeInteger.
+ */
 function isValidUserId(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value > 0;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 }
 
 /** Профиль должен прийти из серверной OAuth-сессии, а не из client input/storage. */
@@ -89,6 +93,14 @@ export function accessFor(session: Session | null): AccessPolicy {
 }
 
 /**
+ * Предел итерации при снятии копии с capability-контейнера. Честный набор не
+ * может быть больше whitelist'а (Set дедуплицирует, допустимо всего
+ * CONSOLE_CAPABILITIES.length значений), так что запас огромен, но враждебный
+ * Set-subclass с бесконечным итератором не подвесит guard.
+ */
+const MAX_SNAPSHOT_ENTRIES = 10_000;
+
+/**
  * Локальная копия набора capability. Контейнеру и его has() не доверяем:
  * принимаем только настоящий Set или наш иммутабельный фасад, копируем
  * значения и отбрасываем набор целиком, если хоть одно значение вне
@@ -105,17 +117,26 @@ function snapshotCapabilities(value: unknown): Set<ConsoleCapability> | null {
     return null;
   }
   if (!isTrusted && !isSet) return null;
-  let snapshot: Set<unknown>;
+  const checked = new Set<ConsoleCapability>();
   try {
     // Итерация, а не value.has: прокси/подделка не решает, что попадёт в копию.
-    snapshot = new Set(value as Iterable<unknown>);
+    // Число шагов ограничено: next() итератора — недоверенный код, и без
+    // предела бесконечный итератор повесил бы guard. iterator.return() не
+    // зовём: на отказе это снова был бы недоверенный код без пользы.
+    const iterator = (value as Iterable<unknown>)[Symbol.iterator]();
+    let count = 0;
+    while (true) {
+      const step = iterator.next();
+      if (step.done) break;
+      const item: unknown = step.value;
+      if (typeof item !== 'string' || !CAPABILITY_VALUES.has(item)) return null;
+      checked.add(item as ConsoleCapability);
+      count += 1;
+      if (count > MAX_SNAPSHOT_ENTRIES) return null;
+    }
   } catch {
+    // Бросающий итератор (или битый шаг) — недоверенный набор, а не исключение.
     return null;
-  }
-  const checked = new Set<ConsoleCapability>();
-  for (const item of snapshot) {
-    if (typeof item !== 'string' || !CAPABILITY_VALUES.has(item)) return null;
-    checked.add(item as ConsoleCapability);
   }
   return checked;
 }

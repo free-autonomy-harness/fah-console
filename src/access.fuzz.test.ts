@@ -212,3 +212,66 @@ describe('caphardening: authenticated capabilities иммутабельны и �
     }
   });
 });
+
+describe('caphardening: snapshot итерации ограничен и user id безопасно представим', () => {
+  it('бесконечный итератор Set-subclass не подвешивает guard (DoS)', () => {
+    const SAFETY_CAP = 50_000;
+    let steps = 0;
+    class EndlessSet extends Set<string> {
+      override *[Symbol.iterator](): IterableIterator<string> {
+        while (true) {
+          steps += 1;
+          // Страховка самого теста: регрессия guard'а зависла бы синхронно,
+          // а синхронный цикл таймаут vitest прервать не может.
+          if (steps > SAFETY_CAP) throw new Error('iterator runaway');
+          yield 'writeRuns';
+        }
+      }
+    }
+    const access = {
+      mode: 'authenticated',
+      userId: 1,
+      capabilities: new EndlessSet(),
+    } as unknown as AccessPolicy;
+    expect(hasCapability(access, 'writeRuns')).toBe(false);
+    // Guard оборвал итерацию на своём пределе, а не до страховки теста.
+    expect(steps).toBeLessThan(SAFETY_CAP);
+  });
+
+  it('итератор, бросающий на N-м элементе, отравляет набор (fail closed)', () => {
+    class ExplodingSet extends Set<string> {
+      override *[Symbol.iterator](): IterableIterator<string> {
+        yield 'writeRuns';
+        yield 'createRepository';
+        throw new Error('boom');
+      }
+    }
+    const access = {
+      mode: 'authenticated',
+      userId: 1,
+      capabilities: new ExplodingSet(),
+    } as unknown as AccessPolicy;
+    // Даже уже увиденный валидный 'writeRuns' не сохраняется: набор отброшен целиком.
+    expect(hasCapability(access, 'writeRuns')).toBe(false);
+    expect(() => requireCapability(access, 'writeRuns')).toThrow(AccessDeniedError);
+  });
+
+  it('userId: границы safe integer (2**53 отклоняется, MAX_SAFE_INTEGER принимается)', () => {
+    function accessWith(userId: number): AccessPolicy {
+      return {
+        mode: 'authenticated',
+        userId,
+        capabilities: new Set(CONSOLE_CAPABILITIES),
+      } as unknown as AccessPolicy;
+    }
+    expect(Number.isInteger(2 ** 53)).toBe(true);
+    expect(Number.isSafeInteger(2 ** 53)).toBe(false);
+    for (const userId of [2 ** 53, 2 ** 53 + 1, Number.MAX_SAFE_INTEGER + 1, Number.POSITIVE_INFINITY]) {
+      expect(hasCapability(accessWith(userId), 'writeRuns')).toBe(false);
+    }
+    for (const userId of [1, 2 ** 53 - 1, Number.MAX_SAFE_INTEGER]) {
+      expect(hasCapability(accessWith(userId), 'writeRuns')).toBe(true);
+    }
+    expect(accessFor({ ...SESSION, userId: 2 ** 53 } as Session)).toBe(GUEST_ACCESS);
+  });
+});
