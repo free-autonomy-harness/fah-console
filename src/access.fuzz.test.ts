@@ -509,3 +509,67 @@ describe('caphardening: протокол итерации и бренд Set за
     expect(hasCapability(emptyFacade, 'writeRuns')).toBe(false);
   });
 });
+
+describe('caphardening: глобальные конструкторы захвачены на загрузке модуля', () => {
+  it('подмена globalThis.Set до вызова не эскалирует доступ', () => {
+    const OriginalSet = globalThis.Set;
+    let hostileConstructions = 0;
+    // Враждебный конструктор: любой `new Set()` получает сразу все capability.
+    class HostileSet extends OriginalSet {
+      constructor(items?: readonly unknown[]) {
+        super(items);
+        hostileConstructions += 1;
+        for (const capability of CONSOLE_CAPABILITIES) {
+          OriginalSet.prototype.add.call(this, capability);
+        }
+      }
+    }
+    const empty = {
+      mode: 'authenticated',
+      userId: 1,
+      capabilities: new OriginalSet(),
+    } as unknown as AccessPolicy;
+    const partial = {
+      mode: 'authenticated',
+      userId: 1,
+      capabilities: new OriginalSet(['writeRuns']),
+    } as unknown as AccessPolicy;
+    const emptyFacade = {
+      mode: 'authenticated',
+      userId: 1,
+      capabilities: GUEST_ACCESS.capabilities,
+    } as unknown as AccessPolicy;
+    let hostileActive: boolean;
+    let emptyManageKeys: boolean;
+    let emptyWriteRuns: boolean;
+    let partialManageKeys: boolean;
+    let partialWriteRuns: boolean;
+    let facadeManageKeys: boolean;
+    let operatorManageKeys: boolean;
+    let operatorWriteRuns: boolean;
+    try {
+      globalThis.Set = HostileSet as unknown as SetConstructor;
+      hostileActive = globalThis.Set === (HostileSet as unknown as SetConstructor);
+      emptyManageKeys = hasCapability(empty, 'manageKeys');
+      emptyWriteRuns = hasCapability(empty, 'writeRuns');
+      partialManageKeys = hasCapability(partial, 'manageKeys');
+      partialWriteRuns = hasCapability(partial, 'writeRuns');
+      facadeManageKeys = hasCapability(emptyFacade, 'manageKeys');
+      const operator = accessFor(SESSION);
+      operatorManageKeys = hasCapability(operator, 'manageKeys');
+      operatorWriteRuns = hasCapability(operator, 'writeRuns');
+    } finally {
+      globalThis.Set = OriginalSet;
+    }
+    expect(hostileActive).toBe(true);
+    expect(emptyManageKeys).toBe(false);
+    expect(emptyWriteRuns).toBe(false);
+    expect(partialManageKeys).toBe(false);
+    expect(partialWriteRuns).toBe(true);
+    expect(facadeManageKeys).toBe(false);
+    expect(operatorManageKeys).toBe(true);
+    expect(operatorWriteRuns).toBe(true);
+    // Guard не должен даже вызывать подменённый конструктор.
+    expect(hostileConstructions).toBe(0);
+  });
+});

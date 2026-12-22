@@ -27,15 +27,22 @@ export interface AccessPolicy {
  * время снятия копии; вызовы через сохранённые ссылки такую подмену не
  * замечают и всегда работают с настоящими методами.
  */
+// Глобальные конструкторы и функции захватываются здесь же: `new Set()` внутри
+// guard'а резолвил бы глобал в момент вызова, и подмена globalThis.Set давала бы
+// доступ к capability, которых в наборе нет.
+const NativeSet = Set;
+const nativeObjectFreeze = Object.freeze;
+const nativeNumberIsSafeInteger = Number.isSafeInteger;
+const nativeSymbolIterator: typeof Symbol.iterator = Symbol.iterator;
 const nativeSetHas = Set.prototype.has;
 const nativeSetAdd = Set.prototype.add;
 const nativeSetValues = Set.prototype.values;
 const nativeSetKeys = Set.prototype.keys;
 const nativeSetEntries = Set.prototype.entries;
-const nativeSetIterator = Set.prototype[Symbol.iterator];
+const nativeSetIterator = Set.prototype[nativeSymbolIterator];
 // next живёт в %SetIteratorPrototype%: берём его у итератора, созданного
 // захваченным нативным values, а не через живой Set.prototype[Symbol.iterator].
-const nativeSetIteratorNext = Object.getPrototypeOf(nativeSetValues.call(new Set<unknown>())).next;
+const nativeSetIteratorNext = Object.getPrototypeOf(nativeSetValues.call(new NativeSet<unknown>())).next;
 const nativeSetSizeGet = Object.getOwnPropertyDescriptor(Set.prototype, 'size')?.get;
 const nativeWeakSetHas = WeakSet.prototype.has;
 const nativeWeakSetAdd = WeakSet.prototype.add;
@@ -45,7 +52,7 @@ function setSize(set: ReadonlySet<unknown>): number {
 }
 
 /** Единственный источник истины, что вообще может значить capability. */
-const CAPABILITY_VALUES: ReadonlySet<string> = new Set<string>(CONSOLE_CAPABILITIES);
+const CAPABILITY_VALUES: ReadonlySet<string> = new NativeSet<string>(CONSOLE_CAPABILITIES);
 
 /** Проверка по whitelist'у нативным has: подмена Set.prototype.has не расширит список. */
 function isWhitelistedCapability(value: unknown): value is ConsoleCapability {
@@ -66,7 +73,7 @@ const TRUSTED_CAPABILITY_SETS = new WeakSet<object>();
  * получить и мутировать: add/delete/clear не существуют.
  */
 function immutableCapabilities(values: Iterable<ConsoleCapability>): ReadonlySet<ConsoleCapability> {
-  const backing = new Set<ConsoleCapability>();
+  const backing = new NativeSet<ConsoleCapability>();
   for (const value of values) {
     if (isWhitelistedCapability(value)) nativeSetAdd.call(backing, value);
   }
@@ -89,17 +96,17 @@ function immutableCapabilities(values: Iterable<ConsoleCapability>): ReadonlySet
         callbackfn.call(thisArg, step.value, step.value, facade);
       }
     },
-    [Symbol.iterator]: () => nativeSetValues.call(backing),
+    [nativeSymbolIterator]: () => nativeSetValues.call(backing),
   };
   nativeWeakSetAdd.call(TRUSTED_CAPABILITY_SETS, facade);
-  return Object.freeze(facade);
+  return nativeObjectFreeze(facade);
 }
 
 const AUTHENTICATED_CAPABILITIES: ReadonlySet<ConsoleCapability> =
   immutableCapabilities(CONSOLE_CAPABILITIES);
 const GUEST_CAPABILITIES: ReadonlySet<ConsoleCapability> = immutableCapabilities([]);
 
-export const GUEST_ACCESS: AccessPolicy = Object.freeze({
+export const GUEST_ACCESS: AccessPolicy = nativeObjectFreeze({
   mode: 'guest',
   userId: null,
   capabilities: GUEST_CAPABILITIES,
@@ -111,7 +118,7 @@ export const GUEST_ACCESS: AccessPolicy = Object.freeze({
  * value + 1 === value: такой id вне контракта, поэтому isSafeInteger.
  */
 function isValidUserId(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+  return typeof value === 'number' && nativeNumberIsSafeInteger(value) && value > 0;
 }
 
 /** Профиль должен прийти из серверной OAuth-сессии, а не из client input/storage. */
@@ -128,7 +135,7 @@ export function accessFor(session: Session | null): AccessPolicy {
   // Сессия с повреждённым/подменённым user id не даёт даже authenticated mode:
   // fail-closed в гостя, а не «авторизован, но без capability».
   if (!isValidUserId(userId)) return GUEST_ACCESS;
-  return Object.freeze({
+  return nativeObjectFreeze({
     mode: 'authenticated' as const,
     userId,
     capabilities: AUTHENTICATED_CAPABILITIES,
@@ -168,7 +175,7 @@ function snapshotCapabilities(value: unknown): Set<ConsoleCapability> | null {
       return null;
     }
   }
-  const checked = new Set<ConsoleCapability>();
+  const checked = new NativeSet<ConsoleCapability>();
   try {
     // Итерация, а не value.has: прокси/подделка не решает, что попадёт в копию.
     // Для настоящего Set итератор берётся захваченным на загрузке модуля
@@ -179,7 +186,7 @@ function snapshotCapabilities(value: unknown): Set<ConsoleCapability> | null {
     // Число шагов ограничено: без предела гигантский набор повесил бы guard.
     // iterator.return() не зовём: на отказе это снова был бы недоверенный код.
     const iterator = isTrusted
-      ? (value as ReadonlySet<unknown>)[Symbol.iterator]()
+      ? (value as ReadonlySet<unknown>)[nativeSymbolIterator]()
       : nativeSetIterator.call(value);
     let count = 0;
     while (true) {
