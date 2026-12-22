@@ -194,6 +194,16 @@ describe('caphardening: authenticated capabilities иммутабельны и �
     expect(hasCapability(accessFor(broken), 'writeRuns')).toBe(false);
   });
 
+  it('mode !== authenticated отклоняется даже при валидном userId и полном наборе', () => {
+    const access = {
+      mode: 'guest',
+      userId: 1,
+      capabilities: new Set(CONSOLE_CAPABILITIES),
+    } as unknown as AccessPolicy;
+    expect(hasCapability(access, 'writeRuns')).toBe(false);
+    expect(() => requireCapability(access, 'writeRuns')).toThrow(AccessDeniedError);
+  });
+
   it('нормальный оператор сохраняет все capability', () => {
     const access = accessFor(SESSION);
     for (const capability of CONSOLE_CAPABILITIES) {

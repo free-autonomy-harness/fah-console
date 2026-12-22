@@ -75,12 +75,15 @@ function isValidUserId(value: unknown): value is number {
 
 /** Профиль должен прийти из серверной OAuth-сессии, а не из client input/storage. */
 export function accessFor(session: Session | null): AccessPolicy {
+  // Читаем userId один раз: геттер не должен успеть подменить значение между
+  // проверкой и сохранением в policy.
+  const userId = session === null ? null : session.userId;
   // Сессия с повреждённым/подменённым user id не даёт даже authenticated mode:
   // fail-closed в гостя, а не «авторизован, но без capability».
-  if (session === null || !isValidUserId(session.userId)) return GUEST_ACCESS;
+  if (!isValidUserId(userId)) return GUEST_ACCESS;
   return Object.freeze({
     mode: 'authenticated' as const,
-    userId: session.userId,
+    userId,
     capabilities: AUTHENTICATED_CAPABILITIES,
   });
 }
@@ -94,7 +97,14 @@ export function accessFor(session: Session | null): AccessPolicy {
 function snapshotCapabilities(value: unknown): Set<ConsoleCapability> | null {
   const isTrusted =
     typeof value === 'object' && value !== null && TRUSTED_CAPABILITY_SETS.has(value);
-  if (!isTrusted && !(value instanceof Set)) return null;
+  let isSet = false;
+  try {
+    isSet = value instanceof Set;
+  } catch {
+    // Proxy с бросающим getPrototypeOf: контейнер недоверенный, а не исключение.
+    return null;
+  }
+  if (!isTrusted && !isSet) return null;
   let snapshot: Set<unknown>;
   try {
     // Итерация, а не value.has: прокси/подделка не решает, что попадёт в копию.
@@ -115,10 +125,22 @@ export function hasCapability(access: AccessPolicy, capability: ConsoleCapabilit
   // проверяется отдельно: Object.freeze не защищает внутренности Set, поэтому
   // подмена/мутация контейнера через props, JSON или кэш не даёт capability.
   if (access === null || typeof access !== 'object') return false;
-  if (access.mode !== 'authenticated') return false;
-  if (!isValidUserId(access.userId)) return false;
+  let mode: unknown;
+  let userId: unknown;
+  let rawCapabilities: unknown;
+  try {
+    // Подменённый объект может иметь бросающие геттеры: guard обязан отказать,
+    // а не бросить TypeError мимо AccessDeniedError.
+    mode = access.mode;
+    userId = access.userId;
+    rawCapabilities = access.capabilities;
+  } catch {
+    return false;
+  }
+  if (mode !== 'authenticated') return false;
+  if (!isValidUserId(userId)) return false;
   if (typeof capability !== 'string' || !CAPABILITY_VALUES.has(capability)) return false;
-  const capabilities = snapshotCapabilities(access.capabilities);
+  const capabilities = snapshotCapabilities(rawCapabilities);
   return capabilities !== null && capabilities.has(capability);
 }
 
@@ -126,7 +148,10 @@ export class AccessDeniedError extends Error {
   readonly capability: ConsoleCapability;
 
   constructor(capability: ConsoleCapability) {
-    super(`Действие «${capability}» недоступно гостю. Войдите через GitHub.`);
+    // Мусор вместо capability (Symbol, объект с бросающим toString) не должен
+    // ломать сообщение: тогда guard бросит AccessDeniedError, а не TypeError.
+    const label = typeof capability === 'string' ? capability : 'неизвестное действие';
+    super(`Действие «${label}» недоступно гостю. Войдите через GitHub.`);
     this.name = 'AccessDeniedError';
     this.capability = capability;
   }
