@@ -21,8 +21,37 @@ export interface AccessPolicy {
   readonly capabilities: ReadonlySet<ConsoleCapability>;
 }
 
+/**
+ * Нативные методы захватываются при загрузке модуля, до любого недоверенного
+ * кода. Враждебный next() может перезаписать Set.prototype.has/add прямо во
+ * время снятия копии; вызовы через сохранённые ссылки такую подмену не
+ * замечают и всегда работают с настоящими методами.
+ */
+const nativeSetHas = Set.prototype.has;
+const nativeSetAdd = Set.prototype.add;
+const nativeSetValues = Set.prototype.values;
+const nativeSetKeys = Set.prototype.keys;
+const nativeSetEntries = Set.prototype.entries;
+const nativeSetSizeGet = Object.getOwnPropertyDescriptor(Set.prototype, 'size')?.get;
+const nativeWeakSetHas = WeakSet.prototype.has;
+const nativeWeakSetAdd = WeakSet.prototype.add;
+const nativeHasInstance = Function.prototype[Symbol.hasInstance];
+
+function setSize(set: ReadonlySet<unknown>): number {
+  return nativeSetSizeGet === undefined ? set.size : nativeSetSizeGet.call(set);
+}
+
 /** Единственный источник истины, что вообще может значить capability. */
 const CAPABILITY_VALUES: ReadonlySet<string> = new Set<string>(CONSOLE_CAPABILITIES);
+
+/** Проверка по whitelist'у нативным has: подмена Set.prototype.has не расширит список. */
+function isWhitelistedCapability(value: unknown): value is ConsoleCapability {
+  return (
+    typeof value === 'string' &&
+    // CAPABILITY_VALUES реально Set, ReadonlySet только сужает намерение.
+    nativeSetHas.call(CAPABILITY_VALUES as Set<string>, value)
+  );
+}
 
 /** Наборы, созданные immutableCapabilities: только им доверяем как контейнеру. */
 const TRUSTED_CAPABILITY_SETS = new WeakSet<object>();
@@ -36,25 +65,30 @@ const TRUSTED_CAPABILITY_SETS = new WeakSet<object>();
 function immutableCapabilities(values: Iterable<ConsoleCapability>): ReadonlySet<ConsoleCapability> {
   const backing = new Set<ConsoleCapability>();
   for (const value of values) {
-    if (CAPABILITY_VALUES.has(value)) backing.add(value);
+    if (isWhitelistedCapability(value)) nativeSetAdd.call(backing, value);
   }
   const facade: ReadonlySet<ConsoleCapability> = {
     get size(): number {
-      return backing.size;
+      return setSize(backing);
     },
     has: (value: ConsoleCapability): boolean =>
-      CAPABILITY_VALUES.has(value) && backing.has(value),
-    entries: () => backing.entries(),
-    keys: () => backing.keys(),
-    values: () => backing.values(),
+      isWhitelistedCapability(value) && nativeSetHas.call(backing, value),
+    entries: () => nativeSetEntries.call(backing),
+    keys: () => nativeSetKeys.call(backing),
+    values: () => nativeSetValues.call(backing),
     // Третий аргумент callback — сам facade, а не backing Set: иначе через
     // forEach можно получить мутабельный Set и испортить общий singleton.
+    // Итератор берётся нативный: подмена Set.prototype[Symbol.iterator] не
+    // подменит обход backing-набора.
     forEach: (callbackfn, thisArg) => {
-      for (const value of backing) callbackfn.call(thisArg, value, value, facade);
+      const iterator = nativeSetValues.call(backing);
+      for (let step = iterator.next(); !step.done; step = iterator.next()) {
+        callbackfn.call(thisArg, step.value, step.value, facade);
+      }
     },
-    [Symbol.iterator]: () => backing.values(),
+    [Symbol.iterator]: () => nativeSetValues.call(backing),
   };
-  TRUSTED_CAPABILITY_SETS.add(facade);
+  nativeWeakSetAdd.call(TRUSTED_CAPABILITY_SETS, facade);
   return Object.freeze(facade);
 }
 
@@ -80,8 +114,14 @@ function isValidUserId(value: unknown): value is number {
 /** Профиль должен прийти из серверной OAuth-сессии, а не из client input/storage. */
 export function accessFor(session: Session | null): AccessPolicy {
   // Читаем userId один раз: геттер не должен успеть подменить значение между
-  // проверкой и сохранением в policy.
-  const userId = session === null ? null : session.userId;
+  // проверкой и сохранением в policy. Бросающий геттер (прокси/подмена сессии)
+  // не должен вылетать наружу: это гость, а не исключение.
+  let userId: unknown;
+  try {
+    userId = session === null ? null : session.userId;
+  } catch {
+    return GUEST_ACCESS;
+  }
   // Сессия с повреждённым/подменённым user id не даёт даже authenticated mode:
   // fail-closed в гостя, а не «авторизован, но без capability».
   if (!isValidUserId(userId)) return GUEST_ACCESS;
@@ -108,10 +148,12 @@ const MAX_SNAPSHOT_ENTRIES = 10_000;
  */
 function snapshotCapabilities(value: unknown): Set<ConsoleCapability> | null {
   const isTrusted =
-    typeof value === 'object' && value !== null && TRUSTED_CAPABILITY_SETS.has(value);
+    typeof value === 'object' &&
+    value !== null &&
+    nativeWeakSetHas.call(TRUSTED_CAPABILITY_SETS, value);
   let isSet = false;
   try {
-    isSet = value instanceof Set;
+    isSet = nativeHasInstance.call(Set, value);
   } catch {
     // Proxy с бросающим getPrototypeOf: контейнер недоверенный, а не исключение.
     return null;
@@ -129,8 +171,11 @@ function snapshotCapabilities(value: unknown): Set<ConsoleCapability> | null {
       const step = iterator.next();
       if (step.done) break;
       const item: unknown = step.value;
-      if (typeof item !== 'string' || !CAPABILITY_VALUES.has(item)) return null;
-      checked.add(item as ConsoleCapability);
+      // has/add — захваченные нативные методы: враждебный next() мог только
+      // что перезаписать Set.prototype.has/add, и подменённые методы не
+      // должны ни пропустить мусор, ни добавить лишнее в checked.
+      if (!isWhitelistedCapability(item)) return null;
+      nativeSetAdd.call(checked, item);
       count += 1;
       if (count > MAX_SNAPSHOT_ENTRIES) return null;
     }
@@ -160,9 +205,11 @@ export function hasCapability(access: AccessPolicy, capability: ConsoleCapabilit
   }
   if (mode !== 'authenticated') return false;
   if (!isValidUserId(userId)) return false;
-  if (typeof capability !== 'string' || !CAPABILITY_VALUES.has(capability)) return false;
+  if (!isWhitelistedCapability(capability)) return false;
   const capabilities = snapshotCapabilities(rawCapabilities);
-  return capabilities !== null && capabilities.has(capability);
+  // has здесь нативный: если враждебный итератор успел подменить
+  // Set.prototype.has, подменённый метод не должен подтвердить capability.
+  return capabilities !== null && nativeSetHas.call(capabilities, capability);
 }
 
 export class AccessDeniedError extends Error {

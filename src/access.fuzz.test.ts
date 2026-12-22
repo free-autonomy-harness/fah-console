@@ -275,3 +275,91 @@ describe('caphardening: snapshot итерации ограничен и user id 
     expect(accessFor({ ...SESSION, userId: 2 ** 53 } as Session)).toBe(GUEST_ACCESS);
   });
 });
+
+describe('caphardening: захваченные нативные методы переживают отравление прототипа', () => {
+  it('враждебный next() не эскалирует доступ через подмену Set.prototype.has/add', () => {
+    const originalHas = Set.prototype.has;
+    const originalAdd = Set.prototype.add;
+    let steps = 0;
+    class PoisoningSet extends Set<string> {
+      override [Symbol.iterator](): IterableIterator<string> {
+        let emitted = false;
+        return {
+          next: () => {
+            steps += 1;
+            if (!emitted) {
+              emitted = true;
+              // Враждебный код внутри next(): травим прототип уже после того,
+              // как guard начал снимать копию набора.
+              Set.prototype.has = () => true;
+              Set.prototype.add = () => {
+                throw new Error('hostile add');
+              };
+              return { done: false, value: 'readPrivateData' };
+            }
+            return { done: true, value: undefined };
+          },
+          [Symbol.iterator]() {
+            return this;
+          },
+        } as IterableIterator<string>;
+      }
+    }
+    const access = {
+      mode: 'authenticated',
+      userId: 1,
+      capabilities: new PoisoningSet(),
+    } as unknown as AccessPolicy;
+    let manageKeys: boolean;
+    let rootAdmin: boolean;
+    let readPrivateData: boolean;
+    try {
+      manageKeys = hasCapability(access, 'manageKeys');
+      rootAdmin = hasCapability(access, 'rootAdmin' as ConsoleCapability);
+      // Подменённый add бросает: легальная capability проходит, только если
+      // копия набора строится захваченным нативным add.
+      readPrivateData = hasCapability(access, 'readPrivateData');
+    } finally {
+      Set.prototype.has = originalHas;
+      Set.prototype.add = originalAdd;
+    }
+    expect(steps).toBeGreaterThan(0);
+    expect(manageKeys).toBe(false);
+    expect(rootAdmin).toBe(false);
+    expect(readPrivateData).toBe(true);
+  });
+
+  it('accessFor с бросающим геттером userId возвращает гостя, а не исключение', () => {
+    const session = Object.defineProperty({ ...SESSION }, 'userId', {
+      get(): number {
+        throw new Error('hostile userId getter');
+      },
+      enumerable: true,
+      configurable: true,
+    }) as Session;
+    let access: AccessPolicy | undefined;
+    expect(() => {
+      access = accessFor(session);
+    }).not.toThrow();
+    expect(access).toBe(GUEST_ACCESS);
+    expect(hasCapability(access as AccessPolicy, 'manageKeys')).toBe(false);
+  });
+
+  it('hasCapability: бросающие геттеры mode/userId/capabilities → false, не TypeError', () => {
+    for (const field of ['mode', 'userId', 'capabilities'] as const) {
+      const policy = Object.defineProperty(
+        { mode: 'authenticated', userId: 1, capabilities: new Set(CONSOLE_CAPABILITIES) },
+        field,
+        {
+          get(): never {
+            throw new Error(`hostile ${field} getter`);
+          },
+          enumerable: true,
+          configurable: true,
+        },
+      ) as unknown as AccessPolicy;
+      expect(() => hasCapability(policy, 'manageKeys')).not.toThrow();
+      expect(hasCapability(policy, 'manageKeys')).toBe(false);
+    }
+  });
+});
