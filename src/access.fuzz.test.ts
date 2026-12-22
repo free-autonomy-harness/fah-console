@@ -277,32 +277,19 @@ describe('caphardening: snapshot итерации ограничен и user id 
 });
 
 describe('caphardening: захваченные нативные методы переживают отравление прототипа', () => {
-  it('враждебный next() не эскалирует доступ через подмену Set.prototype.has/add', () => {
+  it('враждебный [Symbol.iterator] Set-subclass не вызывается: его next() не эскалирует доступ', () => {
     const originalHas = Set.prototype.has;
     const originalAdd = Set.prototype.add;
     let steps = 0;
     class PoisoningSet extends Set<string> {
       override [Symbol.iterator](): IterableIterator<string> {
-        let emitted = false;
-        return {
-          next: () => {
-            steps += 1;
-            if (!emitted) {
-              emitted = true;
-              // Враждебный код внутри next(): травим прототип уже после того,
-              // как guard начал снимать копию набора.
-              Set.prototype.has = () => true;
-              Set.prototype.add = () => {
-                throw new Error('hostile add');
-              };
-              return { done: false, value: 'readPrivateData' };
-            }
-            return { done: true, value: undefined };
-          },
-          [Symbol.iterator]() {
-            return this;
-          },
-        } as IterableIterator<string>;
+        steps += 1;
+        // Враждебный код: травит прототип и подмешивает capability.
+        Set.prototype.has = () => true;
+        Set.prototype.add = () => {
+          throw new Error('hostile add');
+        };
+        return ['readPrivateData'][Symbol.iterator]() as IterableIterator<string>;
       }
     }
     const access = {
@@ -316,17 +303,44 @@ describe('caphardening: захваченные нативные методы п�
     try {
       manageKeys = hasCapability(access, 'manageKeys');
       rootAdmin = hasCapability(access, 'rootAdmin' as ConsoleCapability);
-      // Подменённый add бросает: легальная capability проходит, только если
-      // копия набора строится захваченным нативным add.
       readPrivateData = hasCapability(access, 'readPrivateData');
     } finally {
       Set.prototype.has = originalHas;
       Set.prototype.add = originalAdd;
     }
-    expect(steps).toBeGreaterThan(0);
+    // Захваченный нативный итератор читает [[SetData]], а не override: враждебный
+    // код не выполнился ни разу, и его значения не попали в копию (набор пуст).
+    expect(steps).toBe(0);
     expect(manageKeys).toBe(false);
     expect(rootAdmin).toBe(false);
-    expect(readPrivateData).toBe(true);
+    expect(readPrivateData).toBe(false);
+  });
+
+  it('подмена Set.prototype.has/add до вызова не эскалирует и не ломает легальную capability', () => {
+    const originalHas = Set.prototype.has;
+    const originalAdd = Set.prototype.add;
+    const access = {
+      mode: 'authenticated',
+      userId: 1,
+      capabilities: new Set(['writeRuns']),
+    } as unknown as AccessPolicy;
+    let manageKeys: boolean;
+    let writeRuns: boolean;
+    try {
+      Set.prototype.has = () => true;
+      Set.prototype.add = () => {
+        throw new Error('hostile add');
+      };
+      manageKeys = hasCapability(access, 'manageKeys');
+      // Подменённый add бросает: легальная capability проходит, только если
+      // копия набора строится захваченным нативным add.
+      writeRuns = hasCapability(access, 'writeRuns');
+    } finally {
+      Set.prototype.has = originalHas;
+      Set.prototype.add = originalAdd;
+    }
+    expect(manageKeys).toBe(false);
+    expect(writeRuns).toBe(true);
   });
 
   it('accessFor с бросающим геттером userId возвращает гостя, а не исключение', () => {
@@ -361,5 +375,137 @@ describe('caphardening: захваченные нативные методы п�
       expect(() => hasCapability(policy, 'manageKeys')).not.toThrow();
       expect(hasCapability(policy, 'manageKeys')).toBe(false);
     }
+  });
+});
+
+describe('caphardening: протокол итерации и бренд Set захвачены на загрузке модуля', () => {
+  it('загрязнение Set.prototype[Symbol.iterator] не расширяет набор настоящего Set', () => {
+    const original = Set.prototype[Symbol.iterator];
+    const access = {
+      mode: 'authenticated',
+      userId: 1,
+      capabilities: new Set(['writeRuns']),
+    } as unknown as AccessPolicy;
+    let manageKeys: boolean;
+    let writeRuns: boolean;
+    try {
+      // Враждебный итератор: к реальному содержимому подмешивает manageKeys.
+      Object.defineProperty(Set.prototype, Symbol.iterator, {
+        configurable: true,
+        writable: true,
+        value: function hostile(this: Set<string>): IterableIterator<string> {
+          const real = original.call(this);
+          let injected = false;
+          return {
+            next(): IteratorResult<string> {
+              if (!injected) {
+                injected = true;
+                return { done: false, value: 'manageKeys' };
+              }
+              return real.next();
+            },
+            [Symbol.iterator]() {
+              return this;
+            },
+          };
+        },
+      });
+      manageKeys = hasCapability(access, 'manageKeys');
+      writeRuns = hasCapability(access, 'writeRuns');
+    } finally {
+      Set.prototype[Symbol.iterator] = original;
+    }
+    expect(manageKeys).toBe(false);
+    expect(writeRuns).toBe(true);
+  });
+
+  it('загрязнение %SetIteratorPrototype%.next не расширяет набор Set и фасада', () => {
+    const iteratorPrototype = Object.getPrototypeOf(new Set<unknown>()[Symbol.iterator]());
+    const originalNext = iteratorPrototype.next;
+    const HOSTILE_MARK = Symbol('hostile-next');
+    const realAccess = {
+      mode: 'authenticated',
+      userId: 1,
+      capabilities: new Set(['writeRuns']),
+    } as unknown as AccessPolicy;
+    // Пустой доверенный фасад: любая capability здесь может появиться только
+    // из подменённого next, а не из настоящего содержимого.
+    const facadeAccess = {
+      mode: 'authenticated',
+      userId: 1,
+      capabilities: GUEST_ACCESS.capabilities,
+    } as unknown as AccessPolicy;
+    let realManageKeys: boolean;
+    let realWriteRuns: boolean;
+    let facadeManageKeys: boolean;
+    let facadeWriteRuns: boolean;
+    try {
+      iteratorPrototype.next = function hostile(this: Record<symbol, boolean>): IteratorResult<unknown> {
+        if (!this[HOSTILE_MARK]) {
+          this[HOSTILE_MARK] = true;
+          return { done: false, value: 'manageKeys' };
+        }
+        return originalNext.call(this);
+      };
+      realManageKeys = hasCapability(realAccess, 'manageKeys');
+      realWriteRuns = hasCapability(realAccess, 'writeRuns');
+      facadeManageKeys = hasCapability(facadeAccess, 'manageKeys');
+      facadeWriteRuns = hasCapability(facadeAccess, 'writeRuns');
+    } finally {
+      iteratorPrototype.next = originalNext;
+    }
+    expect(realManageKeys).toBe(false);
+    expect(realWriteRuns).toBe(true);
+    expect(facadeManageKeys).toBe(false);
+    expect(facadeWriteRuns).toBe(false);
+  });
+
+  it('Proxy с getPrototypeOf → Set.prototype и рабочим итератором не считается Set', () => {
+    const real = new Set(['writeRuns']);
+    const fakes: unknown[] = [
+      // Обычный объект выдаёт себя за Set через прототипную цепочку.
+      new Proxy({} as object, {
+        getPrototypeOf: () => Set.prototype,
+        get(target, property) {
+          if (property === Symbol.iterator) return () => real[Symbol.iterator]();
+          return Reflect.get(target, property);
+        },
+      }),
+      // И Proxy поверх настоящего Set: [[SetData]] есть у target, не у прокси.
+      new Proxy(real, {
+        getPrototypeOf: () => Set.prototype,
+        get(target, property, receiver) {
+          if (property === Symbol.iterator) return () => real[Symbol.iterator]();
+          return Reflect.get(target, property, receiver);
+        },
+      }),
+    ];
+    for (const fake of fakes) {
+      // Старая проверка шла через прототип и верила этому.
+      expect(fake instanceof Set).toBe(true);
+      const access = { mode: 'authenticated', userId: 1, capabilities: fake } as unknown as AccessPolicy;
+      expect(hasCapability(access, 'writeRuns')).toBe(false);
+      expect(hasCapability(access, 'manageKeys')).toBe(false);
+    }
+  });
+
+  it('легальный Set и доверенный фасад по-прежнему работают', () => {
+    const plain = {
+      mode: 'authenticated',
+      userId: 1,
+      capabilities: new Set(['writeRuns']),
+    } as unknown as AccessPolicy;
+    expect(hasCapability(plain, 'writeRuns')).toBe(true);
+    expect(hasCapability(plain, 'manageKeys')).toBe(false);
+    const operator = accessFor(SESSION);
+    for (const capability of CONSOLE_CAPABILITIES) {
+      expect(hasCapability(operator, capability)).toBe(true);
+    }
+    const emptyFacade = {
+      mode: 'authenticated',
+      userId: 1,
+      capabilities: GUEST_ACCESS.capabilities,
+    } as unknown as AccessPolicy;
+    expect(hasCapability(emptyFacade, 'writeRuns')).toBe(false);
   });
 });

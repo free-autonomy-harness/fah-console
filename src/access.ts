@@ -32,10 +32,13 @@ const nativeSetAdd = Set.prototype.add;
 const nativeSetValues = Set.prototype.values;
 const nativeSetKeys = Set.prototype.keys;
 const nativeSetEntries = Set.prototype.entries;
+const nativeSetIterator = Set.prototype[Symbol.iterator];
+// next живёт в %SetIteratorPrototype%: берём его у итератора, созданного
+// захваченным нативным values, а не через живой Set.prototype[Symbol.iterator].
+const nativeSetIteratorNext = Object.getPrototypeOf(nativeSetValues.call(new Set<unknown>())).next;
 const nativeSetSizeGet = Object.getOwnPropertyDescriptor(Set.prototype, 'size')?.get;
 const nativeWeakSetHas = WeakSet.prototype.has;
 const nativeWeakSetAdd = WeakSet.prototype.add;
-const nativeHasInstance = Function.prototype[Symbol.hasInstance];
 
 function setSize(set: ReadonlySet<unknown>): number {
   return nativeSetSizeGet === undefined ? set.size : nativeSetSizeGet.call(set);
@@ -140,6 +143,9 @@ export function accessFor(session: Session | null): AccessPolicy {
  */
 const MAX_SNAPSHOT_ENTRIES = 10_000;
 
+/** Уникальный sentinel: важно не значение, а TypeError от нативного has у не-Set. */
+const SET_BRAND_SENTINEL = Symbol('set-brand');
+
 /**
  * Локальная копия набора capability. Контейнеру и его has() не доверяем:
  * принимаем только настоящий Set или наш иммутабельный фасад, копируем
@@ -151,24 +157,33 @@ function snapshotCapabilities(value: unknown): Set<ConsoleCapability> | null {
     typeof value === 'object' &&
     value !== null &&
     nativeWeakSetHas.call(TRUSTED_CAPABILITY_SETS, value);
-  let isSet = false;
-  try {
-    isSet = nativeHasInstance.call(Set, value);
-  } catch {
-    // Proxy с бросающим getPrototypeOf: контейнер недоверенный, а не исключение.
-    return null;
+  if (!isTrusted) {
+    // Бренд проверяем нативным has в try/catch, а не instanceof/hasInstance:
+    // обычный объект или Proxy с getPrototypeOf → Set.prototype проходит
+    // проверку прототипной цепочки, но [[SetData]] у него нет, и нативный
+    // метод бросает TypeError. Бросающий getPrototypeOf тоже попадает сюда.
+    try {
+      nativeSetHas.call(value as Set<unknown>, SET_BRAND_SENTINEL);
+    } catch {
+      return null;
+    }
   }
-  if (!isTrusted && !isSet) return null;
   const checked = new Set<ConsoleCapability>();
   try {
     // Итерация, а не value.has: прокси/подделка не решает, что попадёт в копию.
-    // Число шагов ограничено: next() итератора — недоверенный код, и без
-    // предела бесконечный итератор повесил бы guard. iterator.return() не
-    // зовём: на отказе это снова был бы недоверенный код без пользы.
-    const iterator = (value as Iterable<unknown>)[Symbol.iterator]();
+    // Для настоящего Set итератор берётся захваченным на загрузке модуля
+    // методом: подмена Set.prototype[Symbol.iterator] не изменит значения.
+    // У доверенного фасада [Symbol.iterator] — собственное замороженное
+    // свойство (identity подтверждена WeakSet), подмена прототипа его не
+    // заменяет. next всегда захваченный из %SetIteratorPrototype%.
+    // Число шагов ограничено: без предела гигантский набор повесил бы guard.
+    // iterator.return() не зовём: на отказе это снова был бы недоверенный код.
+    const iterator = isTrusted
+      ? (value as ReadonlySet<unknown>)[Symbol.iterator]()
+      : nativeSetIterator.call(value);
     let count = 0;
     while (true) {
-      const step = iterator.next();
+      const step = nativeSetIteratorNext.call(iterator as SetIterator<unknown>);
       if (step.done) break;
       const item: unknown = step.value;
       // has/add — захваченные нативные методы: враждебный next() мог только
