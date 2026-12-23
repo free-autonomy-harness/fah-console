@@ -478,6 +478,25 @@ describe('dispatchWorkflow', () => {
     }
   });
 
+  it('200 с чужим run того же host → workflow-страница, runId сохранён', async () => {
+    const result = await dispatchWorkflow('token', workflow(), 'main', {}, {
+      fetchImpl: async () =>
+        json(
+          {
+            workflow_run_id: 9504,
+            html_url: 'https://github.com/other-owner/other-repo/actions/runs/9504',
+            run_url: 'https://api.github.com/repos/other-owner/other-repo/actions/runs/9504',
+          },
+          200,
+        ),
+    });
+    expect(result).toMatchObject({ ok: true, runId: 9504 });
+    if (result.ok) {
+      expect(result.link).toContain('/actions/workflows/dispatch.yml');
+      expect(result.link).not.toContain('other-owner');
+    }
+  });
+
   it('показывает явную ошибку 422 с текстом GitHub', async () => {
     const fetchImpl = vi.fn(async () =>
       json({ message: 'Unexpected inputs provided', errors: [] }, 422),

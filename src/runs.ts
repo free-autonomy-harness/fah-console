@@ -817,7 +817,7 @@ export async function dispatchWorkflow(
     if (response.status === 200) {
       const text = await safeText(response);
       const payload = parseJson(text);
-      const runLink = dispatchRunLink(payload);
+      const runLink = dispatchRunLink(payload, workflow.repo);
       const runId = dispatchRunId(payload);
       if (runLink !== null) {
         return {
@@ -861,20 +861,25 @@ function dispatchAccepted(
 
 /**
  * Точная ссылка run из ответа dispatch: сначала браузерный html_url, затем
- * run_url. Принимаются только настоящие run-URL (host + path), а не любая
- * непустая строка из тела ответа.
+ * run_url. Принимаются только настоящие run-URL этого workflow-репозитория
+ * (host + path + owner/repo), а не любая непустая строка из тела ответа.
  */
-function dispatchRunLink(payload: unknown): string | null {
+function dispatchRunLink(payload: unknown, repo: string): string | null {
   if (!isRecord(payload)) return null;
   const htmlUrl = payload.html_url;
-  if (typeof htmlUrl === 'string' && isRunUrl(htmlUrl.trim(), 'html')) return htmlUrl.trim();
+  if (typeof htmlUrl === 'string' && isRunUrl(htmlUrl.trim(), 'html', repo)) return htmlUrl.trim();
   const runUrl = payload.run_url;
-  if (typeof runUrl === 'string' && isRunUrl(runUrl.trim(), 'api')) return runUrl.trim();
+  if (typeof runUrl === 'string' && isRunUrl(runUrl.trim(), 'api', repo)) return runUrl.trim();
   return null;
 }
 
-/** run-URL GitHub: https://github.com/{owner}/{repo}/actions/runs/{id} (html) или api-вариант. */
-function isRunUrl(value: string, kind: 'html' | 'api'): boolean {
+/**
+ * run-URL GitHub для конкретного репозитория:
+ * https://github.com/{owner}/{repo}/actions/runs/{id} (html) или api-вариант.
+ * owner/repo сверяются с workflow.repo: чужие run не принимаются даже с того
+ * же host (защита в глубину от подмены тела ответа).
+ */
+function isRunUrl(value: string, kind: 'html' | 'api', repo: string): boolean {
   let url: URL;
   try {
     url = new URL(value);
@@ -882,16 +887,16 @@ function isRunUrl(value: string, kind: 'html' | 'api'): boolean {
     return false;
   }
   if (url.protocol !== 'https:') return false;
-  if (kind === 'html') {
-    return (
-      url.host === 'github.com' &&
-      /^\/[^/]+\/[^/]+\/actions\/runs\/\d+(?:\/.*)?$/.test(url.pathname)
-    );
-  }
-  return (
-    url.host === 'api.github.com' &&
-    /^\/repos\/[^/]+\/[^/]+\/actions\/runs\/\d+$/.test(url.pathname)
-  );
+  const match =
+    kind === 'html'
+      ? url.host === 'github.com'
+        ? /^\/([^/]+)\/([^/]+)\/actions\/runs\/\d+(?:\/.*)?$/.exec(url.pathname)
+        : null
+      : url.host === 'api.github.com'
+        ? /^\/repos\/([^/]+)\/([^/]+)\/actions\/runs\/\d+$/.exec(url.pathname)
+        : null;
+  if (match === null) return false;
+  return `${match[1]}/${match[2]}`.toLowerCase() === repo.toLowerCase();
 }
 
 /** workflow_run_id из ответа dispatch; null для отсутствующего/malformed значения. */

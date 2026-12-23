@@ -407,6 +407,7 @@ test('операторский цикл: dispatch (200 с телом) → ист
   expect(mock.auditBodies).toHaveLength(3);
   expect(mock.auditBodies[0]).toContain('<!-- console-audit v1 -->');
   expect(mock.auditBodies[0]).toContain('action=dispatch');
+  expect(mock.auditBodies[0]).toContain('run=9500');
   expect(mock.auditBodies[0]).toContain(`link=https://github.com/${CORE}/actions/runs/9500`);
   expect(mock.auditBodies[1]).toContain('action=cancel');
   expect(mock.auditBodies[2]).toContain('action=retry');
@@ -495,7 +496,7 @@ test('dispatch 422: ошибка показана, audit не пишется, и
   expect(mock.auditBodies).toEqual([]);
   await expect(runs.locator('.run-item')).toHaveCount(1);
   // История не перечитывалась: счётчик GET не вырос после неудачного dispatch.
-  expect(mock.runsHistoryGets).toBe(historyGetsAfterLoad);
+  await expect.poll(() => mock.runsHistoryGets).toBe(historyGetsAfterLoad);
 });
 
 test('cancel 409: ошибка показана, audit не пишется, прогон остаётся активным', async ({ page }) => {
