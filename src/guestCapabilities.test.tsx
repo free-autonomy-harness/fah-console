@@ -14,6 +14,7 @@ import { ConsolePage } from './components/ConsolePage';
 import { CreateRepositoryForm } from './components/CreateRepositoryForm';
 import { ProjectCard } from './components/DashboardProjects';
 import { EventBusPanels } from './components/EventBusPanels';
+import { LoginPage } from './components/LoginPage';
 import { RunsSection } from './components/RunsSection';
 import { StartNavigation } from './components/StartNavigation';
 import { TestUserResults, TestUserResultsView } from './components/TestUserResults';
@@ -286,5 +287,105 @@ describe('компоненты вне issue-страниц: только пуб�
     expect(html).not.toContain('Оператору');
     expect(html).not.toContain('Локальная демо-хроника');
     expect(html).not.toContain('Ваши права');
+  });
+});
+
+describe('матрица повреждённой сессии: capability не появляются из-за непустого session-объекта', () => {
+  it('сессия с userId вне контракта классифицируется как гость: все 5 capability deny', () => {
+    for (const userId of [0, -1, 1.5, 2 ** 53]) {
+      const broken = { ...SESSION, userId } as Session;
+      const access = accessFor(broken);
+      expect(access.mode).toBe('guest');
+      expect(access.userId).toBeNull();
+      expect(access.capabilities.size).toBe(0);
+      for (const capability of CONSOLE_CAPABILITIES) {
+        expect(hasCapability(access, capability)).toBe(false);
+        expect(() => requireCapability(access, capability)).toThrow(AccessDeniedError);
+      }
+    }
+  });
+});
+
+describe('нет CSS-only скрытия: операторские блоки гостя отсутствуют в DOM', () => {
+  it('в разметке гостевой консоли нет display:none, hidden и aria-hidden="true"', () => {
+    const html = renderToStaticMarkup(
+      <ConsolePage
+        session={null}
+        onSignOut={() => undefined}
+        onSignIn={() => undefined}
+        onOperatorReauth={() => undefined}
+      />,
+    );
+    expect(html).not.toMatch(/display\s*:\s*none/i);
+    expect(html).not.toMatch(/\shidden(?:=""|="hidden"|>|\s)/);
+    expect(html).not.toContain('aria-hidden="true"');
+  });
+});
+
+describe('форма создания репозитория: гость не получает её даже в контексте задачи', () => {
+  it('sourceTask и все обработчики не монтируют форму гостю', () => {
+    const html = renderToStaticMarkup(
+      <CreateRepositoryForm
+        access={GUEST_ACCESS}
+        accessToken="ignored"
+        sourceTask={PROJECT_RESULT.tasks[0]}
+        onClose={() => undefined}
+        onRepositoryCreated={() => undefined}
+      />,
+    );
+    expect(html).toBe('');
+  });
+});
+
+describe('маркировка режима доступа в карточке проекта', () => {
+  it('data-access отражает политику: guest у гостя, authenticated у сессии', () => {
+    const guestCard = renderToStaticMarkup(
+      <ProjectCard result={PROJECT_RESULT} access={GUEST_ACCESS} />,
+    );
+    const operatorCard = renderToStaticMarkup(
+      <ProjectCard result={PROJECT_RESULT} access={AUTHENTICATED} />,
+    );
+    expect(guestCard).toContain('data-access="guest"');
+    expect(operatorCard).toContain('data-access="authenticated"');
+  });
+});
+
+describe('страница входа: только публичная информация', () => {
+  it('LoginPage не содержит операторских действий и приватных данных', () => {
+    const html = renderToStaticMarkup(<LoginPage />);
+    expect(html).toContain('Войти через GitHub');
+    for (const marker of [
+      'Создать репозиторий',
+      'Ключи провайдера',
+      'Запустить прогон',
+      'Оператору',
+      'Локальная демо-хроника',
+      'Ваши права',
+    ]) {
+      expect(html).not.toContain(marker);
+    }
+  });
+});
+
+describe('TestUserResults: состояние ошибки остаётся публичным', () => {
+  it('ошибка показывает причину и повтор, без операторских действий', () => {
+    const html = renderToStaticMarkup(
+      <TestUserResultsView
+        state={{ phase: 'error', message: 'GitHub API вернул ошибку 500.' }}
+        onRetry={() => undefined}
+      />,
+    );
+    expect(html).toContain('GitHub API вернул ошибку 500.');
+    expect(html).toContain('Повторить');
+    for (const marker of [
+      'Создать репозиторий',
+      'Ключи провайдера',
+      'Запустить прогон',
+      'Оператору',
+      'Локальная демо-хроника',
+      'Ваши права',
+    ]) {
+      expect(html).not.toContain(marker);
+    }
   });
 });
