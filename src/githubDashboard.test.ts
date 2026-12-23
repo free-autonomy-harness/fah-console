@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   COMMENTS_CONCURRENCY,
   DashboardRequestError,
+  clearDashboardCommentsCache,
   createCommentsCache,
   createTaskQueue,
   dashboardErrorMessage,
@@ -245,6 +246,17 @@ describe('GitHub dashboard loading', () => {
     expect(byAlias(result, 'console')?.issuesError).toBeNull();
   });
 
+  it('неизвестный статус API показывает generic-текст и не роняет остальные проекты', async () => {
+    const fetchImpl = baseFetch({
+      issues: (alias) => (alias === 'core' ? json({ message: 'server error' }, 500) : json([])),
+    });
+
+    const result = await loadDashboard('token', { fetchImpl });
+    expect(byAlias(result, 'core')?.issuesError).toContain('500');
+    expect(byAlias(result, 'core')?.issuesError).toContain('Остальные проекты загружаются независимо');
+    expect(byAlias(result, 'fain')?.issuesError).toBeNull();
+  });
+
   it('сохраняет issue при частичном отказе comments и показывает details error', async () => {
     const fetchImpl = baseFetch({
       issues: (alias) => (alias === 'console' ? json([issue(63, 'console', 2)]) : json([])),
@@ -360,6 +372,57 @@ describe('comments: очередь, кеш и ошибки разбора', () =
     await expect(queue(async () => 'ok')).resolves.toBe('ok');
   });
 
+  it('асинхронный отказ задачи тоже освобождает слот для следующей', async () => {
+    const queue = createTaskQueue(1);
+    await expect(
+      queue(async () => {
+        throw new Error('async boom');
+      }),
+    ).rejects.toThrow('async boom');
+    await expect(queue(async () => 'ok')).resolves.toBe('ok');
+  });
+
+  it('отказ загрузки комментариев освобождает слот: остальные карточки догружаются в FIFO', async () => {
+    const issueCount = 6;
+    const started: number[] = [];
+    const fetchImpl = baseFetch({
+      issues: (alias) =>
+        alias === 'core'
+          ? json(Array.from({ length: issueCount }, (_, index) => issue(300 + index, 'core', 1)))
+          : json([]),
+      comments: (issueNumber) => {
+        started.push(issueNumber);
+        return issueNumber < 304
+          ? json({ message: 'Bad credentials' }, 401)
+          : json([
+              {
+                user: { login: 'free-autonomy-harness-bot[bot]' },
+                body: 'Сделано: ok',
+              },
+            ]);
+      },
+    });
+
+    const result = await loadDashboard('token', { fetchImpl });
+    const tasks = byAlias(result, 'core')?.tasks ?? [];
+    expect(tasks).toHaveLength(issueCount);
+    // Очередь FIFO: комментарии стартуют ровно в порядке постановки карточек,
+    // несмотря на отказы первых задач.
+    expect(started).toEqual(tasks.map((task) => task.number));
+    expect(
+      tasks
+        .filter((task) => task.detailsError?.includes('401'))
+        .map((task) => task.number)
+        .sort((left, right) => left - right),
+    ).toEqual([300, 301, 302, 303]);
+    expect(
+      tasks
+        .filter((task) => task.summary === 'ok')
+        .map((task) => task.number)
+        .sort((left, right) => left - right),
+    ).toEqual([304, 305]);
+  });
+
   it('кеш комментариев валиден по updated_at: без изменений issue в API не ходим', async () => {
     const cache = createCommentsCache();
     let commentCalls = 0;
@@ -400,6 +463,56 @@ describe('comments: очередь, кеш и ошибки разбора', () =
     expect(cache.get(1, '2026-12-12T00:00:00Z')).toBeNull();
     cache.clear();
     expect(cache.get(1, updatedAt)).toBeNull();
+  });
+
+  it('сбой загрузки комментариев не кешируется: следующий запуск перечитывает', async () => {
+    const cache = createCommentsCache();
+    let commentCalls = 0;
+    const fetchImpl = baseFetch({
+      issues: (alias) => (alias === 'core' ? json([issue(15, 'core', 1)]) : json([])),
+      comments: () => {
+        commentCalls += 1;
+        return commentCalls === 1
+          ? json({ message: 'boom' }, 500)
+          : json([
+              {
+                user: { login: 'free-autonomy-harness-bot[bot]' },
+                body: 'Сделано: recovered',
+              },
+            ]);
+      },
+    });
+
+    const failed = await loadDashboard('token', { fetchImpl, commentsCache: cache });
+    expect(byAlias(failed, 'core')?.tasks[0]?.detailsError).toContain('500');
+    const recovered = await loadDashboard('token', { fetchImpl, commentsCache: cache });
+    expect(commentCalls).toBe(2);
+    expect(byAlias(recovered, 'core')?.tasks[0]?.summary).toBe('recovered');
+  });
+
+  it('общий кеш переиспользуется между загрузками и сбрасывается clearDashboardCommentsCache', async () => {
+    clearDashboardCommentsCache();
+    let commentCalls = 0;
+    const fetchImpl = baseFetch({
+      // Уникальный номер issue: общий кеш модуля не должен пересекаться с другими тестами.
+      issues: (alias) => (alias === 'core' ? json([issue(777, 'core', 1)]) : json([])),
+      comments: () => {
+        commentCalls += 1;
+        return json([
+          {
+            user: { login: 'free-autonomy-harness-bot[bot]' },
+            body: 'Сделано: shared',
+          },
+        ]);
+      },
+    });
+
+    await loadDashboard('token', { fetchImpl });
+    await loadDashboard('token', { fetchImpl });
+    expect(commentCalls).toBe(1);
+    clearDashboardCommentsCache();
+    await loadDashboard('token', { fetchImpl });
+    expect(commentCalls).toBe(2);
   });
 
   it('битый кеш комментариев не ломает карточку: перечитывает из API и кеширует ответ', async () => {
