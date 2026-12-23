@@ -56,6 +56,7 @@ vi.mock('./TestUserResults', () => ({ TestUserResults: () => null }));
 import { ConsolePage } from './ConsolePage';
 import { DashboardRequestError } from '../githubDashboard';
 import type { Session } from '../auth/types';
+import { accessFor } from '../access';
 
 const SESSION: Session = {
   userId: 42,
@@ -67,17 +68,29 @@ const SESSION: Session = {
   createdAt: '2026-12-11T00:00:00.000Z',
 };
 
-function renderConsole(session: Session | null, onSignOut: () => void): void {
-  effects.length = 0;
-  renderToStaticMarkup(
+function consoleElement(session: Session | null, onSignOut: () => void) {
+  return (
     <ConsolePage
       session={session}
       onSignOut={onSignOut}
       onSignIn={() => undefined}
       onOperatorReauth={() => undefined}
-    />,
+    />
   );
+}
+
+function renderConsole(session: Session | null, onSignOut: () => void): void {
+  effects.length = 0;
+  renderToStaticMarkup(consoleElement(session, onSignOut));
   for (const effect of effects) effect();
+}
+
+/** Разметка без выполнения эффектов: проверяем только то, что смонтировано в DOM. */
+function renderMarkup(session: Session | null): string {
+  effects.length = 0;
+  const html = renderToStaticMarkup(consoleElement(session, () => undefined));
+  effects.length = 0;
+  return html;
 }
 
 const flush = (): Promise<void> =>
@@ -141,5 +154,64 @@ describe('ConsolePage: 401 дашборда выкидывает из мёртв
     await flush();
     expect(onSignOut).not.toHaveBeenCalled();
     expect(loadDashboardCalls).toBe(1);
+  });
+});
+
+describe('ConsolePage: повреждённая сессия не даёт операторских узлов', () => {
+  // userId вне контракта (0/отрицательный/дробный/NaN/2**53) accessFor уже
+  // классифицирует как гостя; presence объекта Session не должен монтировать
+  // операторские блоки и использовать токен/профиль такой сессии.
+  const brokenUserIds: Array<[string, number]> = [
+    ['0', 0],
+    ['-1', -1],
+    ['1.5', 1.5],
+    ['NaN', Number.NaN],
+    ['2**53', 2 ** 53],
+  ];
+
+  it.each(brokenUserIds)(
+    'userId=%s: accessFor=гость → permissions/keys/operator/chronicle не монтируются',
+    (_label: string, userId: number) => {
+      const broken: Session = { ...SESSION, userId };
+      // Предпосылка теста: политика уже считает такую сессию гостем.
+      expect(accessFor(broken).mode).toBe('guest');
+
+      const html = renderMarkup(broken);
+
+      // Операторские узлы отсутствуют целиком, а не скрыты CSS.
+      expect(html).not.toContain('class="permissions"');
+      expect(html).not.toContain('Ваши права');
+      expect(html).not.toContain('id="section-keys"');
+      expect(html).not.toContain('operator-region');
+      expect(html).not.toContain('id="section-operator"');
+      expect(html).not.toContain('Оператору');
+      expect(html).not.toContain('local-chronicle');
+      expect(html).not.toContain('Локальная демо-хроника');
+
+      // Шапка гостя: login-контрол справа сверху, без «Выйти».
+      expect(html).toContain('>Гость<');
+      expect(html).toContain('Войти через GitHub');
+      expect(html).not.toContain('>Выйти<');
+      expect(html).toContain('Гостевой режим');
+
+      // Публичная часть остаётся видимой.
+      expect(html).toContain('Проекты и задачи FAH');
+      expect(html).toContain('GitHub · публичный режим');
+      expect(html).not.toContain('Создать репозиторий');
+    },
+  );
+
+  it('контроль: валидная сессия монтирует операторские узлы', () => {
+    const html = renderMarkup(SESSION);
+    expect(html).toContain('class="permissions"');
+    expect(html).toContain('Ваши права');
+    expect(html).toContain('id="section-keys"');
+    expect(html).toContain('operator-region');
+    expect(html).toContain('id="section-operator"');
+    expect(html).toContain('Оператору');
+    expect(html).toContain('local-chronicle');
+    expect(html).toContain('>Выйти<');
+    expect(html).not.toContain('>Гость<');
+    expect(html).not.toContain('Гостевой режим');
   });
 });
