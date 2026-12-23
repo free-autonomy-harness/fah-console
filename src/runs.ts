@@ -786,7 +786,8 @@ export async function loadWorkflowInputsSchema(
  * GitHub отвечает на dispatch по-разному: REST docs описывают 204 без тела,
  * но живой API может вернуть 200 с `{workflow_run_id, run_url, html_url}`.
  * Успехом считаем 200/201/204: при 200 с телом отдаём точную ссылку run
- * (html_url, затем run_url), иначе — runs-страницу workflow. Авторетрая нет:
+ * (html_url, затем run_url), иначе — runs-страницу workflow; workflow_run_id
+ * сохраняется независимо от наличия ссылки. Авторетрая нет:
  * повторный dispatch мог бы запустить workflow дважды.
  */
 export async function dispatchWorkflow(
@@ -826,7 +827,7 @@ export async function dispatchWorkflow(
           runId,
         };
       }
-      return dispatchAccepted(workflow, ref.trim());
+      return dispatchAccepted(workflow, ref.trim(), runId);
     }
     const text = await safeText(response);
     if (!response.ok) return githubActionFailure(response.status, text);
@@ -841,22 +842,56 @@ export async function dispatchWorkflow(
   }
 }
 
-/** Успех dispatch без тела: ссылка на runs-страницу workflow. */
-function dispatchAccepted(workflow: ResolvedWorkflow, ref: string): WorkflowActionResult {
+/** Успех dispatch без точной ссылки run: runs-страница workflow (+ runId, если он есть). */
+function dispatchAccepted(
+  workflow: ResolvedWorkflow,
+  ref: string,
+  runId: number | null = null,
+): WorkflowActionResult {
   const runsUrl = workflow.path === ''
     ? `https://github.com/${workflow.repo}/actions`
     : `https://github.com/${workflow.repo}/actions/workflows/${workflow.path.split('/').pop()}`;
-  return { ok: true, link: runsUrl, detail: `Запуск отправлен: ${workflow.name} @ ${ref}.` };
+  return {
+    ok: true,
+    link: runsUrl,
+    detail: `Запуск отправлен: ${workflow.name} @ ${ref}${runId !== null ? ` (run ${runId})` : ''}.`,
+    ...(runId !== null ? { runId } : {}),
+  };
 }
 
-/** Точная ссылка run из ответа dispatch: сначала браузерный html_url, затем run_url. */
+/**
+ * Точная ссылка run из ответа dispatch: сначала браузерный html_url, затем
+ * run_url. Принимаются только настоящие run-URL (host + path), а не любая
+ * непустая строка из тела ответа.
+ */
 function dispatchRunLink(payload: unknown): string | null {
   if (!isRecord(payload)) return null;
-  for (const key of ['html_url', 'run_url'] as const) {
-    const value = payload[key];
-    if (typeof value === 'string' && value.trim() !== '') return value.trim();
-  }
+  const htmlUrl = payload.html_url;
+  if (typeof htmlUrl === 'string' && isRunUrl(htmlUrl.trim(), 'html')) return htmlUrl.trim();
+  const runUrl = payload.run_url;
+  if (typeof runUrl === 'string' && isRunUrl(runUrl.trim(), 'api')) return runUrl.trim();
   return null;
+}
+
+/** run-URL GitHub: https://github.com/{owner}/{repo}/actions/runs/{id} (html) или api-вариант. */
+function isRunUrl(value: string, kind: 'html' | 'api'): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'https:') return false;
+  if (kind === 'html') {
+    return (
+      url.host === 'github.com' &&
+      /^\/[^/]+\/[^/]+\/actions\/runs\/\d+(?:\/.*)?$/.test(url.pathname)
+    );
+  }
+  return (
+    url.host === 'api.github.com' &&
+    /^\/repos\/[^/]+\/[^/]+\/actions\/runs\/\d+$/.test(url.pathname)
+  );
 }
 
 /** workflow_run_id из ответа dispatch; null для отсутствующего/malformed значения. */

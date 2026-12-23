@@ -126,6 +126,8 @@ interface RunsMockState {
   nonGetRequests: string[];
   /** Authorization header чтений истории прогонов (у гостя undefined). */
   runsAuthHeaders: Array<string | undefined>;
+  /** Сколько раз история прогонов перечитывалась GET-запросами. */
+  runsHistoryGets: number;
   /** Мок состояния GitHub: после dispatch в истории появляется новый прогон. */
   dispatched: boolean;
   /** После cancel активный прогон становится завершённым. */
@@ -171,6 +173,7 @@ async function mockGithub(page: Page, options: MockOptions): Promise<RunsMockSta
     auditBodies: [],
     nonGetRequests: [],
     runsAuthHeaders: [],
+    runsHistoryGets: 0,
     dispatched: false,
     cancelled: false,
   };
@@ -235,6 +238,7 @@ async function mockGithub(page: Page, options: MockOptions): Promise<RunsMockSta
     // История прогонов по репозиториям: после dispatch появляется новый run,
     // после cancel активный run становится завершённым.
     if (pathname === `/repos/${CORE}/actions/runs` && method === 'GET') {
+      state.runsHistoryGets += 1;
       state.runsAuthHeaders.push(request.headers()['authorization']);
       const runs = [runPayload()];
       if (state.dispatched) {
@@ -255,6 +259,7 @@ async function mockGithub(page: Page, options: MockOptions): Promise<RunsMockSta
       return fulfillJson(route, 200, { workflow_runs: runs, total_count: runs.length });
     }
     if (workRepo && pathname === `/repos/${WORK}/actions/runs` && method === 'GET') {
+      state.runsHistoryGets += 1;
       state.runsAuthHeaders.push(request.headers()['authorization']);
       return fulfillJson(route, 200, {
         workflow_runs: [workRunPayload()],
@@ -479,6 +484,8 @@ test('dispatch 422: ошибка показана, audit не пишется, и
   await page.goto('/');
   const runs = page.locator('#section-runs');
   await expect(runs.locator('.run-item')).toHaveCount(1);
+  const historyGetsAfterLoad = mock.runsHistoryGets;
+  expect(historyGetsAfterLoad).toBeGreaterThan(0);
   await fillDispatchForm(page);
   await runs.getByRole('button', { name: 'Запустить прогон' }).click();
 
@@ -487,6 +494,8 @@ test('dispatch 422: ошибка показана, audit не пишется, и
   expect(mock.dispatches).toHaveLength(1);
   expect(mock.auditBodies).toEqual([]);
   await expect(runs.locator('.run-item')).toHaveCount(1);
+  // История не перечитывалась: счётчик GET не вырос после неудачного dispatch.
+  expect(mock.runsHistoryGets).toBe(historyGetsAfterLoad);
 });
 
 test('cancel 409: ошибка показана, audit не пишется, прогон остаётся активным', async ({ page }) => {
