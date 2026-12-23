@@ -157,6 +157,20 @@ describe('гостевой режим: консоль', () => {
     expect(headerHtml).not.toContain('class="user-login"');
   });
 
+  it('login-контрол справа сверху: бренд первый, user-box последний блок шапки', () => {
+    const headerMatch = guestHtml.match(/<header class="console-header">[\s\S]*?<\/header>/);
+    expect(headerMatch).not.toBeNull();
+    const headerHtml = headerMatch![0];
+    const brandAt = headerHtml.indexOf('class="console-brand"');
+    const userBoxAt = headerHtml.indexOf('class="user-box"');
+    expect(brandAt).toBeGreaterThan(-1);
+    expect(userBoxAt).toBeGreaterThan(brandAt);
+    // После user-box в шапке нет других блоков: CSS space-between прижимает его вправо.
+    expect(headerHtml.indexOf('class="console-brand"', userBoxAt)).toBe(-1);
+    // В гостевой шапке ровно одно действие — вход; выхода и профиля нет.
+    expect(headerHtml.match(/<button/g) ?? []).toHaveLength(1);
+  });
+
   it('не содержит операторских действий и приватных данных', () => {
     expect(guestHtml).not.toContain('Создать репозиторий');
     expect(guestHtml).not.toContain('Ключи провайдера');
