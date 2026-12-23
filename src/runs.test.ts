@@ -373,6 +373,63 @@ describe('dispatchWorkflow', () => {
     if (result.ok) expect(result.link).toContain('/actions/workflows/dispatch.yml');
   });
 
+  it('200 с телом → точная ссылка run (html_url) и runId из workflow_run_id', async () => {
+    const fetchImpl = vi.fn(async () =>
+      json(
+        {
+          workflow_run_id: 9500,
+          run_url: `https://api.github.com/repos/${CORE_REPO}/actions/runs/9500`,
+          html_url: `https://github.com/${CORE_REPO}/actions/runs/9500`,
+        },
+        200,
+      ),
+    );
+    const result = await dispatchWorkflow('token', workflow(), 'main', {}, { fetchImpl });
+    expect(result).toMatchObject({
+      ok: true,
+      link: `https://github.com/${CORE_REPO}/actions/runs/9500`,
+      runId: 9500,
+      detail: expect.stringContaining('run 9500'),
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('200 только с run_url → использует run_url как точную ссылку, runId=null', async () => {
+    const result = await dispatchWorkflow('token', workflow(), 'main', {}, {
+      fetchImpl: async () =>
+        json({ run_url: `https://api.github.com/repos/${CORE_REPO}/actions/runs/9501` }, 200),
+    });
+    expect(result).toMatchObject({
+      ok: true,
+      link: `https://api.github.com/repos/${CORE_REPO}/actions/runs/9501`,
+      runId: null,
+    });
+  });
+
+  it('200 без тела → успех со ссылкой на runs-страницу workflow, без повтора dispatch', async () => {
+    const fetchImpl = vi.fn(async () => new Response(null, { status: 200 }));
+    const result = await dispatchWorkflow('token', workflow(), 'main', {}, { fetchImpl });
+    expect(result).toMatchObject({ ok: true });
+    if (result.ok) expect(result.link).toContain('/actions/workflows/dispatch.yml');
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it('200 с malformed телом → workflow-страница, а не ошибка', async () => {
+    const result = await dispatchWorkflow('token', workflow(), 'main', {}, {
+      fetchImpl: async () => text('not-json', 200),
+    });
+    expect(result).toMatchObject({ ok: true });
+    if (result.ok) expect(result.link).toContain('/actions/workflows/dispatch.yml');
+  });
+
+  it('201 → успех со ссылкой на runs-страницу workflow', async () => {
+    const result = await dispatchWorkflow('token', workflow(), 'main', {}, {
+      fetchImpl: async () => new Response(null, { status: 201 }),
+    });
+    expect(result).toMatchObject({ ok: true });
+    if (result.ok) expect(result.link).toContain('/actions/workflows/dispatch.yml');
+  });
+
   it('показывает явную ошибку 422 с текстом GitHub', async () => {
     const fetchImpl = vi.fn(async () =>
       json({ message: 'Unexpected inputs provided', errors: [] }, 422),

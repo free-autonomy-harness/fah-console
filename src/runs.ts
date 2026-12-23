@@ -188,6 +188,8 @@ export type WorkflowActionResult =
       /** Ссылка для audit-записи: runs-страница workflow, run или комментарий. */
       link: string;
       detail: string;
+      /** id run, если GitHub вернул его в ответе dispatch (поле workflow_run_id). */
+      runId?: number | null;
     }
   | {
       ok: false;
@@ -778,7 +780,15 @@ export async function loadWorkflowInputsSchema(
   }
 }
 
-/** Ручной запуск существующего workflow через workflow_dispatch. */
+/**
+ * Ручной запуск существующего workflow через workflow_dispatch.
+ *
+ * GitHub отвечает на dispatch по-разному: REST docs описывают 204 без тела,
+ * но живой API может вернуть 200 с `{workflow_run_id, run_url, html_url}`.
+ * Успехом считаем 200/201/204: при 200 с телом отдаём точную ссылку run
+ * (html_url, затем run_url), иначе — runs-страницу workflow. Авторетрая нет:
+ * повторный dispatch мог бы запустить workflow дважды.
+ */
 export async function dispatchWorkflow(
   accessToken: string,
   workflow: ResolvedWorkflow,
@@ -800,11 +810,23 @@ export async function dispatchWorkflow(
       options.signal,
       JSON.stringify({ ref: ref.trim(), inputs }),
     );
-    if (response.status === 204) {
-      const runsUrl = workflow.path === ''
-        ? `https://github.com/${workflow.repo}/actions`
-        : `https://github.com/${workflow.repo}/actions/workflows/${workflow.path.split('/').pop()}`;
-      return { ok: true, link: runsUrl, detail: `Запуск отправлен: ${workflow.name} @ ${ref.trim()}.` };
+    if (response.status === 204 || response.status === 201) {
+      return dispatchAccepted(workflow, ref.trim());
+    }
+    if (response.status === 200) {
+      const text = await safeText(response);
+      const payload = parseJson(text);
+      const runLink = dispatchRunLink(payload);
+      const runId = dispatchRunId(payload);
+      if (runLink !== null) {
+        return {
+          ok: true,
+          link: runLink,
+          detail: `Запуск отправлен: ${workflow.name} @ ${ref.trim()}${runId !== null ? ` (run ${runId})` : ''}.`,
+          runId,
+        };
+      }
+      return dispatchAccepted(workflow, ref.trim());
     }
     const text = await safeText(response);
     if (!response.ok) return githubActionFailure(response.status, text);
@@ -817,6 +839,31 @@ export async function dispatchWorkflow(
     if (isAbort(cause)) throw cause;
     return { ok: false, kind: 'network', message: networkMessage('запуска workflow') };
   }
+}
+
+/** Успех dispatch без тела: ссылка на runs-страницу workflow. */
+function dispatchAccepted(workflow: ResolvedWorkflow, ref: string): WorkflowActionResult {
+  const runsUrl = workflow.path === ''
+    ? `https://github.com/${workflow.repo}/actions`
+    : `https://github.com/${workflow.repo}/actions/workflows/${workflow.path.split('/').pop()}`;
+  return { ok: true, link: runsUrl, detail: `Запуск отправлен: ${workflow.name} @ ${ref}.` };
+}
+
+/** Точная ссылка run из ответа dispatch: сначала браузерный html_url, затем run_url. */
+function dispatchRunLink(payload: unknown): string | null {
+  if (!isRecord(payload)) return null;
+  for (const key of ['html_url', 'run_url'] as const) {
+    const value = payload[key];
+    if (typeof value === 'string' && value.trim() !== '') return value.trim();
+  }
+  return null;
+}
+
+/** workflow_run_id из ответа dispatch; null для отсутствующего/malformed значения. */
+function dispatchRunId(payload: unknown): number | null {
+  if (!isRecord(payload)) return null;
+  const id = payload.workflow_run_id;
+  return typeof id === 'number' && Number.isInteger(id) && id > 0 ? id : null;
 }
 
 /** Отмена активного run (queued/in_progress); 409 и ошибки прав видны явно. */
