@@ -4,15 +4,18 @@ import type { Session } from './auth/types';
 import { CORE_REPO } from './config';
 import {
   GITHUB_API_URL,
+  LABELS_PER_PAGE,
   MAX_ISSUE_LABEL_LENGTH,
   MAX_ISSUE_LABELS,
   MAX_ISSUE_TITLE_LENGTH,
+  MAX_LABEL_PAGES,
   REPO_SLUG_PATTERN,
   buildCreateIssuePayload,
   buildIssueLabels,
   createIssue,
   isIssueSubmissionLocked,
   loadRepositoryLabels,
+  nextLabelsPageUrl,
   normalizeLabels,
   targetLabel,
   validateIssueDraft,
@@ -65,19 +68,35 @@ function requestUrl(mock: ReturnType<typeof vi.fn<typeof fetch>>, call = 0): str
 }
 
 describe('REPO_SLUG_PATTERN', () => {
-  it.each([CORE_REPO, OTHER_REPO, 'owner/repo.js', 'owner1/repo_name-2', 'a/b'])(
+  it.each([CORE_REPO, OTHER_REPO, 'owner/repo.js', 'owner1/repo_name-2', 'a/b', 'a-b/c'])(
     'принимает %s',
     (slug) => {
       expect(REPO_SLUG_PATTERN.test(slug)).toBe(true);
     },
   );
 
-  it.each(['', 'fah-core', 'owner/', '/repo', 'owner/repo/extra', 'own er/repo', 'https://github.com/owner/repo', 'owner/repo\n'])(
-    'отклоняет %j',
-    (slug) => {
-      expect(REPO_SLUG_PATTERN.test(slug)).toBe(false);
-    },
-  );
+  it.each([
+    '',
+    'fah-core',
+    'owner/',
+    '/repo',
+    'owner/repo/extra',
+    'own er/repo',
+    'https://github.com/owner/repo',
+    'owner/repo\n',
+    // dot-сегменты: URL нормализует их, и POST ушёл бы в другой путь
+    'owner/..',
+    'owner/.',
+    'owner/../repo',
+    // ведущий/хвостовой дефис owner и ведущие служебные символы repo
+    'owner-/repo',
+    '-owner/repo',
+    'owner/_repo',
+    'owner/.repo',
+    'owner/-repo',
+  ])('отклоняет %j', (slug) => {
+    expect(REPO_SLUG_PATTERN.test(slug)).toBe(false);
+  });
 });
 
 describe('normalizeLabels', () => {
@@ -257,6 +276,46 @@ describe('createIssue', () => {
     expect(result.kind).toBe('rate-limit');
   });
 
+  it('403 secondary rate limit (Retry-After без x-ratelimit-remaining) → rate-limit', async () => {
+    const fetchImpl = fetchMock();
+    fetchImpl.mockResolvedValue(
+      jsonResponse({ message: 'You have exceeded a secondary rate limit' }, 403, {
+        'retry-after': '30',
+      }),
+    );
+    const result = await createIssue('token', validDraft, { fetchImpl });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('rate-limit');
+    expect(result.message).toContain('30');
+  });
+
+  it('403 с Retry-After-датой остаётся rate-limit, сырое значение не показывается', async () => {
+    const fetchImpl = fetchMock();
+    fetchImpl.mockResolvedValue(
+      jsonResponse({ message: 'slow down' }, 403, {
+        'retry-after': 'Wed, 23 Dec 2026 12:00:00 GMT',
+      }),
+    );
+    const result = await createIssue('token', validDraft, { fetchImpl });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('rate-limit');
+    expect(result.message).not.toContain('Wed, 23 Dec 2026');
+  });
+
+  it('429 с Retry-After подсказывает время ожидания', async () => {
+    const fetchImpl = fetchMock();
+    fetchImpl.mockResolvedValue(
+      jsonResponse({ message: 'too many requests' }, 429, { 'retry-after': '120' }),
+    );
+    const result = await createIssue('token', validDraft, { fetchImpl });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('rate-limit');
+    expect(result.message).toContain('120');
+  });
+
   it('422 показывает текст GitHub', async () => {
     const fetchImpl = fetchMock();
     fetchImpl.mockResolvedValue(jsonResponse({ message: 'Validation Failed' }, 422));
@@ -301,6 +360,23 @@ describe('createIssue', () => {
   });
 });
 
+describe('nextLabelsPageUrl', () => {
+  it('извлекает только rel="next"', () => {
+    expect(
+      nextLabelsPageUrl(
+        '<https://api.github.com/repos/o/r/labels?page=2>; rel="next", <https://api.github.com/repos/o/r/labels?page=5>; rel="last"',
+      ),
+    ).toBe('https://api.github.com/repos/o/r/labels?page=2');
+    expect(
+      nextLabelsPageUrl('<https://api.github.com/repos/o/r/labels?page=5>; rel="last"'),
+    ).toBeNull();
+  });
+
+  it.each([null, '', 'garbage'])('без next возвращает null (%j)', (header) => {
+    expect(nextLabelsPageUrl(header)).toBeNull();
+  });
+});
+
 describe('loadRepositoryLabels', () => {
   it('гость отсекается до сети', async () => {
     const fetchImpl = fetchMock();
@@ -337,6 +413,74 @@ describe('loadRepositoryLabels', () => {
     expect(init.cache).toBe('no-store');
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer token-2');
     expect(result).toEqual({ ok: true, labels: ['bug', 'docs'] });
+  });
+
+  it('читает все страницы по Link-заголовку и склеивает labels', async () => {
+    const page2 = `${GITHUB_API_URL}/repos/${CORE_REPO}/labels?per_page=${LABELS_PER_PAGE}&page=2`;
+    const fetchImpl = fetchMock();
+    fetchImpl
+      .mockResolvedValueOnce(
+        jsonResponse([{ name: 'bug' }, { name: 'docs' }], 200, {
+          link: `<${page2}>; rel="next", <${page2}>; rel="last"`,
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse([{ name: 'p6' }, { name: 'bug' }], 200));
+
+    const result = await loadRepositoryLabels('token-3', CORE_REPO, { fetchImpl });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(requestUrl(fetchImpl, 0)).toBe(
+      `${GITHUB_API_URL}/repos/${CORE_REPO}/labels?per_page=${LABELS_PER_PAGE}`,
+    );
+    expect(requestUrl(fetchImpl, 1)).toBe(page2);
+    expect((requestInit(fetchImpl, 1).headers as Record<string, string>).Authorization).toBe(
+      'Bearer token-3',
+    );
+    expect(result).toEqual({ ok: true, labels: ['bug', 'docs', 'p6'] });
+  });
+
+  it('после MAX_LABEL_PAGES страниц — честная ошибка, а не тихое усечение', async () => {
+    let page = 1;
+    const fetchImpl = fetchMock();
+    fetchImpl.mockImplementation(async () => {
+      page += 1;
+      const next = `${GITHUB_API_URL}/repos/${CORE_REPO}/labels?page=${page}`;
+      return jsonResponse([{ name: `label-${page}` }], 200, { link: `<${next}>; rel="next"` });
+    });
+    const result = await loadRepositoryLabels('token', CORE_REPO, { fetchImpl });
+    expect(fetchImpl).toHaveBeenCalledTimes(MAX_LABEL_PAGES);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('response');
+    expect(result.message).toContain(String(MAX_LABEL_PAGES * LABELS_PER_PAGE));
+  });
+
+  it('не идёт по ссылке пагинации на чужой хост', async () => {
+    const fetchImpl = fetchMock();
+    fetchImpl.mockResolvedValue(
+      jsonResponse([{ name: 'bug' }], 200, {
+        link: '<https://evil.example/labels?page=2>; rel="next"',
+      }),
+    );
+    const result = await loadRepositoryLabels('token', CORE_REPO, { fetchImpl });
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('response');
+    expect(result.message).toContain('чужой хост');
+  });
+
+  it('повторяющаяся ссылка пагинации не зацикливает загрузку', async () => {
+    const same = `${GITHUB_API_URL}/repos/${CORE_REPO}/labels?page=2`;
+    const fetchImpl = fetchMock();
+    fetchImpl.mockImplementation(async () =>
+      jsonResponse([{ name: 'bug' }], 200, { link: `<${same}>; rel="next"` }),
+    );
+    const result = await loadRepositoryLabels('token', CORE_REPO, { fetchImpl });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('response');
+    expect(result.message).toContain('повторяющуюся');
   });
 
   it('не-массив в ответе → response', async () => {

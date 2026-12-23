@@ -27,11 +27,14 @@ export const MAX_ISSUE_LABELS = 20;
 export const TARGET_LABEL_PREFIX = 'target:';
 
 /**
- * owner/name: владелец из букв/цифр и дефисов, имя репозитория дополнительно
- * допускает точку и подчёркивание. Пробелы, URL и лишние сегменты отклоняются:
- * строка попадает прямо в путь GitHub API.
+ * owner/name: владелец из букв/цифр и внутренних дефисов (без ведущего и
+ * хвостового `-`), имя репозитория начинается с буквы/цифры и дальше допускает
+ * точку, подчёркивание и дефис. Так отсекаются dot-сегменты (`owner/..`,
+ * `owner/.`), которые URL нормализует и POST ушёл бы в другой путь, а также
+ * пробелы, URL и лишние сегменты: строка попадает прямо в путь GitHub API.
  */
-export const REPO_SLUG_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9._-]+$/;
+export const REPO_SLUG_PATTERN =
+  /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 export interface IssueTargetOption {
   alias: string;
@@ -283,9 +286,29 @@ export async function createIssue(
   };
 }
 
+/** Размер страницы labels и предел страниц: 10×100 = 1000 labels. */
+export const LABELS_PER_PAGE = 100;
+export const MAX_LABEL_PAGES = 10;
+
+/**
+ * Следующая страница из Link-заголовка GitHub (`<url>; rel="next"`).
+ * Возвращается только URL: проверку origin делает вызывающий, чтобы чужой хост
+ * из заголовка не получил Authorization-токен.
+ */
+export function nextLabelsPageUrl(linkHeader: string | null): string | null {
+  if (linkHeader === null) return null;
+  const match = /<([^>]+)>\s*;\s*rel="next"/.exec(linkHeader);
+  return match === null ? null : match[1];
+}
+
 /**
  * Labels репозитория для multi-select. Публичный список можно читать и без
  * токена, но форма операторская: тот же гостевой гейт и no-store.
+ *
+ * Страницы читаются по Link-заголовку до конца, но не больше MAX_LABEL_PAGES:
+ * усечённый список молча не отдаётся (в форме выбрали бы несуществующий label),
+ * вместо этого возвращается честная ошибка. Следующая страница запрашивается
+ * только на том же API-origin.
  */
 export async function loadRepositoryLabels(
   accessToken: string,
@@ -307,49 +330,83 @@ export async function loadRepositoryLabels(
   const fetchImpl = options.fetchImpl ?? fetch;
   options.signal?.throwIfAborted();
 
-  let response: Response;
-  try {
-    response = await fetchImpl(`${GITHUB_API_URL}/repos/${slug}/labels?per_page=100`, {
-      method: 'GET',
-      headers: authHeaders(accessToken),
-      cache: 'no-store',
-      signal: options.signal,
-    });
-  } catch (cause) {
-    if (options.signal?.aborted || (cause instanceof Error && cause.name === 'AbortError')) {
-      throw cause;
-    }
-    const detail = cause instanceof Error && cause.message !== '' ? ` ${cause.message}` : '';
-    return {
-      ok: false,
-      kind: 'network',
-      message: `Не удалось загрузить labels: GitHub API недоступен.${detail}`,
-    };
-  }
-
-  const responseText = await readResponseText(response);
-  if (!response.ok) {
-    return { ok: false, ...statusFailure(response.status, responseText, response.headers) };
-  }
-
-  const payloadJson = parseJson(responseText);
-  if (!Array.isArray(payloadJson)) {
-    return {
-      ok: false,
-      kind: 'response',
-      message: 'GitHub вернул неожиданный ответ вместо списка labels. Повторите позже.',
-    };
-  }
   const labels: string[] = [];
   const seen = new Set<string>();
-  for (const item of payloadJson) {
-    if (typeof item !== 'object' || item === null || Array.isArray(item)) continue;
-    const name = (item as Record<string, unknown>).name;
-    if (typeof name !== 'string') continue;
-    const label = name.trim();
-    if (label === '' || seen.has(label)) continue;
-    seen.add(label);
-    labels.push(label);
+  const visited = new Set<string>();
+  let nextUrl: string | null = `${GITHUB_API_URL}/repos/${slug}/labels?per_page=${LABELS_PER_PAGE}`;
+
+  for (let page = 1; nextUrl !== null; page += 1) {
+    if (page > MAX_LABEL_PAGES) {
+      return {
+        ok: false,
+        kind: 'response',
+        message:
+          `В репозитории больше ${MAX_LABEL_PAGES * LABELS_PER_PAGE} labels: ` +
+          'список не загружен целиком, чтобы не усекать его молча.',
+      };
+    }
+    if (visited.has(nextUrl)) {
+      return {
+        ok: false,
+        kind: 'response',
+        message: 'GitHub вернул повторяющуюся страницу labels: загрузка остановлена.',
+      };
+    }
+    visited.add(nextUrl);
+
+    let response: Response;
+    try {
+      response = await fetchImpl(nextUrl, {
+        method: 'GET',
+        headers: authHeaders(accessToken),
+        cache: 'no-store',
+        signal: options.signal,
+      });
+    } catch (cause) {
+      if (options.signal?.aborted || (cause instanceof Error && cause.name === 'AbortError')) {
+        throw cause;
+      }
+      const detail = cause instanceof Error && cause.message !== '' ? ` ${cause.message}` : '';
+      return {
+        ok: false,
+        kind: 'network',
+        message: `Не удалось загрузить labels: GitHub API недоступен.${detail}`,
+      };
+    }
+
+    const responseText = await readResponseText(response);
+    if (!response.ok) {
+      return { ok: false, ...statusFailure(response.status, responseText, response.headers) };
+    }
+
+    const payloadJson = parseJson(responseText);
+    if (!Array.isArray(payloadJson)) {
+      return {
+        ok: false,
+        kind: 'response',
+        message: 'GitHub вернул неожиданный ответ вместо списка labels. Повторите позже.',
+      };
+    }
+    for (const item of payloadJson) {
+      if (typeof item !== 'object' || item === null || Array.isArray(item)) continue;
+      const name = (item as Record<string, unknown>).name;
+      if (typeof name !== 'string') continue;
+      const label = name.trim();
+      if (label === '' || seen.has(label)) continue;
+      seen.add(label);
+      labels.push(label);
+    }
+
+    const next = nextLabelsPageUrl(response.headers.get('link'));
+    if (next !== null && !next.startsWith(`${GITHUB_API_URL}/`)) {
+      return {
+        ok: false,
+        kind: 'response',
+        message:
+          'GitHub вернул ссылку пагинации на чужой хост: следующая страница labels не запрашивалась.',
+      };
+    }
+    nextUrl = next;
   }
   return { ok: true, labels };
 }
@@ -397,12 +454,23 @@ function statusFailure(status: number, responseText: string, headers?: Headers):
         status,
         message: 'GitHub не принял токен (401): сессия истекла. Войдите через GitHub заново.',
       };
-    case 403:
-      if (headers?.get('x-ratelimit-remaining') === '0') {
+    case 403: {
+      const remaining = headers?.get('x-ratelimit-remaining') ?? null;
+      const retryAfter = headers?.get('retry-after') ?? null;
+      if (remaining === '0') {
         return {
           kind: 'rate-limit',
           status,
-          message: 'GitHub ограничил запросы (403): лимит исчерпан. Подождите и повторите.',
+          message: `GitHub ограничил запросы (403): лимит исчерпан.${retryAfterHint(headers) || ' Подождите и повторите.'}`,
+        };
+      }
+      // Secondary rate limit: GitHub отвечает 403 без исчерпанного primary
+      // лимита, но с Retry-After — это троттлинг, а не отсутствие прав.
+      if (retryAfter !== null && retryAfter.trim() !== '') {
+        return {
+          kind: 'rate-limit',
+          status,
+          message: `GitHub ограничил частоту запросов (403).${retryAfterHint(headers) || ' Подождите и повторите.'}`,
         };
       }
       return {
@@ -411,6 +479,7 @@ function statusFailure(status: number, responseText: string, headers?: Headers):
         message:
           'GitHub запретил действие (403): у токена или аккаунта нет прав в этом репозитории.',
       };
+    }
     case 404:
       return {
         kind: 'not-found',
@@ -427,7 +496,7 @@ function statusFailure(status: number, responseText: string, headers?: Headers):
       return {
         kind: 'rate-limit',
         status,
-        message: 'Слишком много запросов к GitHub (429). Подождите минуту и повторите.',
+        message: `Слишком много запросов к GitHub (429).${retryAfterHint(headers) || ' Подождите минуту и повторите.'}`,
       };
     default:
       return {
@@ -436,6 +505,18 @@ function statusFailure(status: number, responseText: string, headers?: Headers):
         message: `GitHub ответил ошибкой ${status}: ${githubMessage(responseText)}`,
       };
   }
+}
+
+/**
+ * Подсказка из Retry-After (только числовые секунды). HTTP-дату не разбираем:
+ * не показываем оператору сырое значение заголовка и не считаем время наугад.
+ */
+function retryAfterHint(headers?: Headers): string {
+  const raw = headers?.get('retry-after')?.trim() ?? '';
+  if (raw === '') return '';
+  const seconds = Number(raw);
+  if (!Number.isFinite(seconds) || seconds <= 0) return '';
+  return ` Повторите примерно через ${Math.ceil(seconds)} с.`;
 }
 
 function githubMessage(responseText: string): string {
