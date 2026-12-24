@@ -230,7 +230,7 @@ export function RunsSection({ session }: RunsSectionProps) {
       action: 'dispatch',
       workflow: entry.workflow.name,
       repo: entry.workflow.repo,
-      runId: null,
+      runId: result.runId ?? null,
       issue: Number.isInteger(issueNumber) && issueNumber > 0 ? issueNumber : null,
       target: currentValues.target ?? null,
       link: result.link,
