@@ -362,6 +362,63 @@ describe('comments: очередь, кеш и ошибки разбора', () =
     expect(maxActive).toBe(COMMENTS_CONCURRENCY);
   });
 
+  it('общая очередь FIFO-4 ограничивает конкурентность суммарно по всем проектам', async () => {
+    // Очередь создаётся одна на вызов loadDashboard: 3 проекта по 3 задачи не
+    // должны давать 9 параллельных запросов (или отдельную очередь на проект).
+    const aliases = ['core', 'console', 'fain'];
+    const issuesPerProject = 3;
+    const total = aliases.length * issuesPerProject;
+    let started = 0;
+    let active = 0;
+    let maxActive = 0;
+    const releases: Array<() => void> = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+      const url = new URL(String(input));
+      if (url.pathname === TARGETS_LISTING_PATH) return json(targetsListing(aliases));
+      const manifestName = manifestAlias(url);
+      if (manifestName !== null) return text(manifest(manifestName));
+      if (url.pathname.endsWith('/issues')) {
+        const alias = aliasFromIssues(url);
+        const offset = aliases.indexOf(alias) * 100;
+        return json(
+          Array.from({ length: issuesPerProject }, (_, index) =>
+            issue(offset + index + 1, alias, 1),
+          ),
+        );
+      }
+      if (/\/issues\/\d+\/comments$/.test(url.pathname)) {
+        started += 1;
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await new Promise<void>((resolve) => {
+          releases.push(() => {
+            active -= 1;
+            resolve();
+          });
+        });
+        return json([]);
+      }
+      throw new Error(`unexpected URL ${url.toString()}`);
+    });
+
+    // Явный кеш: общий кеш модуля не должен подменять запросы соседних тестов.
+    const loading = loadDashboard('token', { fetchImpl, commentsCache: createCommentsCache() });
+    await vi.waitFor(() => expect(started).toBe(COMMENTS_CONCURRENCY));
+    expect(maxActive).toBe(COMMENTS_CONCURRENCY);
+    // Каждое освобождение слота запускает ровно следующую задачу из общей очереди.
+    while (started < total) {
+      const before = started;
+      await vi.waitFor(() => expect(releases.length).toBeGreaterThan(0));
+      releases.shift()!();
+      await vi.waitFor(() => expect(started).toBe(before + 1));
+      expect(maxActive).toBe(COMMENTS_CONCURRENCY);
+    }
+    while (releases.length > 0) releases.shift()!();
+    await loading;
+    expect(started).toBe(total);
+    expect(maxActive).toBe(COMMENTS_CONCURRENCY);
+  });
+
   it('синхронное исключение задачи не занимает слот навсегда', async () => {
     const queue = createTaskQueue(1);
     await expect(
@@ -451,6 +508,42 @@ describe('comments: очередь, кеш и ошибки разбора', () =
     const refreshed = await loadDashboard('token', { fetchImpl, commentsCache: cache });
     expect(commentCalls).toBe(2);
     expect(byAlias(refreshed, 'core')?.tasks[0]?.summary).toBe('итог из кеша');
+  });
+
+  it('кеш по updated_at точечный: изменение одной issue не сбрасывает кеш другой', async () => {
+    const cache = createCommentsCache();
+    const calls: number[] = [];
+    let updated15 = '2026-12-11T12:00:00Z';
+    const fetchImpl = baseFetch({
+      issues: (alias) =>
+        alias === 'core'
+          ? json([
+              issue(15, 'core', 1, { updated_at: updated15 }),
+              issue(16, 'core', 1, { updated_at: '2026-12-11T12:00:00Z' }),
+            ])
+          : json([]),
+      comments: (issueNumber) => {
+        calls.push(issueNumber);
+        return json([
+          {
+            user: { login: 'free-autonomy-harness-bot[bot]' },
+            body: `Сделано: итог ${issueNumber}`,
+          },
+        ]);
+      },
+    });
+
+    await loadDashboard('token', { fetchImpl, commentsCache: cache });
+    expect(calls.sort((left, right) => left - right)).toEqual([15, 16]);
+
+    // Обновилась только #15: #16 обязан остаться на кеше.
+    updated15 = '2026-12-12T09:00:00Z';
+    const refreshed = await loadDashboard('token', { fetchImpl, commentsCache: cache });
+    expect(calls.sort((left, right) => left - right)).toEqual([15, 15, 16]);
+    expect(byAlias(refreshed, 'core')?.tasks.map((task) => task.summary)).toEqual([
+      'итог 15',
+      'итог 16',
+    ]);
   });
 
   it('кеш комментариев ключуется по issue и очищается clear()', () => {
