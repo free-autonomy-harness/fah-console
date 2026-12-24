@@ -41,9 +41,20 @@ const dateFormatter = new Intl.DateTimeFormat('ru-RU', {
 
 export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: ConsolePageProps) {
   const access = accessFor(session);
-  const isGuest = session === null;
+  // Доверие к сессии решает accessFor, а не presence объекта Session:
+  // сессия с userId вне контракта (0, NaN, дробь) классифицируется как гость,
+  // и её профиль/токен нельзя использовать ни для чтения, ни для записи.
+  const trustedSession = access.mode === 'authenticated' ? session : null;
+  const isGuest = trustedSession === null;
   const canCreateRepository = hasCapability(access, 'createRepository');
-  const { entries, error: chronicleError, add, remove } = useChronicle(session);
+  const canReadPrivateData = hasCapability(access, 'readPrivateData');
+  const canManageKeys = hasCapability(access, 'manageKeys');
+  const canEditChronicle = hasCapability(access, 'editChronicle');
+  // Операторские узлы гейтятся capability, а не presence сессии:
+  // permissions → readPrivateData, keys и operator-region (runbook показывает
+  // admin-контекст и имена секретов repo ключей) → manageKeys,
+  // local chronicle → editChronicle.
+  const { entries, error: chronicleError, add, remove } = useChronicle(trustedSession);
   const [draft, setDraft] = useState('');
   const [dashboardView, setDashboardView] = useState(initialDashboardView);
   const [repositoryFormOpen, setRepositoryFormOpen] = useState(false);
@@ -60,7 +71,7 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: 
     try {
       // null-токен — гостевой режим: дашборд читается анонимно из публичного
       // GitHub API (лимит ниже, приватные репозитории ответят 404/403).
-      const result = await loadDashboard(session?.accessToken ?? null, { signal: controller.signal });
+      const result = await loadDashboard(trustedSession?.accessToken ?? null, { signal: controller.signal });
       if (!controller.signal.aborted) setDashboardView(dashboardRefreshSucceeded(result));
     } catch (cause: unknown) {
       if (controller.signal.aborted || (cause instanceof Error && cause.name === 'AbortError')) {
@@ -87,7 +98,7 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: 
     } finally {
       if (dashboardController.current === controller) dashboardController.current = null;
     }
-  }, [session?.accessToken, onSignOut]);
+  }, [trustedSession?.accessToken, isGuest, onSignOut]);
 
   useEffect(() => {
     void refreshDashboard();
@@ -124,8 +135,12 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: 
   };
 
   const completed = latestCompletedTasks(dashboardView.projects ?? [], 6);
-  const permissions = session !== null ? permissionsFor(session) : null;
-  const scopes = session !== null ? scopeList(session.scopes) : [];
+  // Приватные данные (user id, scopes, права) — только по capability
+  // readPrivateData и подтверждённой сессии; повреждённый userId не даёт ни того, ни другого.
+  const permissions =
+    canReadPrivateData && trustedSession !== null ? permissionsFor(trustedSession) : null;
+  const scopes =
+    canReadPrivateData && trustedSession !== null ? scopeList(trustedSession.scopes) : [];
 
   return (
     <main className="console">
@@ -148,7 +163,7 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: 
           </div>
         </div>
         <div className="user-box">
-          {session === null ? (
+          {trustedSession === null ? (
             <>
               <span className="guest-badge" title="Публичный просмотр без OAuth-сессии">
                 Гость
@@ -159,10 +174,10 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: 
             </>
           ) : (
             <>
-              {session.avatarUrl !== null && (
+              {trustedSession.avatarUrl !== null && (
                 <img
                   className="avatar"
-                  src={session.avatarUrl}
+                  src={trustedSession.avatarUrl}
                   alt=""
                   width={40}
                   height={40}
@@ -170,8 +185,8 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: 
                 />
               )}
               <div>
-                <div className="user-login">@{session.login}</div>
-                <div className="user-name">{session.name ?? String(session.userId)}</div>
+                <div className="user-login">@{trustedSession.login}</div>
+                <div className="user-name">{trustedSession.name ?? String(trustedSession.userId)}</div>
               </div>
               <button type="button" className="btn" onClick={onSignOut}>
                 Выйти
@@ -181,7 +196,7 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: 
         </div>
       </header>
 
-      {session === null && (
+      {isGuest && (
         <section className="guest-banner" role="status" aria-label="Гостевой режим">
           <strong>Гостевой режим:</strong> видны только публичные данные GitHub (issues, PR,
           прогоны — только чтение). Операторские действия — создание репозитория, ключи,
@@ -195,7 +210,7 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: 
 
       <StartNavigation value={activeSection} onSelect={handleSelectSection} access={access} />
 
-      {session !== null && permissions !== null && (
+      {trustedSession !== null && permissions !== null && (
         <section
           className="permissions"
           aria-labelledby="permissions-title"
@@ -204,8 +219,8 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: 
           <h2 id="permissions-title">Ваши права</h2>
           <ul>
             <li>
-              Данные привязаны к GitHub user id: <code>{session.userId}</code> (логин{' '}
-              <code>@{session.login}</code> может смениться — записи останутся вашими).
+              Данные привязаны к GitHub user id: <code>{trustedSession.userId}</code> (логин{' '}
+              <code>@{trustedSession.login}</code> может смениться — записи останутся вашими).
             </li>
             <li>
               OAuth-scopes сессии:{' '}
@@ -241,10 +256,10 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: 
       >
         <div className="dashboard-intro">
           <div>
-            <p className="eyebrow">{session === null ? 'GitHub · публичный режим' : 'GitHub · OAuth-сессия'}</p>
+            <p className="eyebrow">{isGuest ? 'GitHub · публичный режим' : 'GitHub · OAuth-сессия'}</p>
             <h2 id="dashboard-title">Проекты и задачи FAH</h2>
             <p>
-              {session === null
+              {isGuest
                 ? 'Манифесты targets и задачи fah-core: публичные данные GitHub, без входа и без операторских действий.'
                 : 'Манифесты targets и задачи fah-core, загруженные через вашу OAuth-сессию.'}
             </p>
@@ -265,12 +280,12 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: 
           </div>
         </div>
 
-        {repositoryFormOpen && canCreateRepository && session !== null && (
+        {repositoryFormOpen && canCreateRepository && trustedSession !== null && (
           <div id={navItemById('create-repository').anchorId}>
             <CreateRepositoryForm
               key={repositorySource === null ? 'dashboard' : `${repositorySource.projectAlias}-${repositorySource.number}`}
               access={access}
-              accessToken={session.accessToken}
+              accessToken={trustedSession.accessToken}
               sourceTask={repositorySource}
               onClose={closeRepositoryForm}
               onRepositoryCreated={refreshDashboard}
@@ -335,19 +350,19 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: 
         )}
       </section>
 
-      {session !== null && (
+      {canManageKeys && trustedSession !== null && (
         <div id={navItemById('keys').anchorId}>
-          <KeyVaultPanel session={session} onOperatorReauth={onOperatorReauth} />
+          <KeyVaultPanel session={trustedSession} onOperatorReauth={onOperatorReauth} />
         </div>
       )}
 
       <div id={navItemById('runs').anchorId}>
-        <RunsSection session={session} />
+        <RunsSection session={trustedSession} />
       </div>
 
-      <TestUserResults session={session} />
+      <TestUserResults session={trustedSession} />
 
-      {session !== null && (
+      {canManageKeys && trustedSession !== null && (
         <section
           className="operator-region"
           id={OPERATOR_SECTION_ANCHOR_ID}
@@ -363,13 +378,13 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: 
             Runbook и ручные шаги вынесены из основного сценария: выберите их здесь, когда
             они действительно нужны.
           </p>
-          <RunbookChecklist session={session} />
+          <RunbookChecklist session={trustedSession} />
         </section>
       )}
 
       <EventBusPanels />
 
-      {session !== null && (
+      {canEditChronicle && trustedSession !== null && (
       <section className="chronicle local-chronicle">
         <p className="eyebrow">Дополнительный локальный блок</p>
         <h2>Локальная демо-хроника</h2>
@@ -397,7 +412,7 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: 
         )}
         {entries.length === 0 ? (
           <p className="chronicle-empty">
-            Пока пусто. Записи привязаны к GitHub user id {session.userId}.
+            Пока пусто. Записи привязаны к GitHub user id {trustedSession.userId}.
           </p>
         ) : (
           <ul className="chronicle-list">
