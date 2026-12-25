@@ -16,6 +16,12 @@
   --panel-surface: rgba(13, 19, 24, 0.86);
   --subtle-surface: rgba(13, 19, 24, 0.72);
   --input-surface: rgba(8, 13, 17, 0.82);
+  /* Переменные section-menu из styles.css: без них фон панели падал в
+     fallback #fff, а текст наследовал --page-text (почти белый) — список
+     разделов получался белым по белому на тёмном небе. */
+  --surface: var(--panel-surface);
+  --border: rgba(237, 242, 235, 0.28);
+  --accent: var(--space-mint);
 }
 
 html {
