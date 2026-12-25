@@ -1,95 +1,101 @@
 /**
- * Стартовый выбор основного сценария (P6.5).
+ * Разделы консоли и правое меню (hamburger).
  *
- * Первый экран консоли — короткий список однозначных действий: оператор
- * за несколько секунд выбирает сценарий, а редкие функции (runbook и
- * ручной чек-лист) уходят в отдельный раздел «Оператору» ниже и не
- * конкурируют с основным маршрутом. Элементы выбора рендерятся обычным
- * `<input type="radio">` в `<label>`: нативная клавиатура (стрелки),
- * focus и клик по всей карточке работают без самодельного JS.
+ * Одна страница с прокруткой всех блоков убрана: виден один раздел за раз,
+ * переход — кнопкой «☰» справа в шапке. Раздел можно также открыть прямой
+ * ссылкой по хэшу (`#issues`, `#config`, …) — ConsolePage читает его при
+ * старте и обновляет при выборе.
  */
 
 import type { AccessPolicy, ConsoleCapability } from './access';
 import { hasCapability } from './access';
 
 export type ConsoleSectionId =
-  | 'overview'
-  | 'create-repository'
-  | 'keys'
+  | 'home'
+  | 'issues'
+  | 'test-user'
   | 'runs'
-  | 'test-user-results';
+  | 'keys'
+  | 'config'
+  | 'operator';
 
 export interface ConsoleNavItem {
   id: ConsoleSectionId;
-  /** Однозначное название действия на стартовом экране. */
+  /** Название раздела в меню. */
   label: string;
-  /** Короткое пояснение, что произойдёт после выбора. */
+  /** Что внутри раздела — подпись под кнопкой лендинга/меню. */
   description: string;
-  /** DOM id якоря раздела на странице консоли. */
-  anchorId: string;
 }
 
-/** Основные сценарии в порядке стартового экрана (P6.5, требование владельца). */
-export const MAIN_NAV_ITEMS: readonly ConsoleNavItem[] = [
+/** Разделы в порядке меню (главная первой — лендинг о FAH). */
+export const SECTION_ITEMS: readonly ConsoleNavItem[] = [
   {
-    id: 'overview',
-    label: 'Обзор',
-    description: 'Проекты и задачи FAH: последние выполненные задачи и карточки проектов.',
-    anchorId: 'section-overview',
+    id: 'home',
+    label: 'Главная',
+    description: 'О Free Autonomy Harness и быстрый переход к разделам.',
   },
   {
-    id: 'create-repository',
-    label: 'Создать репозиторий',
-    description: 'Отправить задачу харнесу: форма создания репозитория в fah-core.',
-    anchorId: 'section-create-repository',
+    id: 'issues',
+    label: 'Ишью',
+    description: 'Проекты и задачи FAH, создание репозитория по задаче.',
   },
   {
-    id: 'keys',
-    label: 'Ключи провайдера',
-    description: 'Слоты секретов провайдера (раздел виден оператору с admin-доступом).',
-    anchorId: 'section-keys',
+    id: 'test-user',
+    label: 'Тест-юзер',
+    description: 'Ежедневные вердикты test-user и его прогоны.',
   },
   {
     id: 'runs',
     label: 'Прогоны',
     description: 'История harness-workflow и ручные запуски, отмена, retry.',
-    anchorId: 'section-runs',
   },
   {
-    id: 'test-user-results',
-    label: 'Результаты test-user',
-    description: 'Последние ежедневные вердикты по живым проектам и прогоны test-user.',
-    anchorId: 'section-test-user-results',
+    id: 'keys',
+    label: 'Ключи провайдера',
+    description: 'Слоты секретов провайдера (операторский доступ).',
+  },
+  {
+    id: 'config',
+    label: 'Конфиг',
+    description: 'Главный конфиг FAH: репозитории, шаблоны ключей и моделей.',
+  },
+  {
+    id: 'operator',
+    label: 'Оператору',
+    description: 'Runbook и ручные шаги оператора.',
   },
 ];
 
-/** Якорь отдельного операторского раздела (вне радиогруппы основных действий). */
-export const OPERATOR_SECTION_ANCHOR_ID = 'section-operator';
-
 /**
- * Какая capability открывает пункт навигации; null — пункт публичный
- * (доступен и гостю, только чтение). Операторские сценарии скрыты по
- * роли, а не «серые»: гость вообще не видит, что они существуют как
- * действие.
+ * Какая capability открывает пункт меню; null — публичный раздел.
+ * Конфиг виден всем на чтение (значений секретов там нет), правки —
+ * только внутри раздела по capability createRepository.
  */
-const NAV_ITEM_CAPABILITY: Record<ConsoleSectionId, ConsoleCapability | null> = {
-  overview: null,
-  'create-repository': 'createRepository',
-  keys: 'manageKeys',
+const SECTION_CAPABILITY: Record<ConsoleSectionId, ConsoleCapability | null> = {
+  home: null,
+  issues: null,
+  'test-user': null,
   runs: null,
-  'test-user-results': null,
+  keys: 'manageKeys',
+  config: null,
+  operator: 'manageKeys',
 };
 
-/** Пункты стартового выбора, доступные этому режиму доступа. */
+/** Пункты меню, доступные этому режиму доступа. */
 export function visibleNavItems(access: AccessPolicy): readonly ConsoleNavItem[] {
-  return MAIN_NAV_ITEMS.filter((item) => {
-    const capability = NAV_ITEM_CAPABILITY[item.id];
+  return SECTION_ITEMS.filter((item) => {
+    const capability = SECTION_CAPABILITY[item.id];
     return capability === null || hasCapability(access, capability);
   });
 }
 
-export function navItemById(id: ConsoleSectionId): ConsoleNavItem {
-  const item = MAIN_NAV_ITEMS.find((candidate) => candidate.id === id);
+export function isSectionId(value: string | null | undefined): value is ConsoleSectionId {
+  return value !== null && value !== undefined
+    && SECTION_ITEMS.some((item) => item.id === value);
+}
+
+export function sectionById(id: ConsoleSectionId): ConsoleNavItem {
+  const item = SECTION_ITEMS.find((candidate) => candidate.id === id);
   if (item === undefined) throw new Error(`unknown console section: ${id}`);
   return item;
 }

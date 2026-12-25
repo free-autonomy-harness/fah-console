@@ -369,7 +369,7 @@ test('операторский цикл: dispatch (200 с телом) → ист
   const mock = await mockGithub(page, { operator: true });
   await seedSession(page);
 
-  await page.goto('/');
+  await page.goto('/#runs');
   const runs = page.locator('#section-runs');
   await expect(runs.locator('.runs-form')).toBeVisible();
   await expect(runs.locator('.run-item')).toHaveCount(1);
@@ -423,7 +423,7 @@ test('история из двух repo: прогоны fah-core и fah-work, п
   await mockGithub(page, { operator: true, workRepo: true });
   await seedSession(page);
 
-  await page.goto('/');
+  await page.goto('/#runs');
   const runs = page.locator('#section-runs');
   await expect(runs.locator('.run-item')).toHaveCount(2);
   await expect(runItem(page, 41)).toBeVisible();
@@ -443,7 +443,7 @@ test('per-repo гейт: push только в fah-core → запуск test-use
   await mockGithub(page, { operator: true, workRepo: true, workPush: false });
   await seedSession(page);
 
-  await page.goto('/');
+  await page.goto('/#runs');
   const runs = page.locator('#section-runs');
   await expect(runs.locator('.runs-form')).toBeVisible();
   await expect(runs.locator('.runs-permissions li', { hasText: WORK })).toContainText('только чтение');
@@ -467,7 +467,7 @@ test('read-only authenticated: только история, без форм и �
   const mock = await mockGithub(page, { operator: false });
   await seedSession(page);
 
-  await page.goto('/');
+  await page.goto('/#runs');
   const runs = page.locator('#section-runs');
   await expect(runs.locator('.run-item')).toHaveCount(1);
   await expect(runs.locator('.runs-operator-badge')).toHaveText('только чтение');
@@ -482,7 +482,7 @@ test('dispatch 422: ошибка показана, audit не пишется, и
   const mock = await mockGithub(page, { operator: true, dispatchStatus: 422 });
   await seedSession(page);
 
-  await page.goto('/');
+  await page.goto('/#runs');
   const runs = page.locator('#section-runs');
   await expect(runs.locator('.run-item')).toHaveCount(1);
   const historyGetsAfterLoad = mock.runsHistoryGets;
@@ -503,7 +503,7 @@ test('cancel 409: ошибка показана, audit не пишется, пр
   const mock = await mockGithub(page, { operator: true, cancelStatus: 409 });
   await seedSession(page);
 
-  await page.goto('/');
+  await page.goto('/#runs');
   const runs = page.locator('#section-runs');
   await runItem(page, 41).getByRole('button', { name: 'Отменить' }).click();
 
@@ -517,7 +517,7 @@ test('audit 403: действие выполнено, предупреждени
   const mock = await mockGithub(page, { operator: true, auditStatus: 403 });
   await seedSession(page);
 
-  await page.goto('/');
+  await page.goto('/#runs');
   const runs = page.locator('#section-runs');
   await fillDispatchForm(page);
   await runs.getByRole('button', { name: 'Запустить прогон' }).click();
@@ -535,7 +535,7 @@ test('гостевой сценарий: только публичная ист�
 }) => {
   const mock = await mockGithub(page, { operator: false });
 
-  await page.goto('/');
+  await page.goto('/#runs');
   const runs = page.locator('#section-runs');
   await expect(runs.locator('.run-item')).toHaveCount(1);
   await expect(runs.locator('.runs-operator-badge')).toHaveText('только чтение');
@@ -565,7 +565,7 @@ test('guard wiring: гость без capability не вызывает мута�
   const pageErrors: string[] = [];
   page.on('pageerror', (error) => pageErrors.push(error.message));
 
-  await page.goto('/');
+  await page.goto('/#runs');
   const runs = page.locator('#section-runs');
   await expect(runs.locator('.runs-form')).toBeVisible();
   await expect(runs.locator('.runs-operator-badge')).toHaveText('оператор');

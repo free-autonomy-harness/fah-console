@@ -16,7 +16,7 @@ import { ProjectCard } from './components/DashboardProjects';
 import { EventBusPanels } from './components/EventBusPanels';
 import { LoginPage } from './components/LoginPage';
 import { RunsSection } from './components/RunsSection';
-import { StartNavigation } from './components/StartNavigation';
+import { SectionMenu } from './components/SectionMenu';
 import { TestUserResults, TestUserResultsView } from './components/TestUserResults';
 import type { DashboardProjectResult } from './dashboard';
 import type { TestUserLoadResult } from './testUser';
@@ -143,6 +143,34 @@ describe('отсутствие операторских DOM-узлов у гос
       onSignOut={() => undefined}
       onSignIn={() => undefined}
       onOperatorReauth={() => undefined}
+      initialSection="home"
+    />,
+  );
+  const operatorKeysHtml = renderToStaticMarkup(
+    <ConsolePage
+      session={SESSION}
+      onSignOut={() => undefined}
+      onSignIn={() => undefined}
+      onOperatorReauth={() => undefined}
+      initialSection="keys"
+    />,
+  );
+  const guestConsoleRunsHtml = renderToStaticMarkup(
+    <ConsolePage
+      session={null}
+      onSignOut={() => undefined}
+      onSignIn={() => undefined}
+      onOperatorReauth={() => undefined}
+      initialSection="runs"
+    />,
+  );
+  const operatorRegionHtml = renderToStaticMarkup(
+    <ConsolePage
+      session={SESSION}
+      onSignOut={() => undefined}
+      onSignIn={() => undefined}
+      onOperatorReauth={() => undefined}
+      initialSection="operator"
     />,
   );
 
@@ -161,14 +189,14 @@ describe('отсутствие операторских DOM-узлов у гос
 
   it('createRepository: у гостя нет пункта навигации, кнопок в карточках и формы создания', () => {
     const guestNav = renderToStaticMarkup(
-      <StartNavigation value="overview" onSelect={() => undefined} access={GUEST_ACCESS} />,
+      <SectionMenu value="home" onSelect={() => undefined} access={GUEST_ACCESS} />,
     );
     const operatorNav = renderToStaticMarkup(
-      <StartNavigation value="overview" onSelect={() => undefined} access={AUTHENTICATED} />,
+      <SectionMenu value="home" onSelect={() => undefined} access={AUTHENTICATED} />,
     );
-    expect(guestNav).not.toContain('value="create-repository"');
+    expect(guestNav).not.toContain('data-section-button="keys"');
     expect(guestNav).not.toContain('Создать репозиторий');
-    expect(operatorNav).toContain('value="create-repository"');
+    expect(operatorNav).toContain('data-section-button="issues"');
 
     const guestCard = renderToStaticMarkup(
       <ProjectCard result={PROJECT_RESULT} access={GUEST_ACCESS} onCreateRepository={() => undefined} />,
@@ -191,18 +219,18 @@ describe('отсутствие операторских DOM-узлов у гос
 
   it('manageKeys: у гостя нет пункта навигации и панели ключей провайдера', () => {
     const guestNav = renderToStaticMarkup(
-      <StartNavigation value="overview" onSelect={() => undefined} access={GUEST_ACCESS} />,
+      <SectionMenu value="home" onSelect={() => undefined} access={GUEST_ACCESS} />,
     );
     const operatorNav = renderToStaticMarkup(
-      <StartNavigation value="overview" onSelect={() => undefined} access={AUTHENTICATED} />,
+      <SectionMenu value="home" onSelect={() => undefined} access={AUTHENTICATED} />,
     );
-    expect(guestNav).not.toContain('value="keys"');
+    expect(guestNav).not.toContain('data-section-button="keys"');
     expect(guestNav).not.toContain('Ключи провайдера');
-    expect(operatorNav).toContain('value="keys"');
+    expect(operatorNav).toContain('data-section-button="keys"');
 
     expect(guestConsoleHtml).not.toContain('id="section-keys"');
     expect(guestConsoleHtml).not.toContain('Ключи провайдера');
-    expect(operatorConsoleHtml).toContain('id="section-keys"');
+    expect(operatorKeysHtml).toContain('id="section-keys"');
   });
 
   it('writeRuns: у гостя в разделе прогонов нет форм запуска, отмены и retry', () => {
@@ -213,9 +241,9 @@ describe('отсутствие операторских DOM-узлов у гос
     expect(guestRunsHtml).not.toContain('>Отменить<');
     expect(guestRunsHtml).not.toContain('Retry в #');
 
-    expect(guestConsoleHtml).toContain('id="section-runs"');
-    expect(guestConsoleHtml).not.toContain('Запустить прогон');
-    expect(guestConsoleHtml).not.toContain('runs-form');
+    expect(guestConsoleRunsHtml).toContain('id="section-runs"');
+    expect(guestConsoleRunsHtml).not.toContain('Запустить прогон');
+    expect(guestConsoleRunsHtml).not.toContain('runs-form');
   });
 
   it('editChronicle: локальная хроника не монтируется в DOM гостя (без CSS-скрытия)', () => {
@@ -229,26 +257,26 @@ describe('отсутствие операторских DOM-узлов у гос
     expect(operatorConsoleHtml).toContain('Добавить запись');
   });
 
-  it('operator-region и ссылка «Оператору» не монтируются у гостя', () => {
+  it('operator-region и пункт «Оператору» не монтируются у гостя', () => {
     const guestNav = renderToStaticMarkup(
-      <StartNavigation value="overview" onSelect={() => undefined} access={GUEST_ACCESS} />,
+      <SectionMenu value="home" onSelect={() => undefined} access={GUEST_ACCESS} />,
     );
     const operatorNav = renderToStaticMarkup(
-      <StartNavigation value="overview" onSelect={() => undefined} access={AUTHENTICATED} />,
+      <SectionMenu value="home" onSelect={() => undefined} access={AUTHENTICATED} />,
     );
 
-    expect(guestNav).not.toContain('start-nav-operator');
+    expect(guestNav).not.toContain('data-section-button="operator"');
     expect(guestNav).not.toContain('Оператору');
-    expect(operatorNav).toContain('start-nav-operator');
+    expect(operatorNav).toContain('data-section-button="operator"');
     expect(operatorNav).toContain('Оператору');
 
     expect(guestConsoleHtml).not.toContain('operator-region');
     expect(guestConsoleHtml).not.toContain('id="section-operator"');
     expect(guestConsoleHtml).not.toContain('Оператору');
 
-    expect(operatorConsoleHtml).toContain('operator-region');
-    expect(operatorConsoleHtml).toContain('id="section-operator"');
-    expect(operatorConsoleHtml).toContain('Оператору');
+    expect(operatorRegionHtml).toContain('operator-region');
+    expect(operatorRegionHtml).toContain('id="section-operator"');
+    expect(operatorRegionHtml).toContain('Оператору');
   });
 });
 
@@ -317,8 +345,13 @@ describe('нет CSS-only скрытия: операторские блоки г
       />,
     );
     expect(html).not.toMatch(/display\s*:\s*none/i);
-    expect(html).not.toMatch(/\shidden(?:=""|="hidden"|>|\s)/);
-    expect(html).not.toContain('aria-hidden="true"');
+    // Закрытая панель hamburger-меню (hidden) и aria-hidden на её иконке ☰ —
+    // легитимный тоггл, не CSS-скрытие операторских блоков: вырезаем их перед проверкой.
+    const withoutMenuToggle = html
+      .replace(/<nav class="section-menu-panel"([^>]*)hidden=""([^>]*)>/, '<nav class="section-menu-panel"$1$2>')
+      .replace(' aria-hidden="true"', '');
+    expect(withoutMenuToggle).not.toMatch(/\shidden(?:=""|="hidden"|>|\s)/);
+    expect(withoutMenuToggle).not.toContain('aria-hidden="true"');
   });
 });
 

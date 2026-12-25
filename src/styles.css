@@ -1883,3 +1883,31 @@ select {
     --input-surface: rgba(12, 20, 22, 0.8);
   }
 }
+
+/* Разделы: правое hamburger-меню в шапке */
+.section-menu { position: relative; margin-left: auto; }
+.section-menu-btn {
+  width: 44px; height: 44px; font-size: 20px; line-height: 1;
+  border-radius: 10px; border: 1px solid var(--border, #ccc);
+  background: transparent; cursor: pointer;
+}
+.section-menu-panel {
+  position: absolute; right: 0; top: calc(100% + 8px); z-index: 50;
+  min-width: 240px; max-width: min(320px, 90vw);
+  display: flex; flex-direction: column; gap: 4px;
+  padding: 8px; border-radius: 12px;
+  border: 1px solid var(--border, #ccc); background: var(--surface, #fff);
+  box-shadow: 0 12px 32px rgba(0,0,0,.18);
+}
+.section-menu-panel[hidden] { display: none; }
+.section-menu-item {
+  display: flex; flex-direction: column; gap: 2px; text-align: left;
+  padding: 10px 12px; border-radius: 8px; border: 0; background: transparent; cursor: pointer;
+}
+.section-menu-item:hover, .section-menu-item:focus-visible { background: rgba(127,127,127,.14); }
+.section-menu-item[aria-current='page'] { outline: 2px solid var(--accent, #2563eb); }
+.section-menu-item span { font-size: 12px; opacity: .75; font-weight: 400; }
+.landing-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.config-list { line-height: 1.7; }
+.config-form { display: flex; flex-direction: column; gap: 10px; max-width: 480px; margin-top: 16px; }
+.config-form label { display: flex; flex-direction: column; gap: 4px; }
