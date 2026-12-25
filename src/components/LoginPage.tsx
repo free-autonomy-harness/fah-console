@@ -81,10 +81,6 @@ export function LoginPage({ onBack }: LoginPageProps) {
       <img
         className="login-logo"
         src={`${BASE_PATH}logo.png`}
-        onError={(event) => {
-          event.currentTarget.onerror = null;
-          event.currentTarget.src = `${BASE_PATH}logo.svg`;
-        }}
         alt=""
         width={64}
         height={64}

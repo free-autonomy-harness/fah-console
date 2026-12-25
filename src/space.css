@@ -79,7 +79,6 @@ body {
   width: 3rem;
   height: 3rem;
   border-radius: 0.75rem;
-  box-shadow: 0 0 1.5rem color-mix(in srgb, var(--space-mint) 18%, transparent);
 }
 
 .login-logo {
@@ -88,5 +87,4 @@ body {
   height: 4rem;
   margin-bottom: 0.75rem;
   border-radius: 1rem;
-  box-shadow: 0 0 1.5rem color-mix(in srgb, var(--space-mint) 18%, transparent);
 }
