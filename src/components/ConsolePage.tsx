@@ -149,10 +149,6 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: 
           <img
             className="console-logo"
             src={`${BASE_PATH}logo.png`}
-            onError={(event) => {
-              event.currentTarget.onerror = null;
-              event.currentTarget.src = `${BASE_PATH}logo.svg`;
-            }}
             alt=""
             width={48}
             height={48}
