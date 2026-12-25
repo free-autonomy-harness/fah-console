@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { MAIN_NAV_ITEMS, OPERATOR_SECTION_ANCHOR_ID, navItemById, visibleNavItems } from './consoleNav';
-import { StartNavigation } from './components/StartNavigation';
+import { SECTION_ITEMS, isSectionId, sectionById, visibleNavItems } from './consoleNav';
+import { SectionMenu } from './components/SectionMenu';
 import { TestUserResultsView } from './components/TestUserResults';
 import { GUEST_ACCESS, accessFor } from './access';
 import type { TestUserVerdictEntry } from './testUser';
@@ -26,93 +26,93 @@ const AUTHENTICATED = accessFor(AUTHENTICATED_SESSION);
  * раздела test-user.
  */
 
-describe('P6.5: стартовый выбор основного сценария', () => {
-  it('пять основных действий в порядке владельца, с якорями разделов', () => {
-    expect(MAIN_NAV_ITEMS.map((item) => item.label)).toEqual([
-      'Обзор',
-      'Создать репозиторий',
-      'Ключи провайдера',
+describe('разделы консоли и правое меню', () => {
+  it('семь разделов в порядке меню, Главная первой', () => {
+    expect(SECTION_ITEMS.map((item) => item.label)).toEqual([
+      'Главная',
+      'Ишью',
+      'Тест-юзер',
       'Прогоны',
-      'Результаты test-user',
+      'Ключи провайдера',
+      'Конфиг',
+      'Оператору',
     ]);
-    expect(MAIN_NAV_ITEMS.map((item) => item.anchorId)).toEqual([
-      'section-overview',
-      'section-create-repository',
-      'section-keys',
-      'section-runs',
-      'section-test-user-results',
-    ]);
-    expect(new Set(MAIN_NAV_ITEMS.map((item) => item.id)).size).toBe(5);
-    for (const item of MAIN_NAV_ITEMS) {
+    expect(new Set(SECTION_ITEMS.map((item) => item.id)).size).toBe(7);
+    for (const item of SECTION_ITEMS) {
       expect(item.description.length).toBeGreaterThan(10);
-      expect(navItemById(item.id)).toBe(item);
+      expect(sectionById(item.id)).toBe(item);
+      expect(isSectionId(item.id)).toBe(true);
     }
-    expect(OPERATOR_SECTION_ANCHOR_ID).toBe('section-operator');
+    expect(isSectionId('no-such-section')).toBe(false);
+    expect(isSectionId(null)).toBe(false);
   });
 
-  it('гость видит только read-only пункты: обзор, прогоны, test-user; операторские скрыты', () => {
+  it('гость видит публичные разделы; ключи и операторские скрыты', () => {
     const visible = visibleNavItems(GUEST_ACCESS);
-    expect(visible.map((item) => item.id)).toEqual(['overview', 'runs', 'test-user-results']);
-    expect(visible.map((item) => item.id)).not.toContain('create-repository');
+    expect(visible.map((item) => item.id)).toEqual([
+      'home',
+      'issues',
+      'test-user',
+      'runs',
+      'config',
+    ]);
     expect(visible.map((item) => item.id)).not.toContain('keys');
+    expect(visible.map((item) => item.id)).not.toContain('operator');
   });
 
-  it('авторизованный пользователь видит все пять пунктов', () => {
+  it('авторизованный пользователь видит все семь разделов', () => {
     expect(visibleNavItems(AUTHENTICATED).map((item) => item.id)).toEqual([
-      'overview',
-      'create-repository',
-      'keys',
+      'home',
+      'issues',
+      'test-user',
       'runs',
-      'test-user-results',
+      'keys',
+      'config',
+      'operator',
     ]);
   });
 
-  it('гостевая навигация: ни «Создать репозиторий», ни «Ключи», ни ссылки «Оператору»', () => {
+  it('гостевое меню: публичные разделы есть, ключей и операторского нет', () => {
     const html = renderToStaticMarkup(
-      <StartNavigation value="overview" onSelect={() => undefined} access={GUEST_ACCESS} />,
+      <SectionMenu value="home" onSelect={() => undefined} access={GUEST_ACCESS} />,
     );
-    expect(html).toContain('Обзор');
+    expect(html).toContain('Главная');
+    expect(html).toContain('Ишью');
+    expect(html).toContain('Тест-юзер');
     expect(html).toContain('Прогоны');
-    expect(html).toContain('Результаты test-user');
-    expect(html).not.toContain('Создать репозиторий');
-    expect(html).not.toContain('Ключи провайдера');
-    expect(html).not.toContain(`href="#${OPERATOR_SECTION_ANCHOR_ID}"`);
-    const radios = html.match(/type="radio"/g) ?? [];
-    expect(radios).toHaveLength(3);
+    expect(html).toContain('Конфиг');
+    expect(html).not.toContain('data-section-button="keys"');
+    expect(html).not.toContain('data-section-button="operator"');
+    const items = html.match(/data-section-button=/g) ?? [];
+    expect(items).toHaveLength(5);
   });
 
-  it('рендерит доступную radio-группу: один label-контрол на пункт, ровно один checked', () => {
+  it('hamburger-меню: кнопка ☰, ровно один активный пункт, порядок как в SECTION_ITEMS', () => {
     const html = renderToStaticMarkup(
-      <StartNavigation value="runs" onSelect={() => undefined} access={AUTHENTICATED} />,
+      <SectionMenu value="runs" onSelect={() => undefined} access={AUTHENTICATED} />,
     );
-    expect(html).toContain('role="radiogroup"');
-    expect(html).toContain('Что хотите сделать?');
-    // Порядок пунктов в разметке совпадает с заявленным.
+    expect(html).toContain('section-menu-btn');
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toContain('Разделы консоли');
     let cursor = -1;
-    for (const item of MAIN_NAV_ITEMS) {
-      const at = html.indexOf(item.label);
+    for (const item of SECTION_ITEMS) {
+      const at = html.indexOf(`data-section-button="${item.id}"`);
       expect(at).toBeGreaterThan(cursor);
       cursor = at;
       expect(html).toContain(item.description);
     }
-    const radios = html.match(/type="radio"/g) ?? [];
-    expect(radios).toHaveLength(5);
-    expect(html.match(/checked=""/g) ?? []).toHaveLength(1);
-    expect(html).toMatch(/checked="" value="runs"/);
-    expect(html).toContain('name="console-main-section"');
-    // Все пункты в одной группе одного имени — нативные стрелки клавиатуры работают.
-    expect(new Set(html.match(/name="console-main-section"/g) ?? []).size).toBe(1);
+    const items = html.match(/data-section-button=/g) ?? [];
+    expect(items).toHaveLength(7);
+    expect(html.match(/aria-current="page"/g) ?? []).toHaveLength(1);
+    expect(html).toContain('data-section-button="runs"');
   });
 
-  it('операторский раздел предлагается отдельной ссылкой вне основной группы', () => {
+  it('раздел «Оператору» — пункт того же меню для оператора', () => {
     const html = renderToStaticMarkup(
-      <StartNavigation value="overview" onSelect={() => undefined} access={AUTHENTICATED} />,
+      <SectionMenu value="home" onSelect={() => undefined} access={AUTHENTICATED} />,
     );
-    expect(html).toContain(`href="#${OPERATOR_SECTION_ANCHOR_ID}"`);
+    expect(html).toContain('data-section-button="operator"');
     expect(html).toContain('>Оператору<');
-    const operatorAt = html.indexOf('Оператору<');
-    const groupEnd = html.indexOf('</div>', html.indexOf('choice-grid'));
-    expect(operatorAt).toBeGreaterThan(groupEnd);
   });
 });
 

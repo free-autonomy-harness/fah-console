@@ -157,18 +157,19 @@ describe('гостевой режим: консоль', () => {
     expect(headerHtml).not.toContain('class="user-login"');
   });
 
-  it('login-контрол справа сверху: бренд первый, user-box последний блок шапки', () => {
+  it('login-контрол справа сверху: бренд первый, затем user-box и hamburger-меню', () => {
     const headerMatch = guestHtml.match(/<header class="console-header">[\s\S]*?<\/header>/);
     expect(headerMatch).not.toBeNull();
     const headerHtml = headerMatch![0];
     const brandAt = headerHtml.indexOf('class="console-brand"');
     const userBoxAt = headerHtml.indexOf('class="user-box"');
+    const menuAt = headerHtml.indexOf('class="section-menu"');
     expect(brandAt).toBeGreaterThan(-1);
     expect(userBoxAt).toBeGreaterThan(brandAt);
-    // После user-box в шапке нет других блоков: CSS space-between прижимает его вправо.
-    expect(headerHtml.indexOf('class="console-brand"', userBoxAt)).toBe(-1);
-    // В гостевой шапке ровно одно действие — вход; выхода и профиля нет.
-    expect(headerHtml.match(/<button/g) ?? []).toHaveLength(1);
+    expect(menuAt).toBeGreaterThan(userBoxAt);
+    // В user-box гостя ровно одно действие — вход; выхода и профиля нет.
+    const userBoxHtml = headerHtml.slice(userBoxAt, menuAt);
+    expect(userBoxHtml.match(/<button/g) ?? []).toHaveLength(1);
   });
 
   it('не содержит операторских действий и приватных данных', () => {
@@ -180,28 +181,38 @@ describe('гостевой режим: консоль', () => {
     expect(guestHtml).not.toContain('Создать репозиторий по задаче');
   });
 
-  it('гость видит публичные разделы: обзор, прогоны, test-user', () => {
+  it('гость видит публичные разделы: ишью, прогоны, тест-юзер', () => {
     expect(guestHtml).toContain('Проекты и задачи FAH');
     expect(guestHtml).toContain('Прогоны');
-    expect(guestHtml).toContain('Результаты test-user');
+    expect(guestHtml).toContain('Тест-юзер');
     expect(guestHtml).toContain('публичн');
   });
 
   it('авторизованный видит операторские действия и выход', () => {
-    const html = renderToStaticMarkup(
+    const homeHtml = renderToStaticMarkup(
       <ConsolePage
         session={SESSION}
         onSignOut={() => undefined}
         onSignIn={() => undefined}
         onOperatorReauth={() => undefined}
+        initialSection="home"
       />,
     );
-    expect(html).toContain('Выйти');
-    expect(html).toContain('Ваши права');
-    expect(html).toContain('Создать репозиторий');
-    expect(html).toContain('Ключи провайдера');
-    expect(html).toContain('Личная хроника');
-    expect(html).not.toContain('Гостевой режим');
+    expect(homeHtml).toContain('Выйти');
+    expect(homeHtml).toContain('Ваши права');
+    expect(homeHtml).toContain('Ключи провайдера');
+    expect(homeHtml).toContain('Личная хроника');
+    expect(homeHtml).not.toContain('Гостевой режим');
+    const issuesHtml = renderToStaticMarkup(
+      <ConsolePage
+        session={SESSION}
+        onSignOut={() => undefined}
+        onSignIn={() => undefined}
+        onOperatorReauth={() => undefined}
+        initialSection="issues"
+      />,
+    );
+    expect(issuesHtml).toContain('Создать репозиторий');
   });
 });
 

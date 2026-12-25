@@ -105,3 +105,55 @@ export const TEST_USER_VERDICT_LIMIT = 10;
 
 /** Сколько последних прогонов `work / test-user` показывает раздел. */
 export const TEST_USER_RUNS_LIMIT = 5;
+
+/**
+ * Раздел «Конфиг»: снимок shared-карты главного конфига
+ * (fah-manage-settings/fah.config.yml) на момент сборки консоли.
+ * Источник правды — тот файл: правки из консоли уходят issue в CORE_REPO,
+ * харнес применяет их в manage, а config-sync разносит по репо
+ * (scripts/config_sync.py в manage). Значений секретов здесь нет:
+ * только имена семейств ключей, диапазоны индексов и имена моделей.
+ */
+export const SHARED_REPO_OWNER = 'free-autonomy-harness';
+
+/** Роль -> bare-имя репо (каноническая карта owner/repos из главного конфига). */
+export const SHARED_REPOS: Readonly<Record<string, string>> = {
+  core: 'fah-core',
+  manage: 'fah-manage-settings',
+  verify: 'fah-verify',
+  work: 'fah-work',
+  shell: 'fah-shell',
+  docs: 'fah-docs',
+  connection: 'fah-connection',
+  console: 'fah-console',
+};
+
+/** Шаблон поиска ключей: кандидаты [family, family_from..family_to]. */
+export interface ApiKeyTemplate {
+  family: string;
+  from: number;
+  to: number;
+  /** Как выбирать из присутствующих: случайно (не первый — размазать нагрузку). */
+  selection: 'random';
+}
+
+export const API_KEY_TEMPLATES: readonly ApiKeyTemplate[] = [
+  { family: 'NVIDIA_API_KEY', from: 1, to: 16, selection: 'random' },
+];
+
+/** Шаблон модели: алиас -> провайдер + id + семейство ключа. */
+export interface ModelTemplate {
+  alias: string;
+  provider: string;
+  model: string;
+  apiKeyFamily: string;
+}
+
+export const MODEL_TEMPLATES: readonly ModelTemplate[] = [
+  {
+    alias: 'nemotron',
+    provider: 'nvidia',
+    model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+    apiKeyFamily: 'NVIDIA_API_KEY',
+  },
+];

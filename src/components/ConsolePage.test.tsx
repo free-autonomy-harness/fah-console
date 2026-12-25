@@ -50,7 +50,8 @@ vi.mock('./EventBusPanels', () => ({ EventBusPanels: () => null }));
 vi.mock('./KeyVaultPanel', () => ({ KeyVaultPanel: () => null }));
 vi.mock('./RunbookChecklist', () => ({ RunbookChecklist: () => null }));
 vi.mock('./RunsSection', () => ({ RunsSection: () => null }));
-vi.mock('./StartNavigation', () => ({ StartNavigation: () => null }));
+vi.mock('./SectionMenu', () => ({ SectionMenu: () => null }));
+vi.mock('./ConfigSection', () => ({ ConfigSection: () => null }));
 vi.mock('./TestUserResults', () => ({ TestUserResults: () => null }));
 
 import { ConsolePage } from './ConsolePage';
@@ -68,13 +69,14 @@ const SESSION: Session = {
   createdAt: '2026-12-11T00:00:00.000Z',
 };
 
-function consoleElement(session: Session | null, onSignOut: () => void) {
+function consoleElement(session: Session | null, onSignOut: () => void, initialSection?: 'home' | 'issues' | 'keys' | 'operator') {
   return (
     <ConsolePage
       session={session}
       onSignOut={onSignOut}
       onSignIn={() => undefined}
       onOperatorReauth={() => undefined}
+      initialSection={initialSection}
     />
   );
 }
@@ -86,9 +88,9 @@ function renderConsole(session: Session | null, onSignOut: () => void): void {
 }
 
 /** Разметка без выполнения эффектов: проверяем только то, что смонтировано в DOM. */
-function renderMarkup(session: Session | null): string {
+function renderMarkup(session: Session | null, initialSection?: 'home' | 'issues' | 'keys' | 'operator'): string {
   effects.length = 0;
-  const html = renderToStaticMarkup(consoleElement(session, () => undefined));
+  const html = renderToStaticMarkup(consoleElement(session, () => undefined, initialSection));
   effects.length = 0;
   return html;
 }
@@ -202,16 +204,18 @@ describe('ConsolePage: повреждённая сессия не даёт оп�
   );
 
   it('контроль: валидная сессия монтирует операторские узлы', () => {
-    const html = renderMarkup(SESSION);
-    expect(html).toContain('class="permissions"');
-    expect(html).toContain('Ваши права');
-    expect(html).toContain('id="section-keys"');
-    expect(html).toContain('operator-region');
-    expect(html).toContain('id="section-operator"');
-    expect(html).toContain('Оператору');
-    expect(html).toContain('local-chronicle');
-    expect(html).toContain('>Выйти<');
-    expect(html).not.toContain('>Гость<');
-    expect(html).not.toContain('Гостевой режим');
+    const homeHtml = renderMarkup(SESSION, 'home');
+    expect(homeHtml).toContain('class="permissions"');
+    expect(homeHtml).toContain('Ваши права');
+    expect(homeHtml).toContain('local-chronicle');
+    expect(homeHtml).toContain('>Выйти<');
+    expect(homeHtml).not.toContain('>Гость<');
+    expect(homeHtml).not.toContain('Гостевой режим');
+    const keysHtml = renderMarkup(SESSION, 'keys');
+    expect(keysHtml).toContain('id="section-keys"');
+    const operatorHtml = renderMarkup(SESSION, 'operator');
+    expect(operatorHtml).toContain('operator-region');
+    expect(operatorHtml).toContain('id="section-operator"');
+    expect(operatorHtml).toContain('Оператору');
   });
 });

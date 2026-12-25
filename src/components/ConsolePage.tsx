@@ -13,15 +13,16 @@ import {
 } from '../dashboardView';
 import { dashboardErrorMessage, isUnauthorizedError, loadDashboard } from '../githubDashboard';
 import { permissionsFor, scopeList } from '../permissions';
-import { navItemById, OPERATOR_SECTION_ANCHOR_ID } from '../consoleNav';
+import { isSectionId, visibleNavItems } from '../consoleNav';
 import type { ConsoleSectionId } from '../consoleNav';
+import { ConfigSection } from './ConfigSection';
 import { CreateRepositoryForm } from './CreateRepositoryForm';
 import { ProjectCard } from './DashboardProjects';
 import { EventBusPanels } from './EventBusPanels';
 import { KeyVaultPanel } from './KeyVaultPanel';
 import { RunbookChecklist } from './RunbookChecklist';
 import { RunsSection } from './RunsSection';
-import { StartNavigation } from './StartNavigation';
+import { SectionMenu } from './SectionMenu';
 import { TestUserResults } from './TestUserResults';
 
 interface ConsolePageProps {
@@ -32,6 +33,17 @@ interface ConsolePageProps {
   onSignIn: () => void;
   /** Повторный вход с операторским scope (web flow; Device Flow — запасной вариант). */
   onOperatorReauth: () => void;
+  /**
+   * Стартовый раздел (иначе — из хэша URL, иначе «Ишью» как раньше:
+   * дашборд при открытии, лендинг — пункт «Главная» меню).
+   */
+  initialSection?: ConsoleSectionId;
+}
+
+function sectionFromHash(): ConsoleSectionId | null {
+  if (typeof window === 'undefined') return null;
+  const hash = window.location.hash.replace(/^#\/?/, '');
+  return isSectionId(hash) ? hash : null;
 }
 
 const dateFormatter = new Intl.DateTimeFormat('ru-RU', {
@@ -39,7 +51,7 @@ const dateFormatter = new Intl.DateTimeFormat('ru-RU', {
   timeStyle: 'short',
 });
 
-export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: ConsolePageProps) {
+export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth, initialSection }: ConsolePageProps) {
   const access = accessFor(session);
   // Доверие к сессии решает accessFor, а не presence объекта Session:
   // сессия с userId вне контракта (0, NaN, дробь) классифицируется как гость,
@@ -59,7 +71,9 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: 
   const [dashboardView, setDashboardView] = useState(initialDashboardView);
   const [repositoryFormOpen, setRepositoryFormOpen] = useState(false);
   const [repositorySource, setRepositorySource] = useState<DashboardTask | null>(null);
-  const [activeSection, setActiveSection] = useState<ConsoleSectionId>('overview');
+  const [activeSection, setActiveSection] = useState<ConsoleSectionId>(
+    () => initialSection ?? sectionFromHash() ?? 'issues',
+  );
   const dashboardController = useRef<AbortController | null>(null);
 
   const refreshDashboard = useCallback(async (): Promise<void> => {
@@ -109,30 +123,34 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: 
     if (add(draft)) setDraft('');
   };
 
-  // Единственная точка открытия формы: radio-выбор и контекст источника
-  // синхронизируются всегда — кнопкой дашборда, карточкой проекта и nav.
+  // Единственная точка открытия формы создания репозитория: кнопка дашборда
+  // и карточка проекта ведут в раздел «Ишью» с открытой формой.
   // Гостю форма недоступна: кнопки скрыты, а прямой вызов — тихо отклоняется.
   const openRepositoryForm = (task: DashboardTask | null): void => {
     if (!canCreateRepository) return;
     setRepositorySource(task);
     setRepositoryFormOpen(true);
-    setActiveSection('create-repository');
+    setActiveSection('issues');
   };
 
   const closeRepositoryForm = (): void => {
     setRepositoryFormOpen(false);
     setRepositorySource(null);
-    if (activeSection === 'create-repository') setActiveSection('overview');
   };
 
   const handleSelectSection = (id: ConsoleSectionId): void => {
     setActiveSection(id);
-    // Уже открытую форму повторный выбор пункта не пересоздаёт: иначе сброс
-    // в openRepositoryForm(null) молча терял бы repositorySource и введённые
-    // поля формы, открытой по конкретной задаче проекта.
-    if (id === 'create-repository' && !repositoryFormOpen) openRepositoryForm(null);
-    scrollToSection(navItemById(id).anchorId);
   };
+
+  // Хэш URL отражает активный раздел: прямая ссылка #config/#runs и т.п.
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    try {
+      window.history.replaceState(null, '', `#${activeSection}`);
+    } catch {
+      // Окружение без history (тесты) — раздел уже выбран состоянием.
+    }
+  }, [activeSection]);
 
   const completed = latestCompletedTasks(dashboardView.projects ?? [], 6);
   // Приватные данные (user id, scopes, права) — только по capability
@@ -194,6 +212,7 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: 
             </>
           )}
         </div>
+        <SectionMenu value={activeSection} onSelect={handleSelectSection} access={access} />
       </header>
 
       {isGuest && (
@@ -208,9 +227,49 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: 
         </section>
       )}
 
-      <StartNavigation value={activeSection} onSelect={handleSelectSection} access={access} />
+      {activeSection === 'home' && (
+        <section className="landing" id="section-home" aria-labelledby="landing-title">
+          <p className="eyebrow">Free Autonomy Harness</p>
+          <h2 id="landing-title">Харнес, который сам разрабатывает себя</h2>
+          <p>
+            FAH берёт задачи issue, планирует и реализует их агентами, проверяет независимым
+            ревью и мержит только через гейт по точному SHA. Здесь — консоль оператора:
+            проекты и ишью, прогоны, тест-юзер, ключи и главный конфиг.
+          </p>
+          <div className="landing-stats" aria-label="Статистика харнеса">
+            {dashboardView.projects === null ? (
+              <span role="status">Статистика загружается…</span>
+            ) : (
+              <>
+                <span>Проектов: <strong>{dashboardView.projects.length}</strong></span>
+                <span>
+                  Задач в дашборде:{' '}
+                  <strong>
+                    {dashboardView.projects.reduce((sum, result) => sum + result.tasks.length, 0)}
+                  </strong>
+                </span>
+                <span>Недавно выполнено: <strong>{completed.length}</strong></span>
+              </>
+            )}
+          </div>
+          <div className="landing-actions">
+            {visibleNavItems(access)
+              .filter((item) => item.id !== 'home')
+              .map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="btn"
+                  onClick={() => handleSelectSection(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+          </div>
+        </section>
+      )}
 
-      {trustedSession !== null && permissions !== null && (
+      {activeSection === 'home' && trustedSession !== null && permissions !== null && (
         <section
           className="permissions"
           aria-labelledby="permissions-title"
@@ -248,9 +307,10 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: 
         </section>
       )}
 
+      {activeSection === 'issues' && (
       <section
         className="dashboard"
-        id={navItemById('overview').anchorId}
+        id="section-issues"
         aria-labelledby="dashboard-title"
         aria-busy={dashboardView.projects === null}
       >
@@ -281,7 +341,7 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: 
         </div>
 
         {repositoryFormOpen && canCreateRepository && trustedSession !== null && (
-          <div id={navItemById('create-repository').anchorId}>
+          <div>
             <CreateRepositoryForm
               key={repositorySource === null ? 'dashboard' : `${repositorySource.projectAlias}-${repositorySource.number}`}
               access={access}
@@ -350,22 +410,35 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: 
         )}
       </section>
 
-      {canManageKeys && trustedSession !== null && (
-        <div id={navItemById('keys').anchorId}>
+      )}
+      {activeSection === 'keys' && canManageKeys && trustedSession !== null && (
+        <div id="section-keys">
           <KeyVaultPanel session={trustedSession} onOperatorReauth={onOperatorReauth} />
         </div>
       )}
 
-      <div id={navItemById('runs').anchorId}>
-        <RunsSection session={trustedSession} />
-      </div>
+      {activeSection === 'runs' && (
+        <div id="section-runs">
+          <RunsSection session={trustedSession} />
+        </div>
+      )}
 
-      <TestUserResults session={trustedSession} />
+      {activeSection === 'test-user' && (
+        <div id="section-test-user">
+          <TestUserResults session={trustedSession} />
+        </div>
+      )}
 
-      {canManageKeys && trustedSession !== null && (
+      {activeSection === 'config' && (
+        <div id="section-config">
+          <ConfigSection access={access} session={trustedSession} />
+        </div>
+      )}
+
+      {activeSection === 'operator' && canManageKeys && trustedSession !== null && (
         <section
           className="operator-region"
-          id={OPERATOR_SECTION_ANCHOR_ID}
+          id="section-operator"
           aria-labelledby="operator-title"
         >
           <div className="section-heading">
@@ -382,6 +455,8 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: 
         </section>
       )}
 
+      {activeSection === 'home' && (
+        <>
       <EventBusPanels />
 
       {canEditChronicle && trustedSession !== null && (
@@ -433,6 +508,8 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth }: 
         )}
       </section>
       )}
+        </>
+      )}
 
       <footer className="console-footer">
         base path: <code>{BASE_PATH}</code> · <a href={LIVE_URL}>{LIVE_URL}</a>
@@ -445,15 +522,3 @@ function formatDate(value: string): string {
   return dateFormatter.format(new Date(value));
 }
 
-/** Прокрутка к разделу стартового выбора; повтор в rAF — для формы, которая монтируется по выбору. */
-function scrollToSection(anchorId: string): void {
-  const scroll = (): void => {
-    try {
-      document.getElementById(anchorId)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    } catch {
-      // Окружения без scrollIntoView (jsdom в тестах) — выбор уже отмечен радио-группой.
-    }
-  };
-  scroll();
-  if (typeof requestAnimationFrame === 'function') requestAnimationFrame(scroll);
-}

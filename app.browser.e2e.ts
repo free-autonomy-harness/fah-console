@@ -527,8 +527,6 @@ async function seedOAuthConfig(page: Page): Promise<void> {
 async function openCreateRepositoryForm(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Создать репозиторий', exact: true }).click();
   await expect(page.locator('.repository-card')).toBeVisible();
-  // Кнопка дашборда синхронизирует стартовый radio-выбор (P6.5).
-  await expect(page.locator('input[name="console-main-section"][value="create-repository"]')).toBeChecked();
 }
 
 /** Мок страницы github.com/login/oauth/authorize: запоминает URL перехода. */
@@ -850,9 +848,9 @@ test('не-оператор не видит блок ключей', async ({ pag
 
   await page.goto('/');
   await expect(page.getByRole('heading', { name: 'Проекты и задачи FAH' })).toBeVisible();
-  // P6.5: пункт «Ключи провайдера» есть в стартовом выборе у всех, но сам
+  // Пункт «Ключи провайдера» есть в меню авторизованного, но сам
   // операторский раздел не-оператору не рендерится (заголовка и блока нет).
-  await expect(page.locator('input[name="console-main-section"][value="keys"]')).toHaveCount(1);
+  await expect(page.locator('[data-section-button="keys"]')).toHaveCount(1);
   await expect(page.locator('section.key-vault')).toHaveCount(0);
   await expect(page.getByRole('heading', { name: /Ключи провайдера/ })).toHaveCount(0);
 });
@@ -863,7 +861,7 @@ test('чек-лист «Что остаётся руками»: живой runbo
   const mock = await mockGithub(page, { admin: true });
   await seedSession(page);
 
-  await page.goto('/');
+  await page.goto('/#operator');
   const section = page.locator('section.runbook');
   await expect(section.getByRole('heading', { name: 'Что остаётся руками' })).toBeVisible();
 
@@ -916,7 +914,7 @@ test('read-only пользователь видит чек-лист только
   const mock = await mockGithub(page, { admin: false });
   await seedSession(page);
 
-  await page.goto('/');
+  await page.goto('/#operator');
   const section = page.locator('section.runbook');
   await expect(section.getByRole('heading', { name: 'Что остаётся руками' })).toBeVisible();
   await expect(section.locator('.runbook-source')).toContainText('актуальных пунктов: 2 из 3');
@@ -1394,20 +1392,23 @@ test('create_repo: кнопка на карточке issue создаёт ре�
   await expect(form).toBeVisible();
   await expect(form).toContainText('target:console');
   await expect(form).toContainText('#180');
-  // Открытие по карточке проекта синхронизирует стартовый выбор (P6.5):
-  // radio «Создать репозиторий» отмечен, хотя клик был не по пункту nav.
-  await expect(page.locator('input[name="console-main-section"][value="create-repository"]')).toBeChecked();
   await page.locator('#repository-name').fill('fah-console-e2e');
-  // Уход на «Обзор» и возврат к пункту создания не сбрасывает ни контекст
-  // задачи (#180/target:console), ни уже введённое имя репозитория.
-  await page.locator('.choice-option').nth(0).click();
-  await expect(page.locator('input[name="console-main-section"][value="overview"]')).toBeChecked();
-  await page.locator('.choice-option').nth(1).click();
-  await expect(page.locator('input[name="console-main-section"][value="create-repository"]')).toBeChecked();
+  // Разделы рендерятся по одному: уход в другой раздел размонтирует форму
+  // (контекст задачи и введённое имя не сохраняются — новое поведение).
+  await page.getByRole('button', { name: 'Разделы консоли' }).click();
+  await page.locator('[data-section-button="home"]').click();
+  await expect(page.locator('#section-home')).toBeVisible();
+  await page.getByRole('button', { name: 'Разделы консоли' }).click();
+  await page.locator('[data-section-button="issues"]').click();
+  await expect(page.locator('.repository-card')).toHaveCount(0);
+  // Переоткрытие по карточке задачи снова даёт контекст #180.
+  await issueCard
+    .getByRole('button', { name: 'Создать репозиторий по задаче #180', exact: true })
+    .click();
   await expect(form).toBeVisible();
   await expect(form).toContainText('target:console');
   await expect(form).toContainText('#180');
-  await expect(page.locator('#repository-name')).toHaveValue('fah-console-e2e');
+  await page.locator('#repository-name').fill('fah-console-e2e');
   await page.locator('#repository-template').selectOption('vite');
   await page.locator('#repository-description').fill('Тестовое репо с карточки issue #180');
   await form.getByRole('button', { name: 'Создать репозиторий', exact: true }).click();
@@ -1724,71 +1725,77 @@ function testUserRunFixture(overrides: Record<string, unknown> = {}): Record<str
   };
 }
 
-test('P6.5 навигация: стартовый radio-выбор, порядок пунктов, стрелки клавиатуры, раздел «Оператору»', async ({ page }) => {
+test('навигация: правое hamburger-меню, разделы вместо одной страницы, «Оператору»', async ({ page }) => {
   await mockGithub(page, { admin: true });
   await seedSession(page);
 
   await page.goto('/');
-  await expect(page.getByRole('heading', { name: 'Что хотите сделать?' })).toBeVisible();
+  // По умолчанию — раздел «Ишью» (дашборд), как раньше при открытии.
+  await expect(page.getByRole('heading', { name: 'Проекты и задачи FAH' })).toBeVisible();
 
-  const options = page.locator('.choice-option');
-  await expect(options).toHaveCount(5);
+  const menuButton = page.getByRole('button', { name: 'Разделы консоли' });
+  await expect(menuButton).toBeVisible();
+  await menuButton.click();
+
+  const items = page.locator('[data-section-button]');
+  await expect(items).toHaveCount(7);
   const labels = [
-    'Обзор',
-    'Создать репозиторий',
-    'Ключи провайдера',
+    'Главная',
+    'Ишью',
+    'Тест-юзер',
     'Прогоны',
-    'Результаты test-user',
+    'Ключи провайдера',
+    'Конфиг',
+    'Оператору',
   ];
   for (let index = 0; index < labels.length; index += 1) {
-    await expect(options.nth(index)).toContainText(labels[index]);
-    expect((await options.nth(index).innerText()).length).toBeGreaterThan(labels[index].length);
+    await expect(items.nth(index)).toContainText(labels[index]);
+    expect((await items.nth(index).innerText()).length).toBeGreaterThan(labels[index].length);
   }
-  // По умолчанию выбрана первая карточка; клик по всей карточке меняет radio.
-  await expect(page.locator('input[name="console-main-section"][value="overview"]')).toBeChecked();
-  await options.nth(4).click();
-  await expect(page.locator('input[name="console-main-section"][value="test-user-results"]')).toBeChecked();
-  await expect(page.locator('#section-test-user-results')).toBeVisible();
+  await expect(items.nth(1)).toHaveAttribute('aria-current', 'page');
 
-  // Нативная клавиатура radio-группы: фокус + стрелка вниз двигает выбор.
-  const overviewRadio = page.locator('input[name="console-main-section"][value="overview"]');
-  await overviewRadio.focus();
-  await page.keyboard.press('ArrowDown');
-  await expect(page.locator('input[name="console-main-section"][value="create-repository"]')).toBeChecked();
-  await expect(page.locator('.repository-card')).toBeVisible();
+  // Выбор пункта меняет раздел; одна страница с прокруткой всех блоков убрана.
+  await items.nth(2).click();
+  await expect(page.locator('#section-test-user')).toBeVisible();
+  await expect(page.locator('#section-issues')).toHaveCount(0);
 
-  // Операторские функции — отдельной ссылкой в нижний раздел, а не карточкой выбора.
-  await page.locator('a.choice-operator-link').click();
+  // Escape закрывает меню без смены раздела.
+  await menuButton.click();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#section-test-user')).toBeVisible();
+
+  // Главная — лендинг о FAH со статистикой из загруженного дашборда.
+  await menuButton.click();
+  await page.locator('[data-section-button="home"]').click();
+  await expect(page.getByRole('heading', { name: 'Харнес, который сам разрабатывает себя' })).toBeVisible();
+  await expect(page.locator('.landing-stats')).toContainText('Проектов:');
+
+  // Операторские функции — пункт того же меню.
+  await menuButton.click();
+  await page.locator('[data-section-button="operator"]').click();
   await expect(page.locator('#section-operator')).toBeVisible();
   await expect(page.locator('#section-operator').getByRole('heading', { name: 'Оператору' })).toBeVisible();
 });
 
-test('P6.5 адаптив: без горизонтального скролла при 320/375/768, сетка выбора 1 → 2 колонки', async ({ page }) => {
+test('адаптив: без горизонтального скролла при 320/375/768, меню в пределах экрана', async ({ page }) => {
   await mockGithub(page, { admin: true });
   await seedSession(page);
 
   for (const width of [320, 375, 768]) {
     await page.setViewportSize({ width, height: 900 });
     await page.goto('/');
-    await expect(page.getByRole('heading', { name: 'Что хотите сделать?' })).toBeVisible();
+    await page.getByRole('button', { name: 'Разделы консоли' }).click();
     const layout = await page.evaluate(() => {
-      const grid = document.querySelector('.choice-grid');
-      const columns = grid === null ? 0 : getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length;
+      const panel = document.querySelector('.section-menu-panel');
+      const rect = panel?.getBoundingClientRect();
       return {
         scrollWidth: document.documentElement.scrollWidth,
         innerWidth: window.innerWidth,
-        columns,
-        optionOverflow: [...document.querySelectorAll('.choice-option')].some(
-          (element) => element.scrollWidth > element.clientWidth + 1 && element.clientWidth === 0,
-        ),
+        panelRight: rect ? rect.right : 0,
       };
     });
     expect(layout.scrollWidth).toBeLessThanOrEqual(layout.innerWidth + 1);
-    if (width <= 375) {
-      expect(layout.columns).toBe(1);
-    } else {
-      expect(layout.columns).toBeGreaterThanOrEqual(2);
-    }
+    expect(layout.panelRight).toBeLessThanOrEqual(layout.innerWidth + 1);
   }
 });
 
@@ -1807,8 +1814,8 @@ test('P6.5 test-user: сводки дневника, причина и PR из �
   });
   await seedSession(page);
 
-  await page.goto('/');
-  const section = page.locator('#section-test-user-results');
+  await page.goto('/#test-user');
+  const section = page.locator('#section-test-user');
   await expect(section).toBeVisible();
   await expect(section).toContainText('console');
   await expect(section).toContainText('continue · остались пробелы');
@@ -1831,8 +1838,8 @@ test('P6.5 test-user: empty при паузе — честное пустое с
   });
   await seedSession(page);
 
-  await page.goto('/');
-  const section = page.locator('#section-test-user-results');
+  await page.goto('/#test-user');
+  const section = page.locator('#section-test-user');
   await expect(section.locator('.test-user-empty')).toBeVisible();
   await expect(section.locator('.test-user-empty')).toContainText('Результатов test-user пока нет');
   await expect(section.locator('.test-user-empty')).toContainText('паузе');
@@ -1847,8 +1854,8 @@ test('P6.5 test-user: ошибка обоих источников — alert с 
   });
   await seedSession(page);
 
-  await page.goto('/');
-  const section = page.locator('#section-test-user-results');
+  await page.goto('/#test-user');
+  const section = page.locator('#section-test-user');
   await expect(section.locator('.test-user-error')).toBeVisible();
   await expect(section.locator('.test-user-error')).toContainText('Не удалось загрузить результаты test-user');
   const retry = section.getByRole('button', { name: 'Повторить' });
@@ -1895,7 +1902,8 @@ test('гостевой режим: публичный дашборд без оп
   await expect(page.getByText('Ключи провайдера')).toHaveCount(0);
   await expect(page.getByText('Ваши права')).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'Оператору' })).toHaveCount(0);
-  await expect(page.getByRole('radio')).toHaveCount(3);
+  await page.getByRole('button', { name: 'Разделы консоли' }).click();
+  await expect(page.locator('[data-section-button]')).toHaveCount(5);
 
   // Вход: после появления сессии операторские действия и разделы возвращаются.
   await page.evaluate(
@@ -1906,6 +1914,8 @@ test('гостевой режим: публичный дашборд без оп
   await expect(page.getByRole('button', { name: 'Выйти' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Создать репозиторий' }).first()).toBeVisible();
   await expect(page.getByRole('button', { name: 'Создать репозиторий по задаче #42' })).toBeVisible();
+  await page.getByRole('button', { name: 'Разделы консоли' }).click();
+  await expect(page.locator('[data-section-button]')).toHaveCount(7);
+  await page.locator('[data-section-button="keys"]').click();
   await expect(page.locator('.key-vault').first()).toBeVisible();
-  await expect(page.getByRole('radio')).toHaveCount(5);
 });
