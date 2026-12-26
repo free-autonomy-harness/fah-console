@@ -1,4 +1,5 @@
 import { BASE_PATH } from '../config';
+import { fetchSignal, isTimeoutAbort, DEFAULT_FETCH_TIMEOUT_MS } from './fetchTimeout';
 import type { KVStore } from './storage';
 import { browserSessionStore, legacyMigratingPrefixedStore } from './storage';
 import { fetchGitHubProfile, OAUTH_SCOPE } from './oauth';
@@ -196,6 +197,10 @@ export interface WebFlowCallbackOptions {
   fetchImpl?: typeof fetch;
   /** Тесты подменяют время создания сессии. */
   now?: () => Date;
+  /** Отмена входа (размонтирование страницы, закрытие таба): обмен и профиль прерываются. */
+  signal?: AbortSignal;
+  /** Таймаут одного сетевого запроса, мс (по умолчанию DEFAULT_FETCH_TIMEOUT_MS). */
+  timeoutMs?: number;
 }
 
 export interface ExchangeTokenResult {
@@ -224,12 +229,16 @@ function errorText(json: Record<string, unknown>): string {
  * endpoint. Тело form-encoded (CORS-simple, без preflight), в запросе нет
  * client_secret — он есть только на сервере. Ответ endpoint: 200 с
  * {access_token, token_type?, scope?} либо 4xx/5xx с {error, error_description?}.
+ * Запрос ограничен таймаутом (как в oauth.ts): зависший endpoint не держит
+ * страницу входа вечно, таймаут — явная ошибка, а не молчаливый ретрай
+ * (одноразовый code повторно использовать нельзя).
  */
 export async function exchangeCodeForToken(
   config: OAuthAppConfig,
   code: string,
   redirectUri: string,
   fetchImpl: typeof fetch = fetch,
+  options: { signal?: AbortSignal; timeoutMs?: number } = {},
 ): Promise<ExchangeTokenResult> {
   const exchangeUrl = (config.exchangeUrl ?? '').trim();
   if (exchangeUrl === '') {
@@ -258,20 +267,31 @@ export async function exchangeCodeForToken(
       `Адрес обменного endpoint должен быть https:// (http допустим только для localhost): ${exchangeUrl}`,
     );
   }
+  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  const combined = fetchSignal(options.signal, timeoutMs);
   let response: Response;
+  let text: string;
   try {
     response = await fetchImpl(target.toString(), {
       method: 'POST',
       headers: { Accept: 'application/json' },
       body: new URLSearchParams({ code, redirect_uri: redirectUri }),
+      signal: combined.signal,
     });
+    // Тело читается под тем же таймаутом: зависший ответ тоже отменяется.
+    text = await response.text();
   } catch (cause) {
+    // Отмена пользователем пробрасывается как есть; таймаут и сеть — явная ошибка.
+    if (options.signal?.aborted) throw cause;
     throw new WebFlowError(
       'token_exchange_failed',
-      `Запрос к обменному endpoint не удался: ${asMessage(cause)}`,
+      isTimeoutAbort(combined.signal)
+        ? `Обменный endpoint не ответил за ${timeoutMs} мс: повторите вход.`
+        : `Запрос к обменному endpoint не удался: ${asMessage(cause)}`,
     );
+  } finally {
+    combined.cleanup();
   }
-  const text = await response.text();
   let json: Record<string, unknown>;
   try {
     json = JSON.parse(text) as Record<string, unknown>;
@@ -339,13 +359,19 @@ export async function runWebFlowCallback(
 
   let token: ExchangeTokenResult;
   try {
-    token = await exchangeCodeForToken(config, params.code, options.redirectUri, options.fetchImpl);
+    token = await exchangeCodeForToken(config, params.code, options.redirectUri, options.fetchImpl, {
+      signal: options.signal,
+      timeoutMs: options.timeoutMs,
+    });
   } catch (cause) {
     if (cause instanceof WebFlowError) return fail(cause.oauthCode, cause.message);
     return fail('token_exchange_failed', `Обмен code на токен не удался: ${asMessage(cause)}`);
   }
   try {
-    const profile = await fetchGitHubProfile(token.accessToken, options.fetchImpl ?? fetch);
+    const profile = await fetchGitHubProfile(token.accessToken, options.fetchImpl ?? fetch, {
+      signal: options.signal,
+      timeoutMs: options.timeoutMs,
+    });
     const session: Session = {
       userId: profile.userId,
       login: profile.login,

@@ -357,6 +357,42 @@ describe('exchangeCodeForToken', () => {
       ),
     ).rejects.toMatchObject({ oauthCode: 'config_missing' });
   });
+
+  it('зависший endpoint отменяется таймаутом — token_exchange_failed, а не вечное ожидание', async () => {
+    const hangingFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      })) as typeof fetch;
+
+    await expect(
+      exchangeCodeForToken(config, 'c', 'https://app.example/cb', hangingFetch, { timeoutMs: 5 }),
+    ).rejects.toMatchObject({
+      oauthCode: 'token_exchange_failed',
+      message: expect.stringContaining('5 мс'),
+    });
+  });
+
+  it('fetch получает AbortSignal, а внешний signal отменяет обмен (AbortError пробрасывается)', async () => {
+    const controller = new AbortController();
+    const seenSignals: AbortSignal[] = [];
+    const hangingFetch = ((_input: RequestInfo | URL, init?: RequestInit) => {
+      const signal = init?.signal ?? undefined;
+      if (signal !== undefined) seenSignals.push(signal);
+      return new Promise<Response>((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(signal.reason));
+      });
+    }) as typeof fetch;
+
+    const promise = exchangeCodeForToken(config, 'c', 'https://app.example/cb', hangingFetch, {
+      signal: controller.signal,
+    });
+    controller.abort(new DOMException('aborted by user', 'AbortError'));
+
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
+    // Signal реально передан в fetch (иначе отмена не дошла бы до запроса).
+    expect(seenSignals).toHaveLength(1);
+    expect(seenSignals[0]?.aborted).toBe(true);
+  });
 });
 
 describe('runWebFlowCallback', () => {
