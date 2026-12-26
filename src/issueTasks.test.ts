@@ -330,6 +330,11 @@ describe('createIssue', () => {
     ['нет html_url', { number: 5 }],
     ['номер 0', { number: 0, html_url: 'https://github.com/x/y/issues/0' }],
     ['номер строкой', { number: '5', html_url: 'https://github.com/x/y/issues/5' }],
+    ['html_url не с github.com', { number: 5, html_url: 'https://evil.example/x/y/issues/5' }],
+    ['html_url не https', { number: 5, html_url: 'http://github.com/x/y/issues/5' }],
+    ['html_url javascript-scheme', { number: 5, html_url: 'javascript:alert(1)' }],
+    ['html_url чужой номер', { number: 5, html_url: 'https://github.com/x/y/issues/6' }],
+    ['html_url не issues-путь', { number: 5, html_url: 'https://github.com/x/y/pull/5' }],
   ])('неполный ответ (%s) → response', async (_name, payload) => {
     const fetchImpl = fetchMock();
     fetchImpl.mockResolvedValue(jsonResponse(payload, 201));
@@ -337,6 +342,20 @@ describe('createIssue', () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.kind).toBe('response');
+  });
+
+  it('валидный issue-URL с верными номером и хостом проходит в issueUrl', async () => {
+    const fetchImpl = fetchMock();
+    fetchImpl.mockResolvedValue(
+      jsonResponse({ number: 8, html_url: 'https://github.com/free-autonomy-harness/fah-core/issues/8' }, 201),
+    );
+    const result = await createIssue('token', validDraft, { fetchImpl });
+    expect(result).toEqual({
+      ok: true,
+      repo: CORE_REPO,
+      issueNumber: 8,
+      issueUrl: 'https://github.com/free-autonomy-harness/fah-core/issues/8',
+    });
   });
 
   it('сетевая ошибка → network', async () => {

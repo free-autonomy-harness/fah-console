@@ -85,6 +85,26 @@ describe('fetchCreateRepoStatus', () => {
     });
   });
 
+  it('валидный html_url своего номера проходит в issueUrl как есть', async () => {
+    const result = await fetchCreateRepoStatus('token', 77, REPO, { fetchImpl: mockFetch({}) });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.status.issueUrl).toBe(`${API.replace('api.github.com/repos', 'github.com')}/issues/77`);
+  });
+
+  it.each([
+    ['чужой host', 'https://evil.example/free-autonomy-harness/fah-core/issues/77'],
+    ['javascript-scheme', 'javascript:alert(1)'],
+    ['не issues-путь', 'https://github.com/free-autonomy-harness/fah-core/pull/77'],
+  ])('невалидный html_url (%s) → канонический fallback', async (_label, htmlUrl) => {
+    const result = await fetchCreateRepoStatus('token', 77, REPO, {
+      fetchImpl: mockFetch({ issue: issuePayload({ html_url: htmlUrl }) }),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.status.issueUrl).toBe(`${API.replace('api.github.com/repos', 'github.com')}/issues/77`);
+  });
+
   it('active: harness:active — харнес выполняет manage/repo-new', async () => {
     const result = await fetchCreateRepoStatus('token', 77, REPO, {
       fetchImpl: mockFetch({ issue: issuePayload({ labels: [{ name: 'harness:active' }] }) }),
