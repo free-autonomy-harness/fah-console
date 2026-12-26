@@ -264,7 +264,12 @@ function issueLabels(payload: unknown): Set<string> {
   return labels;
 }
 
-function parseIssueUrl(value: unknown, number: number): string | null {
+/**
+ * Валидация html_url из ответа GitHub: только https://github.com без userinfo,
+ * ровно /{owner}/{repo}/issues/{number}, номер совпадает. Общий фильтр для
+ * любого issue-URL, попадающего в <a href> (defense-in-depth от подмены тела).
+ */
+export function parseIssueUrl(value: unknown, number: number): string | null {
   if (typeof value !== 'string') return null;
   try {
     const url = new URL(value);

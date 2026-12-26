@@ -1,6 +1,7 @@
 import type { AccessPolicy } from './access';
 import { requireCapability } from './access';
 import { CORE_REPO } from './config';
+import { parseIssueUrl } from './dashboard';
 
 /**
  * Создание issue в target-репозитории (C-4, fah-core#289 PR2).
@@ -275,6 +276,12 @@ export async function createIssue(
     typeof record.html_url !== 'string' ||
     record.html_url === ''
   ) {
+    return malformedIssueResponse();
+  }
+  // html_url попадает в <a href>: принимаем только настоящий issue-URL этого
+  // номера на github.com (https, тот же фильтр, что в dashboard) — иначе
+  // fail-closed, как для любого другого malformed ответа.
+  if (parseIssueUrl(record.html_url, record.number) === null) {
     return malformedIssueResponse();
   }
 

@@ -2,6 +2,8 @@ import type { KVStore } from './storage';
 import { browserLocalPrefixedStore } from './storage';
 import type { Session } from './types';
 
+// Инвариант: accessToken живёт только в localStorage (SPA без бэкенда) — любая
+// XSS = утечка токена, поэтому рендерим только валидированные URL (parseIssueUrl/isRunUrl).
 const SESSION_KEY = 'session';
 
 function defaultLocal(): KVStore {

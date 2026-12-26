@@ -133,6 +133,21 @@ describe('mapWorkflowRun', () => {
     expect(run?.htmlUrl).toBe(`https://github.com/${CORE_REPO}/actions/runs/9001`);
   });
 
+  it('принимает валидный run-URL своего репозитория как есть', () => {
+    const run = mapWorkflowRun(runPayload(), CORE_REPO);
+    expect(run?.htmlUrl).toBe(`https://github.com/${CORE_REPO}/actions/runs/9001`);
+  });
+
+  it.each([
+    ['чужой host', 'https://evil.example/actions/runs/9001'],
+    ['javascript-scheme', 'javascript:alert(1)'],
+    ['другой repo', 'https://github.com/other-owner/other-repo/actions/runs/9001'],
+    ['не run-путь', 'https://github.com/other-owner/other-repo/pull/1'],
+  ])('невалидный html_url (%s) → канонический fallback', (_label, htmlUrl) => {
+    const run = mapWorkflowRun(runPayload({ html_url: htmlUrl }), CORE_REPO);
+    expect(run?.htmlUrl).toBe(`https://github.com/${CORE_REPO}/actions/runs/9001`);
+  });
+
   it('распознаёт issue из head_branch, если в title номера нет', () => {
     const run = mapWorkflowRun(
       runPayload({ display_title: 'core / dispatch', head_branch: 'harness/issue-77-fix-console' }),

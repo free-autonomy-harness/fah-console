@@ -1,5 +1,5 @@
 import { CORE_REPO } from './config';
-import { HARNESS_BOT_LOGIN, HARNESS_STATE_MARKER, extractTaskDetails } from './dashboard';
+import { HARNESS_BOT_LOGIN, HARNESS_STATE_MARKER, extractTaskDetails, parseIssueUrl } from './dashboard';
 
 const GITHUB_API_URL = 'https://api.github.com';
 const CORE_HTML_URL = `https://github.com/${CORE_REPO}`;
@@ -93,10 +93,11 @@ export async function fetchCreateRepoStatus(
   if (issueState === null) {
     return malformed('GitHub issue без корректного state (open/closed).');
   }
+  // issueUrl рендерится как <a href>: берём html_url только если это настоящий
+  // issue-URL этого номера на github.com, иначе вычисленный canonical-адрес.
+  const rawIssueUrl = typeof issue.html_url === 'string' ? issue.html_url.trim() : '';
   const issueUrl =
-    typeof issue.html_url === 'string' && issue.html_url !== ''
-      ? issue.html_url
-      : `${CORE_HTML_URL}/issues/${issueNumber}`;
+    parseIssueUrl(rawIssueUrl, issueNumber) ?? `${CORE_HTML_URL}/issues/${issueNumber}`;
 
   const commentsResult = await requestAllPages(
     `${GITHUB_API_URL}/repos/${CORE_REPO}/issues/${issueNumber}/comments`,

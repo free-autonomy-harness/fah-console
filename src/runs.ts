@@ -322,10 +322,13 @@ export function mapWorkflowRun(payload: unknown, repo: string): RunRecord | null
   ) {
     return null;
   }
-  const htmlUrl =
-    typeof payload.html_url === 'string' && payload.html_url !== ''
-      ? payload.html_url
-      : `https://github.com/${repo}/actions/runs/${id}`;
+  const htmlUrl = isRunUrl(
+    typeof payload.html_url === 'string' ? payload.html_url.trim() : '',
+    'html',
+    repo,
+  )
+    ? (payload.html_url as string).trim()
+    : `https://github.com/${repo}/actions/runs/${id}`;
   const conclusion =
     typeof payload.conclusion === 'string' && payload.conclusion !== '' ? payload.conclusion : null;
   const displayTitle = typeof payload.display_title === 'string' ? payload.display_title.trim() : '';
