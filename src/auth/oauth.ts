@@ -1,3 +1,4 @@
+import { DEFAULT_FETCH_TIMEOUT_MS, fetchSignal, isTimeoutAbort } from './fetchTimeout';
 import type { AuthResult, OAuthAppConfig, OAuthError, Session } from './types';
 
 /**
@@ -86,41 +87,7 @@ export interface DevicePollOptions {
   timeoutMs?: number;
 }
 
-/** Таймаут одного запроса к GitHub, мс: зависший fetch не держит страницу входа. */
-export const DEFAULT_FETCH_TIMEOUT_MS = 20_000;
-
-/** Общий AbortSignal с таймаутом поверх пользовательского signal. */
-function fetchSignal(
-  signal: AbortSignal | undefined,
-  timeoutMs: number,
-): { signal: AbortSignal; cleanup: () => void } {
-  const controller = new AbortController();
-  const forwardAbort = (): void => controller.abort(signal?.reason);
-  if (signal !== undefined) {
-    if (signal.aborted) controller.abort(signal.reason);
-    else signal.addEventListener('abort', forwardAbort, { once: true });
-  }
-  const timer = setTimeout(() => {
-    controller.abort(new DOMException('Запрос к GitHub не ответил вовремя.', 'TimeoutError'));
-  }, Math.max(1, timeoutMs));
-  return {
-    signal: controller.signal,
-    cleanup: () => {
-      clearTimeout(timer);
-      signal?.removeEventListener('abort', forwardAbort);
-    },
-  };
-}
-
-function isTimeoutAbort(combined: AbortSignal): boolean {
-  const reason: unknown = combined.reason;
-  return (
-    combined.aborted &&
-    typeof reason === 'object' &&
-    reason !== null &&
-    (reason as { name?: unknown }).name === 'TimeoutError'
-  );
-}
+export { DEFAULT_FETCH_TIMEOUT_MS } from './fetchTimeout';
 
 /** Ошибка Device Flow с кодом, готовым к показу в UI как OAuthError. */
 export class DeviceFlowError extends Error {
