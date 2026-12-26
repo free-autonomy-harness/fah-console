@@ -846,6 +846,28 @@ describe('таймаут apiRequest (fetchTimeout)', () => {
     expect(seenSignals[0]).toBeInstanceOf(AbortSignal);
   });
 
+  it('таймаут на чтении тела ответа (response.text() зависает) даёт network-сбой с явным сообщением', async () => {
+    const hangingBodyFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        text: () =>
+          new Promise<string>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+          }),
+      } as unknown as Response)) as typeof fetch;
+
+    const result = await loadKeyVaultState(TOKEN, 'boss', {
+      fetchImpl: hangingBodyFetch,
+      timeoutMs: 5,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('network');
+    expect(result.message).toContain('5 мс');
+    expect(result.isAdmin).toBeNull();
+  });
+
   it('внешний сигнал отмены по-прежнему пробрасывается (AbortError, не network)', async () => {
     const controller = new AbortController();
     const promise = loadKeyVaultState(TOKEN, 'boss', {
