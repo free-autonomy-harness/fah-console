@@ -1,3 +1,4 @@
+import { DEFAULT_FETCH_TIMEOUT_MS, fetchSignal, isTimeoutAbort } from './auth/fetchTimeout';
 import { KEY_AUDIT_ISSUE_NUMBER, KEY_OPERATOR_LOGINS, KEY_VAULT_REPO } from './config';
 import { sealToBase64 } from './keySealing';
 import { scopeList } from './permissions';
@@ -192,6 +193,8 @@ export type KeyVaultStateResult =
 export interface KeyVaultOptions {
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
+  /** Таймаут одного запроса к GitHub API, мс (по умолчанию DEFAULT_FETCH_TIMEOUT_MS). */
+  timeoutMs?: number;
 }
 
 const ACTIONS_PERMISSION_GUIDANCE =
@@ -225,37 +228,59 @@ async function apiRequest(
   method: 'GET' | 'PUT' | 'POST' | 'PATCH' | 'DELETE',
   action: string,
   accessToken: string,
-  options: { body?: unknown; fetchImpl?: typeof fetch; signal?: AbortSignal } = {},
+  options: {
+    body?: unknown;
+    fetchImpl?: typeof fetch;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  } = {},
 ): Promise<ApiResponse> {
   const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  const combined = fetchSignal(options.signal, timeoutMs);
+  const timeoutFailure = (): ApiFailure => ({
+    ok: false,
+    kind: 'network',
+    message: `${action}: GitHub API не ответил за ${timeoutMs} мс. Проверьте соединение и попробуйте ещё раз.`,
+  });
   let response: Response;
-  try {
-    response = await fetchImpl(url, {
-      method,
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        Accept: 'application/vnd.github+json',
-        ...(options.body === undefined ? {} : { 'Content-Type': 'application/json' }),
-        'X-GitHub-Api-Version': '2022-11-28',
-      },
-      body: options.body === undefined ? undefined : JSON.stringify(options.body),
-      signal: options.signal,
-    });
-  } catch (cause) {
-    if (options.signal?.aborted || (cause instanceof Error && cause.name === 'AbortError')) {
-      throw cause;
-    }
-    return {
-      ok: false,
-      kind: 'network',
-      message: `${action}: GitHub API недоступен. Проверьте соединение и попробуйте ещё раз.`,
-    };
-  }
   let text = '';
   try {
-    text = await response.text();
-  } catch {
-    // Пустое тело допустимо: статус важнее текста.
+    try {
+      response = await fetchImpl(url, {
+        method,
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: 'application/vnd.github+json',
+          ...(options.body === undefined ? {} : { 'Content-Type': 'application/json' }),
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+        body: options.body === undefined ? undefined : JSON.stringify(options.body),
+        signal: combined.signal,
+      });
+    } catch (cause) {
+      if (options.signal?.aborted || (cause instanceof Error && cause.name === 'AbortError')) {
+        throw cause;
+      }
+      if (isTimeoutAbort(combined.signal)) return timeoutFailure();
+      return {
+        ok: false,
+        kind: 'network',
+        message: `${action}: GitHub API недоступен. Проверьте соединение и попробуйте ещё раз.`,
+      };
+    }
+    try {
+      // Тело читается под тем же таймаутом: зависший ответ тоже отменяется.
+      text = await response.text();
+    } catch (cause) {
+      if (options.signal?.aborted || (cause instanceof Error && cause.name === 'AbortError')) {
+        throw cause;
+      }
+      if (isTimeoutAbort(combined.signal)) return timeoutFailure();
+      // Пустое тело допустимо: статус важнее текста.
+    }
+  } finally {
+    combined.cleanup();
   }
   if (!response.ok) return githubFailure(action, response.status, text);
   return { ok: true, status: response.status, text };
@@ -362,7 +387,7 @@ const MAX_SECRET_PAGES = 20;
  */
 async function loadOrgSecretNames(
   accessToken: string,
-  options: { fetchImpl: typeof fetch; signal?: AbortSignal },
+  options: { fetchImpl: typeof fetch; signal?: AbortSignal; timeoutMs?: number },
 ): Promise<{ names: string[]; unavailable: boolean }> {
   const names: string[] = [];
   for (let page = 1; page <= MAX_SECRET_PAGES; page += 1) {
@@ -402,6 +427,7 @@ export async function loadKeyVaultState(
 ): Promise<KeyVaultStateResult> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const signal = options.signal;
+  const timeoutMs = options.timeoutMs;
   signal?.throwIfAborted();
 
   const repoResponse = await apiRequest(
@@ -409,7 +435,7 @@ export async function loadKeyVaultState(
     'GET',
     'Проверка доступа',
     accessToken,
-    { fetchImpl, signal },
+    { fetchImpl, signal, timeoutMs },
   );
   if (!repoResponse.ok) return toStateFailure(repoResponse, null);
   const repo = parseRecord(repoResponse.text);
@@ -447,7 +473,7 @@ export async function loadKeyVaultState(
     'GET',
     'Чтение списка секретов',
     accessToken,
-    { fetchImpl, signal },
+    { fetchImpl, signal, timeoutMs },
   );
   if (!secretsResponse.ok && secretsResponse.status !== 404) {
     return toStateFailure(secretsResponse, true);
@@ -477,7 +503,7 @@ export async function loadKeyVaultState(
     'GET',
     `Чтение переменной ${KEY_SLOTS_VARIABLE}`,
     accessToken,
-    { fetchImpl, signal },
+    { fetchImpl, signal, timeoutMs },
   );
   if (variableResponse.ok) {
     const payload = parseRecord(variableResponse.text);
@@ -486,7 +512,7 @@ export async function loadKeyVaultState(
     return toStateFailure(variableResponse, true);
   }
 
-  const orgSecrets = await loadOrgSecretNames(accessToken, { fetchImpl, signal });
+  const orgSecrets = await loadOrgSecretNames(accessToken, { fetchImpl, signal, timeoutMs });
   const orgNames = new Set(orgSecrets.names);
 
   const declaredCount = slotCountRaw === null ? null : parseSlotCount(slotCountRaw);
@@ -639,7 +665,7 @@ async function writeKeySecret(
     'GET',
     action,
     accessToken,
-    { fetchImpl, signal: options.signal },
+    { fetchImpl, signal: options.signal, timeoutMs: options.timeoutMs },
   );
   if (!keyResponse.ok) return keyResponse;
   const keyPayload = parseRecord(keyResponse.text);
@@ -668,7 +694,7 @@ async function writeKeySecret(
     'PUT',
     action,
     accessToken,
-    { body: { encrypted_value: encryptedValue, key_id: keyId }, fetchImpl, signal: options.signal },
+    { body: { encrypted_value: encryptedValue, key_id: keyId }, fetchImpl, signal: options.signal, timeoutMs: options.timeoutMs },
   ).then((response) =>
     response.ok
       ? { ok: true as const, status: response.status, created: response.status === 201 }
@@ -686,7 +712,7 @@ async function deleteKeySecret(
     'DELETE',
     `Удаление секрета ${secretName}`,
     accessToken,
-    { fetchImpl: options.fetchImpl, signal: options.signal },
+    { fetchImpl: options.fetchImpl, signal: options.signal, timeoutMs: options.timeoutMs },
   );
   if (!response.ok) {
     // GitHub отвечает 404, если секрета нет — это не ошибка, удалять нечего.
@@ -710,7 +736,7 @@ async function updateSlotsVariable(
     'PATCH',
     action,
     accessToken,
-    { body: { name: KEY_SLOTS_VARIABLE, value: String(count) }, fetchImpl, signal: options.signal },
+    { body: { name: KEY_SLOTS_VARIABLE, value: String(count) }, fetchImpl, signal: options.signal, timeoutMs: options.timeoutMs },
   );
   if (patchResponse.ok) {
     return { ok: true, status: patchResponse.status, created: false };
@@ -721,7 +747,7 @@ async function updateSlotsVariable(
     'POST',
     action,
     accessToken,
-    { body: { name: KEY_SLOTS_VARIABLE, value: String(count) }, fetchImpl, signal: options.signal },
+    { body: { name: KEY_SLOTS_VARIABLE, value: String(count) }, fetchImpl, signal: options.signal, timeoutMs: options.timeoutMs },
   );
   if (!postResponse.ok) return postResponse;
   return { ok: true, status: postResponse.status, created: true };
@@ -754,7 +780,7 @@ export async function createKeyAuditComment(
     'POST',
     action,
     accessToken,
-    { body: { body: buildKeyAuditBody(entry) }, fetchImpl: options.fetchImpl, signal: options.signal },
+    { body: { body: buildKeyAuditBody(entry) }, fetchImpl: options.fetchImpl, signal: options.signal, timeoutMs: options.timeoutMs },
   );
   if (!response.ok) {
     if (response.kind === 'permission') {
@@ -788,6 +814,7 @@ export async function performKeyAction(
 ): Promise<KeyActionResult> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const signal = options.signal;
+  const timeoutMs = options.timeoutMs;
   signal?.throwIfAborted();
   const time = new Date().toISOString();
 
@@ -798,7 +825,7 @@ export async function performKeyAction(
       const valueError = validateSecretValue(input.value);
       if (valueError !== null) return validationFailure(valueError);
       const secretName = keySlotSecretName(input.slot);
-      const write = await writeKeySecret(accessToken, secretName, input.value, { fetchImpl, signal });
+      const write = await writeKeySecret(accessToken, secretName, input.value, { fetchImpl, signal, timeoutMs });
       if (!write.ok) return { ...write, ok: false, steps: [] };
       const auditEntry: KeyAuditEntry = {
         action: 'add',
@@ -808,7 +835,7 @@ export async function performKeyAction(
         time,
         result: `слот ${input.slot} ${write.created ? 'создан' : 'обновлён'} (HTTP ${write.status})`,
       };
-      const audit = await createKeyAuditComment(accessToken, auditEntry, { fetchImpl, signal });
+      const audit = await createKeyAuditComment(accessToken, auditEntry, { fetchImpl, signal, timeoutMs });
       return {
         ok: true,
         action: 'add',
@@ -825,7 +852,7 @@ export async function performKeyAction(
       const valueError = validateSecretValue(input.value);
       if (valueError !== null) return validationFailure(valueError);
       const secretName = normalizeSecretName(input.secretName);
-      const write = await writeKeySecret(accessToken, secretName, input.value, { fetchImpl, signal });
+      const write = await writeKeySecret(accessToken, secretName, input.value, { fetchImpl, signal, timeoutMs });
       if (!write.ok) return { ...write, ok: false, steps: [] };
       const auditEntry: KeyAuditEntry = {
         action: 'rotate',
@@ -835,7 +862,7 @@ export async function performKeyAction(
         time,
         result: `значение заменено (HTTP ${write.status})`,
       };
-      const audit = await createKeyAuditComment(accessToken, auditEntry, { fetchImpl, signal });
+      const audit = await createKeyAuditComment(accessToken, auditEntry, { fetchImpl, signal, timeoutMs });
       return {
         ok: true,
         action: 'rotate',
@@ -860,9 +887,9 @@ export async function performKeyAction(
       if (valueError !== null) return validationFailure(valueError);
       // GitHub не умеет переименовывать секреты: создаём новое имя, затем
       // удаляем старое. Значение нельзя прочитать, поэтому его вводят заново.
-      const write = await writeKeySecret(accessToken, toName, input.value, { fetchImpl, signal });
+      const write = await writeKeySecret(accessToken, toName, input.value, { fetchImpl, signal, timeoutMs });
       if (!write.ok) return { ...write, ok: false, steps: [] };
-      const remove = await deleteKeySecret(accessToken, fromName, { fetchImpl, signal });
+      const remove = await deleteKeySecret(accessToken, fromName, { fetchImpl, signal, timeoutMs });
       const steps: KeyActionStep[] = [
         { label: `запись ${toName}`, ok: true, status: write.status },
         remove.ok
@@ -879,7 +906,7 @@ export async function performKeyAction(
           ? `создан ${toName} (HTTP ${write.status}), удалён ${fromName} (HTTP ${remove.status})`
           : `создан ${toName} (HTTP ${write.status}); удалить ${fromName} не удалось (HTTP ${remove.status}) — выполнено частично`,
       };
-      const audit = await createKeyAuditComment(accessToken, auditEntry, { fetchImpl, signal });
+      const audit = await createKeyAuditComment(accessToken, auditEntry, { fetchImpl, signal, timeoutMs });
       return {
         ok: true,
         action: 'rename',
@@ -896,7 +923,7 @@ export async function performKeyAction(
       const nameError = validateSecretName(input.secretName);
       if (nameError !== null) return validationFailure(nameError);
       const secretName = normalizeSecretName(input.secretName);
-      const remove = await deleteKeySecret(accessToken, secretName, { fetchImpl, signal });
+      const remove = await deleteKeySecret(accessToken, secretName, { fetchImpl, signal, timeoutMs });
       if (!remove.ok) return { ...remove, ok: false, steps: [] };
       const auditEntry: KeyAuditEntry = {
         action: 'delete',
@@ -908,7 +935,7 @@ export async function performKeyAction(
           ? `ключ отсутствовал (HTTP ${remove.status}), удалять нечего`
           : `удалён (HTTP ${remove.status})`,
       };
-      const audit = await createKeyAuditComment(accessToken, auditEntry, { fetchImpl, signal });
+      const audit = await createKeyAuditComment(accessToken, auditEntry, { fetchImpl, signal, timeoutMs });
       return {
         ok: true,
         action: 'delete',
@@ -931,7 +958,7 @@ export async function performKeyAction(
           `Количество слотов — целое число от ${MIN_KEY_SLOTS} до ${MAX_KEY_SLOTS}.`,
         );
       }
-      const write = await updateSlotsVariable(accessToken, input.count, { fetchImpl, signal });
+      const write = await updateSlotsVariable(accessToken, input.count, { fetchImpl, signal, timeoutMs });
       if (!write.ok) return { ...write, ok: false, steps: [] };
       const auditEntry: KeyAuditEntry = {
         action: 'slots',
@@ -941,7 +968,7 @@ export async function performKeyAction(
         time,
         result: `${write.created ? 'создана' : 'обновлена'} (HTTP ${write.status})`,
       };
-      const audit = await createKeyAuditComment(accessToken, auditEntry, { fetchImpl, signal });
+      const audit = await createKeyAuditComment(accessToken, auditEntry, { fetchImpl, signal, timeoutMs });
       return {
         ok: true,
         action: 'slots',

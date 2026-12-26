@@ -111,7 +111,7 @@ describe('requestDeviceCode', () => {
 
   it('без verification_uri_complete и числовых полей подставляет значения по умолчанию', async () => {
     const { fetchImpl } = recordingFetch(() =>
-      jsonResponse({ device_code: 'dc-2', user_code: 'CODE-2', verification_uri: 'https://g/d' }),
+      jsonResponse({ device_code: 'dc-2', user_code: 'CODE-2', verification_uri: 'https://github.com/login/device' }),
     );
 
     const info = await requestDeviceCode(config, OAUTH_SCOPE, fetchImpl);
@@ -154,6 +154,73 @@ describe('requestDeviceCode', () => {
     await expect(requestDeviceCode(config, OAUTH_SCOPE, failed.fetchImpl)).rejects.toMatchObject({
       oauthCode: 'device_flow_failed',
       message: expect.stringContaining('Failed to fetch'),
+    });
+  });
+
+  it('валидный canonical verification_uri и complete с user_code проходят', async () => {
+    const { fetchImpl } = recordingFetch(() =>
+      jsonResponse({
+        device_code: 'dc-canon',
+        user_code: 'UCAN-1234',
+        verification_uri: 'https://github.com/login/device',
+        verification_uri_complete: 'https://github.com/login/device?user_code=UCAN-1234',
+      }),
+    );
+
+    const info = await requestDeviceCode(config, OAUTH_SCOPE, fetchImpl);
+
+    expect(info.verificationUri).toBe('https://github.com/login/device');
+    expect(info.verificationUriComplete).toBe(
+      'https://github.com/login/device?user_code=UCAN-1234',
+    );
+  });
+
+  it.each([
+    ['чужой host', 'https://evil.example/login/device'],
+    ['http вместо https', 'http://github.com/login/device'],
+    ['javascript-scheme', 'javascript:alert(1)'],
+    ['github.com с суффиксом-поддоменом', 'https://github.com.evil.example/login/device'],
+    ['github.com с userinfo', 'https://user@github.com/login/device'],
+    ['лишний путь-суффикс', 'https://github.com/login/device/extra'],
+    ['лишний query в verification_uri', 'https://github.com/login/device?user_code=X'],
+    ['не https-порт', 'https://github.com:8443/login/device'],
+    ['data-url', 'data:text/html,<script>alert(1)</script>'],
+    ['относительный путь', '/login/device'],
+  ])('verification_uri %s → fail-closed DeviceFlowError', async (_name, badUri) => {
+    const { fetchImpl } = recordingFetch(() =>
+      jsonResponse({ device_code: 'dc-evil', user_code: 'UC', verification_uri: badUri }),
+    );
+
+    await expect(requestDeviceCode(config, OAUTH_SCOPE, fetchImpl)).rejects.toMatchObject({
+      oauthCode: 'device_flow_failed',
+      message: expect.stringContaining('verification_uri'),
+    });
+  });
+
+  it.each([
+    ['чужой host', 'https://evil.example/login/device?user_code=UC-1'],
+    ['http вместо https', 'http://github.com/login/device?user_code=UC-1'],
+    ['javascript-scheme', 'javascript:alert(1)//login/device?user_code=UC-1'],
+    ['суффикс пути', 'https://github.com/login/device/extra?user_code=UC-1'],
+    ['пустой user_code', 'https://github.com/login/device?user_code='],
+    ['лишний параметр', 'https://github.com/login/device?user_code=UC-1&redirect=evil'],
+    ['другой параметр вместо user_code', 'https://github.com/login/device?code=UC-1'],
+    ['hash-фрагмент', 'https://github.com/login/device?user_code=UC-1#evil'],
+    ['userinfo', 'https://u:p@github.com/login/device?user_code=UC-1'],
+    ['поддомен github.com', 'https://gist.github.com/login/device?user_code=UC-1'],
+  ])('verification_uri_complete %s → fail-closed DeviceFlowError', async (_name, badUri) => {
+    const { fetchImpl } = recordingFetch(() =>
+      jsonResponse({
+        device_code: 'dc-evil',
+        user_code: 'UC',
+        verification_uri: 'https://github.com/login/device',
+        verification_uri_complete: badUri,
+      }),
+    );
+
+    await expect(requestDeviceCode(config, OAUTH_SCOPE, fetchImpl)).rejects.toMatchObject({
+      oauthCode: 'device_flow_failed',
+      message: expect.stringContaining('verification_uri_complete'),
     });
   });
 });
@@ -363,7 +430,7 @@ describe('runDeviceFlow', () => {
   it('отказ пользователя на github.com доходит до UI как access_denied', async () => {
     const { fetchImpl } = recordingFetch((url) => {
       if (url === GITHUB_DEVICE_CODE_URL) {
-        return jsonResponse({ device_code: 'dc', user_code: 'UC', verification_uri: 'https://g/d', interval: 1 });
+        return jsonResponse({ device_code: 'dc', user_code: 'UC', verification_uri: 'https://github.com/login/device', interval: 1 });
       }
       return jsonResponse({ error: 'access_denied', error_description: 'denied by user' });
     });
@@ -380,7 +447,7 @@ describe('runDeviceFlow', () => {
   it('отмена поллинга возвращает код cancelled', async () => {
     const { fetchImpl } = recordingFetch((url) => {
       if (url === GITHUB_DEVICE_CODE_URL) {
-        return jsonResponse({ device_code: 'dc', user_code: 'UC', verification_uri: 'https://g/d', interval: 1 });
+        return jsonResponse({ device_code: 'dc', user_code: 'UC', verification_uri: 'https://github.com/login/device', interval: 1 });
       }
       return jsonResponse({ error: 'authorization_pending' });
     });
@@ -398,7 +465,7 @@ describe('runDeviceFlow', () => {
   it('провал профиля при живом токене — profile_failed', async () => {
     const { fetchImpl } = recordingFetch((url) => {
       if (url === GITHUB_DEVICE_CODE_URL) {
-        return jsonResponse({ device_code: 'dc', user_code: 'UC', verification_uri: 'https://g/d', interval: 1 });
+        return jsonResponse({ device_code: 'dc', user_code: 'UC', verification_uri: 'https://github.com/login/device', interval: 1 });
       }
       if (url === GITHUB_TOKEN_URL) {
         return jsonResponse({ access_token: 'tok-p', scope: '' });
@@ -415,7 +482,7 @@ describe('runDeviceFlow', () => {
   it('исключение в onDeviceCode не отменяет вход', async () => {
     const { fetchImpl } = recordingFetch((url) => {
       if (url === GITHUB_DEVICE_CODE_URL) {
-        return jsonResponse({ device_code: 'dc', user_code: 'UC', verification_uri: 'https://g/d', interval: 1 });
+        return jsonResponse({ device_code: 'dc', user_code: 'UC', verification_uri: 'https://github.com/login/device', interval: 1 });
       }
       if (url === GITHUB_TOKEN_URL) return jsonResponse({ access_token: 'tok', scope: '' });
       return jsonResponse({ id: 1, login: 'octo' });
