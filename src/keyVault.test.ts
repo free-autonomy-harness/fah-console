@@ -849,6 +849,71 @@ describe('таймаут apiRequest (fetchTimeout)', () => {
     expect(result.isAdmin).toBeNull();
   });
 
+  it('реализация fetch, отклоняющая DOMException AbortError на таймауте, всё равно даёт network-сбой с сообщением о таймауте', async () => {
+    const abortErrorFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new DOMException('The operation was aborted.', 'AbortError')));
+      })) as typeof fetch;
+    const state = await loadKeyVaultState(TOKEN, 'boss', { fetchImpl: abortErrorFetch, timeoutMs: 5 });
+    expect(state.ok).toBe(false);
+    if (state.ok) return;
+    expect(state.kind).toBe('network');
+    expect(state.message).toContain('5 мс');
+    expect(state.isAdmin).toBeNull();
+
+    const action = await performKeyAction(
+      TOKEN,
+      'boss',
+      { kind: 'add', slot: 1, value: 'super-secret-value-123' },
+      { fetchImpl: abortErrorFetch, timeoutMs: 5 },
+    );
+    expect(action.ok).toBe(false);
+    if (action.ok) return;
+    expect(action.kind).toBe('network');
+    expect(action.message).toContain('5 мс');
+    expect(action.steps).toEqual([]);
+  });
+
+  it('таймаут на чтении тела ответа: отклонение AbortError тоже даёт network-сбой с сообщением о таймауте', async () => {
+    const abortingBodyFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        text: () =>
+          new Promise<string>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+          }),
+      } as unknown as Response)) as typeof fetch;
+    const result = await loadKeyVaultState(TOKEN, 'boss', {
+      fetchImpl: abortingBodyFetch,
+      timeoutMs: 5,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('network');
+    expect(result.message).toContain('5 мс');
+  });
+
+  it('невалидный updated_at секрета из GitHub не попадает в snapshot (updatedAt=null)', async () => {
+    const first = keySlotSecretName(1);
+    const { fetchImpl } = routerFetch([
+      { match: `https://api.github.com/repos/${KEY_VAULT_REPO}`, exact: true, respond: () => repoResponse(true) },
+      {
+        match: '/actions/secrets',
+        method: 'GET',
+        respond: () => secretsListResponse([{ name: first, updated_at: 'not-a-date' }]),
+      },
+      {
+        match: `/actions/variables/${KEY_SLOTS_VARIABLE}`,
+        respond: () => jsonResponse({ name: KEY_SLOTS_VARIABLE, value: '1' }),
+      },
+    ]);
+    const result = await loadKeyVaultState(TOKEN, 'boss', { fetchImpl });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.snapshot.slots[0]?.updatedAt).toBeNull();
+  });
+
   it('таймаут в performKeyAction превращается в network-сбой без audit-шага', async () => {
     const result = await performKeyAction(
       TOKEN,

@@ -61,6 +61,17 @@ const dateFormatter = new Intl.DateTimeFormat('ru-RU', {
   timeStyle: 'short',
 });
 
+/**
+ * Время обновления для таблицы. Невалидный updated_at (битый ответ API)
+ * не должен ронять рендер RangeError из Intl.format — показываем «неизвестно».
+ */
+export function formatUpdatedAt(updatedAt: string | null): string {
+  if (updatedAt === null) return '—';
+  const date = new Date(updatedAt);
+  if (Number.isNaN(date.getTime())) return 'неизвестно';
+  return dateFormatter.format(date);
+}
+
 export function KeyVaultPanel({ session, onOperatorReauth }: KeyVaultPanelProps) {
   const [load, setLoad] = useState<LoadView>({ phase: 'loading' });
   const [nonce, setNonce] = useState(0);
@@ -183,8 +194,20 @@ export function KeyVaultPanel({ session, onOperatorReauth }: KeyVaultPanelProps)
   async function runAction(input: KeyActionInput): Promise<void> {
     setBusy(true);
     setResult({ phase: 'busy' });
-    const outcome = await performKeyAction(session.accessToken, session.login, input);
-    setBusy(false);
+    let outcome: Awaited<ReturnType<typeof performKeyAction>>;
+    try {
+      outcome = await performKeyAction(session.accessToken, session.login, input);
+    } catch (cause) {
+      // Исключение (например, отмена сигнала) не должно оставлять форму
+      // навсегда заблокированной: busy сбрасывается в finally.
+      setResult({
+        phase: 'error',
+        message: cause instanceof Error && cause.message !== '' ? cause.message : 'Действие не выполнено.',
+      });
+      return;
+    } finally {
+      setBusy(false);
+    }
     if (outcome.ok) {
       // Значение удаляется из DOM только после успешной записи; при сбое
       // без ухода со страницы форма и значение остаются для повторной попытки
@@ -207,8 +230,23 @@ export function KeyVaultPanel({ session, onOperatorReauth }: KeyVaultPanelProps)
   async function retryAudit(entry: KeyAuditEntry): Promise<void> {
     if (busy) return;
     setBusy(true);
-    const outcome = await createKeyAuditComment(session.accessToken, entry);
-    setBusy(false);
+    let outcome: Awaited<ReturnType<typeof createKeyAuditComment>>;
+    try {
+      outcome = await createKeyAuditComment(session.accessToken, entry);
+    } catch (cause) {
+      const message = cause instanceof Error && cause.message !== '' ? cause.message : 'Не удалось создать audit-комментарий.';
+      setResult((current) =>
+        current.phase === 'done'
+          ? {
+              phase: 'done',
+              result: { ...current.result, audit: { ok: false, message } },
+            }
+          : current,
+      );
+      return;
+    } finally {
+      setBusy(false);
+    }
     if (!outcome.ok) {
       setResult((current) =>
         current.phase === 'done'
@@ -557,7 +595,7 @@ function SlotRow({
           <span className="key-slot-source">{source === 'org' ? 'org' : 'repo'}</span>
         )}
       </td>
-      <td>{meta.updatedAt === null ? '—' : dateFormatter.format(new Date(meta.updatedAt))}</td>
+      <td>{formatUpdatedAt(meta.updatedAt)}</td>
       <td className="key-slot-actions">
         {source === 'org' ? (
           <span className="key-slot-hint">org-ключ: только отображение</span>
