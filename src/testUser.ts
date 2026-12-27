@@ -24,7 +24,15 @@
  * предупреждение. Запросы — только GET токеном текущей OAuth-сессии.
  */
 
-import { TEST_USER_DIARY_ISSUE_NUMBER, TEST_USER_REPO, TEST_USER_RUNS_LIMIT, TEST_USER_VERDICT_LIMIT } from './config';
+import {
+  CORE_REPO,
+  KEY_VAULT_REPO,
+  TEST_USER_DIARY_ISSUE_NUMBER,
+  TEST_USER_REPO,
+  TEST_USER_RUNS_LIMIT,
+  TEST_USER_VERDICT_LIMIT,
+} from './config';
+import { HARNESS_BOT_LOGIN } from './dashboard';
 import { getStatusMessage, loadWorkflowCatalog, mapWorkflowRun } from './runs';
 import type { RunRecord } from './runs';
 
@@ -179,42 +187,178 @@ function parseCount(value: string | undefined): number | null {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : null;
 }
 
-function httpsUrlOrNull(value: string | undefined): string | null {
-  if (value === undefined || value === '') return null;
+/**
+ * Репозитории, issue которых вердикт test-user вправе обогащать и на которые
+ * разрешено ходить с токеном сессии. Сводки пишет `work / test-user` в
+ * дневник fah-core (issue_repo = fah-core); allowlist — канон констант
+ * консоли, чужие repo (в т.ч. подставленные в `- Ишью:`) отклоняются.
+ */
+const ALLOWED_ISSUE_REPOS: readonly string[] = [
+  ...new Set([CORE_REPO, KEY_VAULT_REPO, TEST_USER_REPO]),
+];
+
+/** Разрешён ли owner/repo для чтения issue-комментариев (case-insensitive). */
+export function isAllowedIssueRepo(repo: string | null | undefined): repo is string {
+  if (typeof repo !== 'string') return false;
+  const normalized = repo.toLowerCase();
+  return ALLOWED_ISSUE_REPOS.some((allowed) => allowed.toLowerCase() === normalized);
+}
+
+/** Каноническое имя разрешённого repo или null. */
+function canonicalAllowedRepo(repo: string): string | null {
+  const normalized = repo.toLowerCase();
+  return ALLOWED_ISSUE_REPOS.find((allowed) => allowed.toLowerCase() === normalized) ?? null;
+}
+
+/**
+ * Строгая https-ссылка без userinfo и порта; null — небезопасно для `<a href>`
+ * (javascript:, data:, http:, чужие схемы отклоняются fail-closed).
+ */
+export function safeHttpsUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (trimmed === '') return null;
   try {
-    const url = new URL(value);
-    return url.protocol === 'https:' && url.username === '' && url.password === '' ? url.toString() : null;
+    const url = new URL(trimmed);
+    if (
+      url.protocol !== 'https:' ||
+      url.hostname === '' ||
+      url.username !== '' ||
+      url.password !== '' ||
+      url.port !== ''
+    ) {
+      return null;
+    }
+    return url.toString();
   } catch {
     return null;
   }
 }
 
-/** Разбор ссылки issue GitHub в {repo, number}; null — не похожа на issue-ссылку. */
-export function parseIssueRef(value: string | null): { repo: string; number: number } | null {
-  if (value === null) return null;
-  const match = /^https:\/\/github\.com\/([^/\s]+)\/([^/\s]+)\/issues\/(\d+)\/?(?:[?#].*)?$/.exec(value.trim());
-  if (match === null) return null;
-  const number = Number(match[3]);
-  return Number.isInteger(number) && number > 0 ? { repo: `${match[1]}/${match[2]}`, number } : null;
+/** Канонический URL issue разрешённого repo. */
+export function issueUrlFromRef(ref: { repo: string; number: number }): string {
+  return `https://github.com/${ref.repo}/issues/${ref.number}`;
 }
 
 /**
- * Маппер одного комментария дневника в сводку вердикта; null — нет маркера
- * или битые обязательные поля (дата/ссылка). Ссылка на комментарий
- * строится из repo/issue/id, только если html_url отсутствует.
+ * Разбор ссылки issue GitHub в {repo, number}; null — не похожа на issue-ссылку,
+ * не https/github.com, есть userinfo/порт/query/hash или repo не в allowlist.
+ */
+export function parseIssueRef(value: string | null): { repo: string; number: number } | null {
+  if (value === null) return null;
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    return null;
+  }
+  if (
+    url.protocol !== 'https:' ||
+    url.hostname !== 'github.com' ||
+    url.username !== '' ||
+    url.password !== '' ||
+    url.port !== '' ||
+    url.search !== '' ||
+    url.hash !== ''
+  ) {
+    return null;
+  }
+  const parts = url.pathname.split('/').filter(Boolean);
+  if (parts.length !== 4 || parts[2] !== 'issues') return null;
+  const repo = canonicalAllowedRepo(`${parts[0]}/${parts[1]}`);
+  if (repo === null) return null;
+  if (!/^[1-9]\d*$/.test(parts[3]!)) return null;
+  const number = Number(parts[3]);
+  return Number.isSafeInteger(number) && number > 0 ? { repo, number } : null;
+}
+
+const DIARY_ISSUE_PATH = `/${TEST_USER_REPO}/issues/${TEST_USER_DIARY_ISSUE_NUMBER}`;
+
+/**
+ * Строгий разбор ссылки комментария дневника:
+ * https://github.com/{TEST_USER_REPO}/issues/{TEST_USER_DIARY_ISSUE_NUMBER}#issuecomment-{id}
+ * без query/userinfo/порта; иначе null (fail-closed перед `<a href>`).
+ */
+export function parseDiaryCommentUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (
+    url.protocol !== 'https:' ||
+    url.hostname !== 'github.com' ||
+    url.username !== '' ||
+    url.password !== '' ||
+    url.port !== '' ||
+    url.pathname !== DIARY_ISSUE_PATH ||
+    url.search !== ''
+  ) {
+    return null;
+  }
+  const match = /^#issuecomment-([1-9]\d*)$/.exec(url.hash);
+  if (match === null) return null;
+  return `https://github.com/${TEST_USER_REPO}/issues/${TEST_USER_DIARY_ISSUE_NUMBER}#issuecomment-${match[1]}`;
+}
+
+/** Строгий разбор ссылки PR: https://github.com/{owner}/{repo}/pull/{N}, без query/hash. */
+export function parsePrLinkUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  let url: URL;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    return null;
+  }
+  if (
+    url.protocol !== 'https:' ||
+    url.hostname !== 'github.com' ||
+    url.username !== '' ||
+    url.password !== '' ||
+    url.port !== '' ||
+    url.search !== '' ||
+    url.hash !== ''
+  ) {
+    return null;
+  }
+  const parts = url.pathname.split('/').filter(Boolean);
+  if (parts.length !== 4 || parts[2] !== 'pull' || !/^[1-9]\d*$/.test(parts[3]!)) return null;
+  return `https://github.com/${parts[0]}/${parts[1]}/pull/${parts[3]}`;
+}
+
+/** Автор комментария — доверенный бот harness (сводки пишет только он). */
+function isTrustedTestUserComment(comment: Record<string, unknown>): boolean {
+  const author =
+    isRecord(comment.user) && typeof comment.user.login === 'string'
+      ? comment.user.login
+      : null;
+  return author === HARNESS_BOT_LOGIN;
+}
+
+/**
+ * Маппер одного комментария дневника в сводку вердикта; null — нет маркера,
+ * комментарий не от доверенного бота harness или битые обязательные поля
+ * (дата/ссылка). Ссылка на комментарий строится канонически из
+ * repo/issue/id; произвольный html_url (javascript:, чужой host) не попадает
+ * в запись и в `<a href>`.
  */
 export function mapDiaryVerdict(comment: unknown): TestUserVerdictEntry | null {
   if (!isRecord(comment) || typeof comment.body !== 'string') return null;
+  if (!isTrustedTestUserComment(comment)) return null;
   if (!comment.body.includes(TEST_USER_DIARY_MARKER)) return null;
   const createdAt = typeof comment.created_at === 'string' ? comment.created_at : '';
   if (!isValidDate(createdAt)) return null;
   const id = comment.id;
+  const validId = typeof id === 'number' && Number.isInteger(id) && id > 0;
+  const htmlUrl = parseDiaryCommentUrl(comment.html_url);
   const commentUrl =
-    typeof comment.html_url === 'string' && comment.html_url !== ''
-      ? comment.html_url
-      : typeof id === 'number' && Number.isInteger(id) && id > 0
-        ? `https://github.com/${TEST_USER_REPO}/issues/${TEST_USER_DIARY_ISSUE_NUMBER}#issuecomment-${id}`
-        : null;
+    htmlUrl ??
+    (validId
+      ? `https://github.com/${TEST_USER_REPO}/issues/${TEST_USER_DIARY_ISSUE_NUMBER}#issuecomment-${id}`
+      : null);
   if (commentUrl === null) return null;
 
   const fields = parseTestUserDiaryFields(comment.body);
@@ -227,8 +371,8 @@ export function mapDiaryVerdict(comment: unknown): TestUserVerdictEntry | null {
     dateLabel: fields.date?.trim() ? fields.date.trim() : null,
     mismatches: parseCount(fields.mismatches),
     tasks: parseCount(fields.tasks),
-    liveUrl: httpsUrlOrNull(fields.liveUrl),
-    issueUrl: issueRef !== null ? fields.issueUrl!.trim() : httpsUrlOrNull(fields.issueUrl),
+    liveUrl: safeHttpsUrl(fields.liveUrl),
+    issueUrl: issueRef !== null ? issueUrlFromRef(issueRef) : null,
     issueRepo: issueRef?.repo ?? null,
     issueNumber: issueRef?.number ?? null,
     commentUrl,
@@ -286,17 +430,12 @@ export function extractPrLinks(body: string): TestUserPrLink[] {
   const links: TestUserPrLink[] = [];
   const seen = new Set<string>();
   for (const match of body.matchAll(PR_URL_PATTERN)) {
-    const url = match[0];
-    if (seen.has(url)) continue;
-    try {
-      const parsed = new URL(url);
-      const parts = parsed.pathname.split('/').filter(Boolean);
-      if (parts.length !== 4 || parts[2] !== 'pull' || !/^\d+$/.test(parts[3]!)) continue;
-      seen.add(url);
-      links.push({ url, number: Number(parts[3]) });
-    } catch {
-      continue;
-    }
+    const url = parsePrLinkUrl(match[0]);
+    if (url === null || seen.has(url)) continue;
+    const parts = new URL(url).pathname.split('/').filter(Boolean);
+    if (parts.length !== 4 || parts[2] !== 'pull' || !/^[1-9]\d*$/.test(parts[3]!)) continue;
+    seen.add(url);
+    links.push({ url, number: Number(parts[3]) });
     if (links.length >= 3) break;
   }
   return links;
@@ -439,6 +578,10 @@ async function enrichVerdicts(
   const byIssue = new Map<string, TestUserVerdictEntry[]>();
   for (const entry of verdicts) {
     if (entry.issueRepo === null || entry.issueNumber === null) continue;
+    // Defense-in-depth: даже запись, собранная вручную, не отправит токен на
+    // repo вне allowlist — fail-closed без сетевого запроса.
+    if (!isAllowedIssueRepo(entry.issueRepo)) continue;
+    if (!Number.isInteger(entry.issueNumber) || entry.issueNumber <= 0) continue;
     const key = `${entry.issueRepo}#${entry.issueNumber}`;
     byIssue.set(key, [...(byIssue.get(key) ?? []), entry]);
   }
@@ -450,7 +593,12 @@ async function enrichVerdicts(
       const comments = await fetchAllComments(accessToken, repo, Number(numberText), ISSUE_MAX_PAGES, fetchImpl, signal);
       let latestBody: string | null = null;
       for (const comment of comments) {
-        if (isRecord(comment) && typeof comment.body === 'string' && comment.body.includes(TEST_USER_VERDICT_COMMENT_MARKER)) {
+        if (
+          isRecord(comment) &&
+          isTrustedTestUserComment(comment) &&
+          typeof comment.body === 'string' &&
+          comment.body.includes(TEST_USER_VERDICT_COMMENT_MARKER)
+        ) {
           latestBody = comment.body;
         }
       }
@@ -527,6 +675,11 @@ async function fetchAllComments(
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
 ): Promise<unknown[]> {
+  // Fail-closed до любого fetch с Authorization: только allowlist repo и
+  // положительный целый номер issue.
+  if (!isAllowedIssueRepo(repo) || !Number.isInteger(issueNumber) || issueNumber <= 0) {
+    throw new Error('Запрос к неразрешённому репозиторию отклонён.');
+  }
   const fetchPage = async (page: number): Promise<{ items: unknown[]; link: string | null }> => {
     const { payload, link } = await requestJsonWithLink(
       `${GITHUB_API_URL}/repos/${repo}/issues/${issueNumber}/comments?per_page=${COMMENTS_PAGE_SIZE}&page=${page}`,
