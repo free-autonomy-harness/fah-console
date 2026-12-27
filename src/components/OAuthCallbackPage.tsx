@@ -57,6 +57,19 @@ export function OAuthCallbackPage({ config, onSuccess }: OAuthCallbackPageProps)
           return;
         }
         setError(result.error);
+      })
+      .catch((cause: unknown) => {
+        // Внешняя отмена (unmount) пробрасывается из runWebFlowCallback как
+        // AbortError — это тихий возврат, а не ошибка входа.
+        if (!active.current || controller.signal.aborted) return;
+        if (cause instanceof Error && cause.name === 'AbortError') return;
+        setError({
+          code: 'token_exchange_failed',
+          message:
+            cause instanceof Error && cause.message !== ''
+              ? cause.message
+              : 'Обмен code на токен не удался.',
+        });
       });
     }
     return () => {

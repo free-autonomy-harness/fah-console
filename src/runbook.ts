@@ -1,3 +1,4 @@
+import { DEFAULT_FETCH_TIMEOUT_MS, fetchSignal, isTimeoutAbort } from './auth/fetchTimeout';
 import {
   KEY_VAULT_REPO,
   RUNBOOK_PATH_CANDIDATES,
@@ -34,6 +35,8 @@ export interface RunbookLoadResult {
 export interface RunbookOptions {
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
+  /** Таймаут одного запроса, мс (по умолчанию DEFAULT_FETCH_TIMEOUT_MS). */
+  timeoutMs?: number;
 }
 
 class RunbookRequestError extends Error {
@@ -275,10 +278,13 @@ export async function loadRunbook(
 ): Promise<RunbookLoadResult> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const signal = options.signal;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
   const errors: string[] = [];
   for (const path of RUNBOOK_PATH_CANDIDATES) {
     const url = `${GITHUB_API_URL}/repos/${RUNBOOK_REPO}/contents/${path}`;
+    const combined = fetchSignal(signal, timeoutMs);
     let response: Response;
+    let markdown: string;
     try {
       signal?.throwIfAborted();
       response = await fetchImpl(url, {
@@ -288,24 +294,29 @@ export async function loadRunbook(
           Accept: 'application/vnd.github.raw+json',
           'X-GitHub-Api-Version': '2022-11-28',
         },
-        signal,
+        signal: combined.signal,
       });
-    } catch (cause) {
-      if (signal?.aborted || (cause instanceof Error && cause.name === 'AbortError')) throw cause;
-      throw new RunbookRequestError('GitHub API недоступен. Проверьте соединение и обновите страницу.');
-    }
-    if (response.status === 404) {
-      errors.push(`${path}: 404`);
-      continue;
-    }
-    if (!response.ok) {
-      throw new RunbookRequestError(runbookStatusMessage(response.status));
-    }
-    let markdown: string;
-    try {
+      if (response.status === 404) {
+        errors.push(`${path}: 404`);
+        continue;
+      }
+      if (!response.ok) {
+        throw new RunbookRequestError(runbookStatusMessage(response.status));
+      }
+      // Тело читается под тем же таймаутом: зависший ответ тоже отменяется.
       markdown = await response.text();
-    } catch {
-      throw new RunbookRequestError('Не удалось прочитать текст runbook из ответа GitHub.');
+    } catch (cause) {
+      if (signal?.aborted) throw cause;
+      if (isTimeoutAbort(combined.signal)) {
+        throw new RunbookRequestError(
+          `GitHub API не ответил за ${timeoutMs} мс при чтении runbook. Проверьте соединение и обновите страницу.`,
+        );
+      }
+      if (cause instanceof RunbookRequestError) throw cause;
+      if (cause instanceof Error && cause.name === 'AbortError') throw cause;
+      throw new RunbookRequestError('GitHub API недоступен. Проверьте соединение и обновите страницу.');
+    } finally {
+      combined.cleanup();
     }
     if (markdown.trim() === '') {
       errors.push(`${path}: пустой файл`);
@@ -350,6 +361,7 @@ export async function loadRunbookViewerContext(
 ): Promise<RunbookViewerContext> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const signal = options.signal;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
   const headers = {
     Authorization: `Bearer ${accessToken}`,
     Accept: 'application/vnd.github+json',
@@ -357,24 +369,26 @@ export async function loadRunbookViewerContext(
   };
 
   let repoResponse: Response;
+  let repo: unknown;
+  const repoCombined = fetchSignal(signal, timeoutMs);
   try {
     signal?.throwIfAborted();
     repoResponse = await fetchImpl(`${GITHUB_API_URL}/repos/${KEY_VAULT_REPO}`, {
       method: 'GET',
       headers,
-      signal,
+      signal: repoCombined.signal,
     });
+    if (repoResponse.ok) repo = await repoResponse.json();
   } catch (cause) {
-    if (signal?.aborted || (cause instanceof Error && cause.name === 'AbortError')) throw cause;
+    if (signal?.aborted) throw cause;
+    if (isTimeoutAbort(repoCombined.signal)) return { isAdmin: null, secretNames: null };
+    if (cause instanceof Error && cause.name === 'AbortError') throw cause;
     return { isAdmin: null, secretNames: null };
+  } finally {
+    repoCombined.cleanup();
   }
   if (!repoResponse.ok) return { isAdmin: null, secretNames: null };
-  let repo: unknown;
-  try {
-    repo = await repoResponse.json();
-  } catch {
-    return { isAdmin: null, secretNames: null };
-  }
+  if (repo === undefined) return { isAdmin: null, secretNames: null };
   const permissions =
     typeof repo === 'object' && repo !== null ? (repo as Record<string, unknown>).permissions : null;
   const isAdmin =
@@ -384,11 +398,12 @@ export async function loadRunbookViewerContext(
   if (!isAdmin) return { isAdmin: false, secretNames: null };
 
   // Только чтение списка имён секретов; значения GitHub не отдаёт никогда.
+  const secretsCombined = fetchSignal(signal, timeoutMs);
   try {
     signal?.throwIfAborted();
     const secretsResponse = await fetchImpl(
       `${GITHUB_API_URL}/repos/${KEY_VAULT_REPO}/actions/secrets?per_page=100`,
-      { method: 'GET', headers, signal },
+      { method: 'GET', headers, signal: secretsCombined.signal },
     );
     if (!secretsResponse.ok) return { isAdmin: true, secretNames: null };
     const payload: unknown = await secretsResponse.json();
@@ -405,7 +420,11 @@ export async function loadRunbookViewerContext(
     }
     return { isAdmin: true, secretNames: names };
   } catch (cause) {
-    if (signal?.aborted || (cause instanceof Error && cause.name === 'AbortError')) throw cause;
+    if (signal?.aborted) throw cause;
+    if (isTimeoutAbort(secretsCombined.signal)) return { isAdmin: true, secretNames: null };
+    if (cause instanceof Error && cause.name === 'AbortError') throw cause;
     return { isAdmin: true, secretNames: null };
+  } finally {
+    secretsCombined.cleanup();
   }
 }
