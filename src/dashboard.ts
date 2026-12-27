@@ -1,3 +1,5 @@
+import { REPO_SLUG_PATTERN } from './repoSlug';
+
 /**
  * Сайт хроники FAH по умолчанию: используется, когда target-манифест не
  * задаёт собственный `chronicle_url`. Репозиторий хроники переименован в
@@ -89,7 +91,7 @@ export function parseTargetManifest(source: string, expectedAlias?: string): Tar
     throw new Error(`target alias does not match ${expectedAlias}`);
   }
   const repo = requiredValue(values, 'repo');
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) {
+  if (!REPO_SLUG_PATTERN.test(repo)) {
     throw new Error('target repo must have owner/name form');
   }
   const name = optionalValue(values, 'name') ?? alias;
@@ -265,9 +267,11 @@ function issueLabels(payload: unknown): Set<string> {
 }
 
 /**
- * Валидация html_url из ответа GitHub: только https://github.com без userinfo,
- * ровно /{owner}/{repo}/issues/{number}, номер совпадает. Общий фильтр для
- * любого issue-URL, попадающего в <a href> (defense-in-depth от подмены тела).
+ * Валидация html_url из ответа GitHub: только https://github.com без userinfo
+ * и без нестандартного порта (после #60 hostname проверялся без port, и
+ * `https://github.com:8443/...` проходил — как isDeviceVerificationUrl), ровно
+ * /{owner}/{repo}/issues/{number}, номер совпадает. Общий фильтр для любого
+ * issue-URL, попадающего в <a href> (defense-in-depth от подмены тела).
  */
 export function parseIssueUrl(value: unknown, number: number): string | null {
   if (typeof value !== 'string') return null;
@@ -277,6 +281,7 @@ export function parseIssueUrl(value: unknown, number: number): string | null {
     if (
       url.protocol !== 'https:' ||
       url.hostname !== 'github.com' ||
+      url.port !== '' ||
       url.username !== '' ||
       url.password !== '' ||
       path.length !== 4 ||

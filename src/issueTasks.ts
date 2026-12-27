@@ -2,6 +2,7 @@ import type { AccessPolicy } from './access';
 import { requireCapability } from './access';
 import { CORE_REPO } from './config';
 import { parseIssueUrl } from './dashboard';
+import { REPO_SLUG_PATTERN } from './repoSlug';
 
 /**
  * Создание issue в target-репозитории (C-4, fah-core#289 PR2).
@@ -27,15 +28,8 @@ export const MAX_ISSUE_LABELS = 20;
 /** Префикс target-лейбла, по которому triage харнеса маршрутизирует issue. */
 export const TARGET_LABEL_PREFIX = 'target:';
 
-/**
- * owner/name: владелец из букв/цифр и внутренних дефисов (без ведущего и
- * хвостового `-`), имя репозитория начинается с буквы/цифры и дальше допускает
- * точку, подчёркивание и дефис. Так отсекаются dot-сегменты (`owner/..`,
- * `owner/.`), которые URL нормализует и POST ушёл бы в другой путь, а также
- * пробелы, URL и лишние сегменты: строка попадает прямо в путь GitHub API.
- */
-export const REPO_SLUG_PATTERN =
-  /^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
+/** Реэкспорт общего строгого slug-валидатора (см. repoSlug.ts). */
+export { REPO_SLUG_PATTERN };
 
 export interface IssueTargetOption {
   alias: string;

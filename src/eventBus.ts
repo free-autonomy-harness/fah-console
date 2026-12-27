@@ -1,3 +1,4 @@
+import { REPO_SLUG_PATTERN } from './repoSlug';
 import {
   EVENT_BUS_BASE_URL_CANDIDATES,
   EVENT_FEED_FILE,
@@ -335,8 +336,9 @@ function optionalHttpsUrl(value: unknown): string | null {
 function repoUrl(value: unknown): string | null {
   const raw = optionalNonEmptyString(value);
   if (raw === null) return null;
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(raw.trim())) return null;
-  return `https://github.com/${raw.trim()}`;
+  const slug = raw.trim();
+  if (!REPO_SLUG_PATTERN.test(slug)) return null;
+  return `https://github.com/${slug}`;
 }
 
 /** https-ссылка — как есть; путь в модуле-репозитории — ссылка на blob HEAD. */
@@ -346,7 +348,7 @@ function fileUrl(value: unknown, repo: unknown): string | null {
   const raw = optionalNonEmptyString(value);
   const repoSlug = optionalNonEmptyString(repo);
   if (raw === null || repoSlug === null) return null;
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoSlug.trim())) return null;
+  if (!REPO_SLUG_PATTERN.test(repoSlug.trim())) return null;
   if (raw.includes('://') || raw.startsWith('/')) return null;
   return `https://github.com/${repoSlug.trim()}/blob/HEAD/${raw
     .split('/')

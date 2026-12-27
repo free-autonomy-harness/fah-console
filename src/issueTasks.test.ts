@@ -88,6 +88,8 @@ describe('REPO_SLUG_PATTERN', () => {
     'owner/..',
     'owner/.',
     'owner/../repo',
+    '../..',
+    './..',
     // ведущий/хвостовой дефис owner и ведущие служебные символы repo
     'owner-/repo',
     '-owner/repo',

@@ -6,6 +6,7 @@ import {
   issueCommentCount,
   latestCompletedTasks,
   mapIssuesForProject,
+  parseIssueUrl,
   parseTargetManifest,
   repositoryUrl,
   taskState,
@@ -90,11 +91,41 @@ describe('target manifest mapping', () => {
     ['missing repo', 'alias: fain'],
     ['alias mismatch', 'alias: core\nrepo: owner/repo'],
     ['invalid repo', 'alias: fain\nrepo: https://github.com/owner/repo'],
+    ['dot-segment repo', 'alias: fain\nrepo: ../..'],
+    ['dot-segment repo name', 'alias: fain\nrepo: owner/..'],
+    ['trailing-dash owner', 'alias: fain\nrepo: owner-/repo'],
     ['invalid URL', 'alias: fain\nrepo: owner/repo\ndeployment:\n  url: javascript:alert(1)'],
     ['broken YAML', 'alias: "fain\nrepo: owner/repo'],
     ['inline object', 'alias: fain\nrepo: owner/repo\ndeployment: {url: https://example.test}'],
   ])('отклоняет malformed manifest: %s', (_name, source) => {
     expect(() => parseTargetManifest(source, 'fain')).toThrow();
+  });
+});
+
+describe('parseIssueUrl', () => {
+  it('принимает канонический https://github.com/owner/repo/issues/N', () => {
+    expect(
+      parseIssueUrl('https://github.com/free-autonomy-harness/fah-core/issues/5', 5),
+    ).toBe('https://github.com/free-autonomy-harness/fah-core/issues/5');
+  });
+
+  it('отклоняет нестандартный порт 8443', () => {
+    expect(
+      parseIssueUrl('https://github.com:8443/free-autonomy-harness/fah-core/issues/5', 5),
+    ).toBeNull();
+  });
+
+  it.each([
+    'http://github.com/free-autonomy-harness/fah-core/issues/5',
+    'https://user:pass@github.com/free-autonomy-harness/fah-core/issues/5',
+    'https://github.com.evil.test/free-autonomy-harness/fah-core/issues/5',
+    'https://github.com/free-autonomy-harness/fah-core/pull/5',
+    'https://github.com/free-autonomy-harness/fah-core/issues/6',
+    'javascript:alert(1)',
+    null,
+    42,
+  ])('отклоняет %j', (value) => {
+    expect(parseIssueUrl(value, 5)).toBeNull();
   });
 });
 
