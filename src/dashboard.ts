@@ -301,6 +301,18 @@ export const HARNESS_BOT_LOGIN = 'free-autonomy-harness-bot[bot]';
 
 export const HARNESS_STATE_MARKER = '<!-- harness-state v1 -->';
 
+/**
+ * Единый trust-предикат для комментария харнеса. Комментарий бота harness
+ * доверенный; комментарий с известным чужим автором — нет, даже если в теле
+ * есть `<!-- harness-state v1 -->` (маркер не является аутентификацией).
+ * Если author отсутствует (user/login нет) — сохраняем прежнее поведение
+ * ради обратной совместимости: state-комментарием считается только тело
+ * с маркером, PR-ссылка принимается как раньше.
+ */
+function isTrustedHarnessComment(author: string | null): boolean {
+  return author === HARNESS_BOT_LOGIN || author === null;
+}
+
 /** Извлекает итог и PR из state/progress-комментариев harness. */
 export function extractTaskDetails(payload: unknown): TaskDetails {
   if (!Array.isArray(payload)) throw new Error('GitHub comments response must be an array');
@@ -315,6 +327,7 @@ export function extractTaskDetails(payload: unknown): TaskDetails {
       isRecord(comment.user) && typeof comment.user.login === 'string'
         ? comment.user.login
         : null;
+    if (!isTrustedHarnessComment(author)) continue;
     for (const match of body.matchAll(PR_URL_PATTERN)) {
       const parsed = parsePrUrl(match[0]);
       if (parsed !== null) {
@@ -334,15 +347,17 @@ const PR_URL_PATTERN =
 /**
  * Итог задачи harness пишет в state-комментарий: `<!-- harness-state v1 -->`
  * с JSON-блоком (`summary`) либо строкой `Сделано: ...` (см. scripts/common.py
- * fah-core). Строка «Сделано:» принимается только от state-комментария:
- * с маркером или от бота harness — обычный комментарий пользователя с такой
- * строкой не подменяет итог. Поздние комментарии перезаписывают ранние.
+ * fah-core). Доверенный state-комментарий — от бота harness; при отсутствии
+ * автора (legacy-фикстуры/ответ без user) — только с маркером, как раньше.
+ * Обычный комментарий пользователя с маркером или строкой «Сделано:» не
+ * подменяет итог. Поздние комментарии перезаписывают ранние.
  */
 function stateCommentSummary(body: string, author: string | null): string | null {
+  const trusted =
+    author === HARNESS_BOT_LOGIN || (author === null && body.includes(HARNESS_STATE_MARKER));
+  if (!trusted) return null;
   const fromJson = stateJsonSummary(body);
   if (fromJson !== null) return fromJson;
-  const trusted = body.includes(HARNESS_STATE_MARKER) || author === HARNESS_BOT_LOGIN;
-  if (!trusted) return null;
   for (const rawLine of body.split(/\r?\n/)) {
     const match = /^Сделано:\s*(.+)$/.exec(rawLine.trim());
     if (match !== null) {
