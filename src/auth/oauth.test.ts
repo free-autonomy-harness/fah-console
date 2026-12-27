@@ -529,7 +529,65 @@ describe('runDeviceFlow', () => {
 
     await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
   });
-});
+
+
+  it('внешняя отмена во время runDeviceFlow пробрасывает AbortError, а не OAuth-ошибку', async () => {
+    const controller = new AbortController();
+    const hangingFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      })) as typeof fetch;
+    const promise = runDeviceFlow(config, {
+      fetchImpl: hangingFetch,
+      sleep: async () => undefined,
+      signal: controller.signal,
+    });
+    controller.abort(new DOMException('aborted by unmount', 'AbortError'));
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('отмена во время sleep поллинга просыпается сразу и пробрасывает AbortError', async () => {
+    const controller = new AbortController();
+    const { fetchImpl } = recordingFetch((url) => {
+      if (url === GITHUB_DEVICE_CODE_URL) {
+        return jsonResponse({ device_code: 'dc', user_code: 'UC', verification_uri: 'https://github.com/login/device', interval: 1 });
+      }
+      return jsonResponse({ error: 'authorization_pending' });
+    });
+    let releaseSleep!: () => void;
+    const slowSleep = (): Promise<void> =>
+      new Promise((resolve) => {
+        releaseSleep = resolve;
+      });
+    const promise = runDeviceFlow(config, {
+      fetchImpl,
+      sleep: slowSleep,
+      signal: controller.signal,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    controller.abort(new DOMException('aborted by unmount', 'AbortError'));
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
+    releaseSleep();
+  });
+
+  it('отмена после onDeviceCode не даёт cancelled-ошибку, а пробрасывает AbortError', async () => {
+    const controller = new AbortController();
+    const { fetchImpl, requests } = recordingFetch((url) => {
+      if (url === GITHUB_DEVICE_CODE_URL) {
+        return jsonResponse({ device_code: 'dc', user_code: 'UC', verification_uri: 'https://github.com/login/device', interval: 1 });
+      }
+      return jsonResponse({ error: 'authorization_pending' });
+    });
+    const promise = runDeviceFlow(config, {
+      fetchImpl,
+      sleep: async () => undefined,
+      signal: controller.signal,
+      isCancelled: () => controller.signal.aborted,
+    });
+    controller.abort(new DOMException('aborted by unmount', 'AbortError'));
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
+    expect(requests.length).toBeGreaterThanOrEqual(1);
+  });});
 
 describe('CORS-сообщение Device Flow', () => {
   it('сетевой сбой device/code честно объясняется CORS-блокировкой браузера', async () => {

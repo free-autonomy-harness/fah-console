@@ -35,25 +35,41 @@ export function DeviceCodePage({ config, scope, onSuccess, onCancel }: DeviceCod
   const copiedTimer = useRef<number | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
+    const controller = new AbortController();
+    let active = true;
     void runDeviceFlow(config, {
       scope,
+      signal: controller.signal,
       onDeviceCode: (info) => {
-        if (cancelled) return;
+        if (!active || controller.signal.aborted) return;
         setDevice(info);
         setWaiting(true);
       },
-      isCancelled: () => cancelled,
-    }).then((result) => {
-      if (cancelled) return;
-      if (result.ok) {
-        onSuccess(result.session);
-        return;
-      }
-      setError(result.error);
-    });
+      isCancelled: () => !active || controller.signal.aborted,
+    })
+      .then((result) => {
+        if (!active || controller.signal.aborted) return;
+        if (result.ok) {
+          onSuccess(result.session);
+          return;
+        }
+        setError(result.error);
+      })
+      .catch((cause: unknown) => {
+        // Отмена при unmount — тихий возврат, а не ошибка входа.
+        if (!active || controller.signal.aborted) return;
+        if (cause instanceof Error && cause.name === 'AbortError') return;
+        setError({
+          code: 'device_flow_failed',
+          message:
+            cause instanceof Error && cause.message !== ''
+              ? cause.message
+              : 'Не удалось выполнить вход через Device Flow.',
+        });
+      });
     return () => {
-      cancelled = true;
+      active = false;
+      controller.abort();
     };
   }, [config, scope, onSuccess]);
 

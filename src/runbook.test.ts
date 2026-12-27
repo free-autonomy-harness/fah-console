@@ -215,6 +215,55 @@ describe('loadRunbook', () => {
   });
 });
 
+describe('loadRunbook / loadRunbookViewerContext: таймаут и отмена', () => {
+  it('зависший fetch в loadRunbook отменяется таймаутом и даёт RunbookRequestError', async () => {
+    const hangingFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      })) as typeof fetch;
+    await expect(loadRunbook('token', { fetchImpl: hangingFetch, timeoutMs: 5 })).rejects.toThrow(
+      /не ответил за 5 мс/,
+    );
+  });
+
+  it('внешний AbortSignal отменяет loadRunbook (AbortError пробрасывается как есть)', async () => {
+    const controller = new AbortController();
+    const hangingFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      })) as typeof fetch;
+    const promise = loadRunbook('token', { fetchImpl: hangingFetch, signal: controller.signal });
+    controller.abort(new DOMException('aborted by unmount', 'AbortError'));
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('зависший fetch в loadRunbookViewerContext отменяется таймаутом → контекст неизвестен, без зависания', async () => {
+    const hangingFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      })) as typeof fetch;
+    const context = await loadRunbookViewerContext('token', {
+      fetchImpl: hangingFetch,
+      timeoutMs: 5,
+    });
+    expect(context).toEqual({ isAdmin: null, secretNames: null });
+  });
+
+  it('внешний AbortSignal пробрасывается из loadRunbookViewerContext как AbortError', async () => {
+    const controller = new AbortController();
+    const hangingFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      })) as typeof fetch;
+    const promise = loadRunbookViewerContext('token', {
+      fetchImpl: hangingFetch,
+      signal: controller.signal,
+    });
+    controller.abort(new DOMException('aborted by unmount', 'AbortError'));
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
+  });
+});
+
 describe('loadRunbookViewerContext', () => {
   it('admin fah-core: ровно два запроса к key vault и ноль к fah-docs', async () => {
     const requested: string[] = [];

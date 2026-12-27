@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { CORE_REPO } from '../config';
 import {
   fetchCreateRepoStatus,
   isTerminalPhase,
@@ -6,6 +7,7 @@ import {
   type CreateRepoPhase,
   type CreateRepoStatus,
 } from '../createRepoStatus';
+import { parseIssueUrl } from '../dashboard';
 
 interface CreateRepoStatusPanelProps {
   accessToken: string;
@@ -43,6 +45,8 @@ export function CreateRepoStatusPanel({
   const attempt = useRef(0);
   const phaseRef = useRef<CreateRepoPhase | null>(null);
   const timer = useRef<number | null>(null);
+  const controllerRef = useRef<AbortController | null>(null);
+  const inFlightController = useRef<AbortController | null>(null);
 
   const clearTimer = (): void => {
     if (timer.current !== null) {
@@ -63,22 +67,49 @@ export function CreateRepoStatusPanel({
   }, []);
 
   const refresh = useCallback(async (): Promise<void> => {
+    const controller = controllerRef.current;
+    if (controller === null || controller.signal.aborted) return;
     if (inFlight.current) return;
     inFlight.current = true;
+    inFlightController.current = controller;
     setState((current) => ({ ...current, loading: true }));
     try {
-      const result = await fetchCreateRepoStatus(accessToken, issueNumber, repositoryName);
+      const result = await fetchCreateRepoStatus(accessToken, issueNumber, repositoryName, {
+        signal: controller.signal,
+      });
+      if (!mounted.current || controller.signal.aborted) return;
+      const nextPhase = result.ok ? result.status.phase : phaseRef.current;
+      // Смена фазы сбрасывает backoff: новый этап цепочки опрашивается с базовой паузы.
+      if (nextPhase !== phaseRef.current) attempt.current = 0;
+      phaseRef.current = nextPhase;
+      setState((current) =>
+        result.ok
+          ? { status: result.status, error: null, loading: false }
+          : { status: current.status, error: result.message, loading: false },
+      );
+    } catch (cause) {
+      // Отмена при unmount (или смене issue): тихий возврат, без ошибки в UI.
+      if (controller.signal.aborted || (cause instanceof Error && cause.name === 'AbortError')) {
+        return;
+      }
       if (mounted.current) {
-        phaseRef.current = result.ok ? result.status.phase : phaseRef.current;
-        setState((current) =>
-          result.ok
-            ? { status: result.status, error: null, loading: false }
-            : { status: current.status, error: result.message, loading: false },
-        );
+        setState((current) => ({
+          ...current,
+          error:
+            cause instanceof Error && cause.message !== ''
+              ? cause.message
+              : 'Не удалось получить статус создания репозитория.',
+          loading: false,
+        }));
       }
     } finally {
-      inFlight.current = false;
-      if (mounted.current) scheduleNext();
+      if (inFlightController.current === controller) {
+        inFlightController.current = null;
+        inFlight.current = false;
+      }
+      if (mounted.current && controllerRef.current === controller && !controller.signal.aborted) {
+        scheduleNext();
+      }
     }
   }, [accessToken, issueNumber, repositoryName, scheduleNext]);
 
@@ -114,12 +145,25 @@ export function CreateRepoStatusPanel({
 
   useEffect(() => {
     mounted.current = true;
+    const controller = new AbortController();
+    controllerRef.current = controller;
     void refresh();
     return () => {
       mounted.current = false;
       clearTimer();
+      controller.abort();
+      if (inFlightController.current === controller) {
+        inFlightController.current = null;
+        inFlight.current = false;
+      }
+      if (controllerRef.current === controller) controllerRef.current = null;
     };
   }, [refresh]);
+
+  // Fallback-ссылка на issue тоже идёт в <a href>: принимаем только настоящий
+  // issue-URL этого номера на github.com, иначе — канонический адрес fah-core.
+  const fallbackIssueUrl =
+    parseIssueUrl(issueUrl, issueNumber) ?? `https://github.com/${CORE_REPO}/issues/${issueNumber}`;
 
   const status = state.status;
 
@@ -222,7 +266,7 @@ export function CreateRepoStatusPanel({
       )}
 
       <p className="repository-status-note">
-        Источник статуса — issue <a href={status?.issueUrl ?? issueUrl} target="_blank" rel="noreferrer">#{issueNumber}</a> и
+        Источник статуса — issue <a href={status?.issueUrl ?? fallbackIssueUrl} target="_blank" rel="noreferrer">#{issueNumber}</a> и
         его state-комментарии (harness-state v1). Консоль ничего не создаёт напрямую.
       </p>
     </div>

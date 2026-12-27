@@ -113,6 +113,41 @@ function defaultSleep(ms: number): Promise<void> {
   });
 }
 
+/** Причина отмены внешнего AbortSignal (AbortError по умолчанию). */
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
+}
+
+/**
+ * Ждёт sleep, но немедленно просыпается с ошибкой отмены, если внешний
+ * AbortSignal сработал во время паузы: размонтирование экрана не должно
+ * держать поллинг до конца интервала.
+ */
+function sleepWithSignal(
+  sleep: (ms: number) => Promise<void>,
+  ms: number,
+  signal: AbortSignal | undefined,
+): Promise<void> {
+  if (signal === undefined) return sleep(ms);
+  if (signal.aborted) return Promise.reject(abortReason(signal));
+  return new Promise((resolve, reject) => {
+    const onAbort = (): void => {
+      reject(abortReason(signal));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    sleep(ms).then(
+      () => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      },
+      (cause: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(cause);
+      },
+    );
+  });
+}
+
 function asMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
@@ -153,6 +188,7 @@ export async function requestDeviceCode(
   let response: Response;
   let text: string;
   try {
+    options.signal?.throwIfAborted();
     response = await fetchImpl(GITHUB_DEVICE_CODE_URL, {
       method: 'POST',
       headers: { Accept: 'application/json' },
@@ -281,12 +317,14 @@ export async function pollForAccessToken(
   let intervalMs = Math.max(device.intervalSeconds, 1) * 1000;
 
   while (true) {
+    if (options.signal?.aborted) throw abortReason(options.signal);
     if (options.isCancelled?.() === true) return null;
     const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
     const combined = fetchSignal(options.signal, timeoutMs);
     let response: Response;
     let text: string;
     try {
+      options.signal?.throwIfAborted();
       response = await fetchImpl(GITHUB_TOKEN_URL, {
         method: 'POST',
         headers: { Accept: 'application/json' },
@@ -359,7 +397,7 @@ export async function pollForAccessToken(
         'Код устройства истёк до подтверждения: начните вход заново.',
       );
     }
-    await sleep(intervalMs);
+    await sleepWithSignal(sleep, intervalMs, options.signal);
   }
 }
 
@@ -373,6 +411,7 @@ export async function fetchGitHubProfile(
   const combined = fetchSignal(options.signal, timeoutMs);
   let json: Record<string, unknown>;
   try {
+    options.signal?.throwIfAborted();
     const response = await fetchImpl(GITHUB_USER_API_URL, {
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -439,6 +478,8 @@ export async function runDeviceFlow(
       timeoutMs,
     });
   } catch (cause) {
+    // Внешняя отмена (unmount): пробрасываем AbortError, а не OAuth-ошибку.
+    if (signal?.aborted) throw cause;
     if (cause instanceof DeviceFlowError) return fail(cause.oauthCode, cause.message);
     return fail('device_flow_failed', `Не удалось запросить код устройства: ${asMessage(cause)}`);
   }
@@ -458,6 +499,7 @@ export async function runDeviceFlow(
       timeoutMs,
     });
   } catch (cause) {
+    if (signal?.aborted) throw cause;
     if (cause instanceof DeviceFlowError) return fail(cause.oauthCode, cause.message);
     return fail('device_flow_failed', `Опрос access token не удался: ${asMessage(cause)}`);
   }
@@ -477,6 +519,7 @@ export async function runDeviceFlow(
     };
     return { ok: true, session };
   } catch (cause) {
+    if (signal?.aborted) throw cause;
     return fail('profile_failed', `Не удалось получить профиль GitHub: ${asMessage(cause)}`);
   }
 }

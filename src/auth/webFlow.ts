@@ -272,6 +272,7 @@ export async function exchangeCodeForToken(
   let response: Response;
   let text: string;
   try {
+    options.signal?.throwIfAborted();
     response = await fetchImpl(target.toString(), {
       method: 'POST',
       headers: { Accept: 'application/json' },
@@ -364,6 +365,8 @@ export async function runWebFlowCallback(
       timeoutMs: options.timeoutMs,
     });
   } catch (cause) {
+    // Внешняя отмена (unmount): пробрасываем AbortError, а не OAuth-ошибку.
+    if (options.signal?.aborted) throw cause;
     if (cause instanceof WebFlowError) return fail(cause.oauthCode, cause.message);
     return fail('token_exchange_failed', `Обмен code на токен не удался: ${asMessage(cause)}`);
   }
@@ -383,6 +386,7 @@ export async function runWebFlowCallback(
     };
     return { ok: true, session };
   } catch (cause) {
+    if (options.signal?.aborted) throw cause;
     return fail('profile_failed', `Не удалось получить профиль GitHub: ${asMessage(cause)}`);
   }
 }

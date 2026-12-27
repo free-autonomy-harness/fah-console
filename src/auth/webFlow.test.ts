@@ -545,6 +545,60 @@ describe('runWebFlowCallback', () => {
   });
 });
 
+describe('runWebFlowCallback: внешняя отмена', () => {
+  function storeWithState(state: string): KVStore {
+    const store = memoryStore();
+    store.set(OAUTH_STATE_KEY, state);
+    return store;
+  }
+
+  it('внешняя отмена во время обмена пробрасывает AbortError, а не token_exchange_failed', async () => {
+    const controller = new AbortController();
+    const hangingFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      })) as typeof fetch;
+    const promise = runWebFlowCallback(
+      config,
+      { kind: 'callback', code: 'one-time-code', state: 'state-1' },
+      {
+        redirectUri: 'https://app.example/cb',
+        stateStore: storeWithState('state-1'),
+        fetchImpl: hangingFetch,
+        signal: controller.signal,
+      },
+    );
+    controller.abort(new DOMException('aborted by unmount', 'AbortError'));
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('внешняя отмена во время запроса профиля пробрасывает AbortError, а не profile_failed', async () => {
+    const controller = new AbortController();
+    let call = 0;
+    const fetchImpl = ((_input: RequestInfo | URL, init?: RequestInit) => {
+      call += 1;
+      if (call === 1) return Promise.resolve(jsonResponse({ access_token: 'gho_web' }));
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      });
+    }) as typeof fetch;
+    const promise = runWebFlowCallback(
+      config,
+      { kind: 'callback', code: 'one-time-code', state: 'state-1' },
+      {
+        redirectUri: 'https://app.example/cb',
+        stateStore: storeWithState('state-1'),
+        fetchImpl,
+        signal: controller.signal,
+      },
+    );
+    // Ждём, пока обмен завершится и начнётся запрос профиля.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    controller.abort(new DOMException('aborted by unmount', 'AbortError'));
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
+  });
+});
+
 describe('WebFlowError', () => {
   it('несёт oauthCode для маппинга в OAuthError', () => {
     const error = new WebFlowError('token_exchange_failed', 'boom');

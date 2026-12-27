@@ -39,14 +39,17 @@ const config: OAuthAppConfig = {
 interface Deferred {
   promise: Promise<AuthResult>;
   resolve: (result: AuthResult) => void;
+  reject: (cause: unknown) => void;
 }
 
 function deferred(): Deferred {
   let resolve!: (result: AuthResult) => void;
-  const promise = new Promise<AuthResult>((res) => {
+  let reject!: (cause: unknown) => void;
+  const promise = new Promise<AuthResult>((res, rej) => {
     resolve = res;
+    reject = rej;
   });
-  return { promise, resolve };
+  return { promise, resolve, reject };
 }
 
 let pending: Deferred;
@@ -182,6 +185,27 @@ describe('OAuthCallbackPage: AbortSignal на размонтировании', (
     await flush();
     expect(onSuccess).toHaveBeenCalledTimes(1);
     secondCleanup();
+  });
+
+  it('внешняя отмена (AbortError reject из runWebFlowCallback) после unmount — тихий возврат', async () => {
+    const { cleanup, onSuccess } = mount();
+    cleanup();
+    await flush();
+    pending.reject(new DOMException('aborted by unmount', 'AbortError'));
+    await flush();
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(stateSetterCalls).toEqual([]);
+  });
+
+  it('живой экран: reject не-AbortError показывается как ошибка обмена', async () => {
+    const { cleanup, onSuccess } = mount();
+    pending.reject(new Error('boom'));
+    await flush();
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(stateSetterCalls).toEqual([
+      { code: 'token_exchange_failed', message: 'boom' },
+    ]);
+    cleanup();
   });
 
   it('после успешного обмена ошибка не ставится', async () => {
