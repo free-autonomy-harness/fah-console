@@ -1,8 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Session } from '../auth/types';
 import { TEST_USER_DIARY_ISSUE_NUMBER, TEST_USER_REPO } from '../config';
-import { isKnownVerdict, loadTestUserResults, verdictLabel } from '../testUser';
-import type { TestUserLoadResult } from '../testUser';
+import {
+  isKnownVerdict,
+  loadTestUserResults,
+  parseDiaryCommentUrl,
+  parseIssueRef,
+  parsePrLinkUrl,
+  safeHttpsUrl,
+  verdictLabel,
+} from '../testUser';
+import type { TestUserLoadResult, TestUserVerdictEntry } from '../testUser';
 
 const dateFormatter = new Intl.DateTimeFormat('ru-RU', {
   dateStyle: 'medium',
@@ -70,6 +78,62 @@ export function TestUserResultsView({ state, onRetry }: TestUserResultsViewProps
   );
 }
 
+/**
+ * Defense-in-depth перед `<a href>`: даже запись, собранная не загрузчиком
+ * (SSR/ручной объект), рендерит только валидированные URL. Невалидная ссылка
+ * fail-closed — не рендерится вовсе.
+ */
+function VerdictItem({ entry }: { entry: TestUserVerdictEntry }) {
+  const issueRef = parseIssueRef(entry.issueUrl);
+  const liveUrl = safeHttpsUrl(entry.liveUrl);
+  const commentUrl = parseDiaryCommentUrl(entry.commentUrl);
+  const prLinks = entry.prLinks
+    .map((pr) => ({ url: parsePrLinkUrl(pr.url), number: pr.number }))
+    .filter((pr): pr is { url: string; number: number } => pr.url !== null);
+  return (
+    <li className="test-user-item">
+      <div className="test-user-heading">
+        <span className="test-user-project">{entry.project ?? 'проект не указан'}</span>
+        <span
+          className={`verdict-chip ${verdictClass(entry.verdictToken)}`}
+          title={entry.verdictRaw ?? undefined}
+        >
+          {entry.verdictToken ?? 'нет вердикта'} · {verdictLabel(entry.verdictToken)}
+        </span>
+      </div>
+      <p className="test-user-meta">
+        <time dateTime={entry.createdAt}>{formatDate(entry.createdAt)}</time>
+        {entry.dateLabel !== null && <span>дата сводки: {entry.dateLabel}</span>}
+        {entry.mismatches !== null && <span>расхождений: {entry.mismatches}</span>}
+        {entry.tasks !== null && <span>новых задач: {entry.tasks}</span>}
+      </p>
+      {entry.reason !== null && <p className="test-user-reason">{entry.reason}</p>}
+      <p className="test-user-links">
+        {issueRef !== null && (
+          <a href={`https://github.com/${issueRef.repo}/issues/${issueRef.number}`} target="_blank" rel="noreferrer">
+            Issue #{issueRef.number} ↗
+          </a>
+        )}
+        {liveUrl !== null && (
+          <a href={liveUrl} target="_blank" rel="noreferrer">
+            Живой проект ↗
+          </a>
+        )}
+        {commentUrl !== null && (
+          <a href={commentUrl} target="_blank" rel="noreferrer">
+            Сводка в дневнике ↗
+          </a>
+        )}
+        {prLinks.map((pr) => (
+          <a key={pr.url} href={pr.url} target="_blank" rel="noreferrer">
+            PR #{pr.number} ↗
+          </a>
+        ))}
+      </p>
+    </li>
+  );
+}
+
 function TestUserReady({ result }: { result: Extract<TestUserLoadResult, { ok: true }> }) {
   const { verdicts, runs, warnings, workflowRunsUrl } = result;
   const nothing = verdicts.length === 0 && runs.length === 0;
@@ -123,44 +187,7 @@ function TestUserReady({ result }: { result: Extract<TestUserLoadResult, { ok: t
       {verdicts.length > 0 && (
         <ol className="test-user-list">
           {verdicts.map((entry) => (
-            <li key={`${entry.commentUrl}-${entry.createdAt}`} className="test-user-item">
-              <div className="test-user-heading">
-                <span className="test-user-project">{entry.project ?? 'проект не указан'}</span>
-                <span
-                  className={`verdict-chip ${verdictClass(entry.verdictToken)}`}
-                  title={entry.verdictRaw ?? undefined}
-                >
-                  {entry.verdictToken ?? 'нет вердикта'} · {verdictLabel(entry.verdictToken)}
-                </span>
-              </div>
-              <p className="test-user-meta">
-                <time dateTime={entry.createdAt}>{formatDate(entry.createdAt)}</time>
-                {entry.dateLabel !== null && <span>дата сводки: {entry.dateLabel}</span>}
-                {entry.mismatches !== null && <span>расхождений: {entry.mismatches}</span>}
-                {entry.tasks !== null && <span>новых задач: {entry.tasks}</span>}
-              </p>
-              {entry.reason !== null && <p className="test-user-reason">{entry.reason}</p>}
-              <p className="test-user-links">
-                {entry.issueUrl !== null && (
-                  <a href={entry.issueUrl} target="_blank" rel="noreferrer">
-                    Issue{entry.issueNumber !== null ? ` #${entry.issueNumber}` : ''} ↗
-                  </a>
-                )}
-                {entry.liveUrl !== null && (
-                  <a href={entry.liveUrl} target="_blank" rel="noreferrer">
-                    Живой проект ↗
-                  </a>
-                )}
-                <a href={entry.commentUrl} target="_blank" rel="noreferrer">
-                  Сводка в дневнике ↗
-                </a>
-                {entry.prLinks.map((pr) => (
-                  <a key={pr.url} href={pr.url} target="_blank" rel="noreferrer">
-                    PR #{pr.number} ↗
-                  </a>
-                ))}
-              </p>
-            </li>
+            <VerdictItem key={`${entry.commentUrl}-${entry.createdAt}`} entry={entry} />
           ))}
         </ol>
       )}

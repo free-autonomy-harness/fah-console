@@ -1,16 +1,24 @@
 import { describe, expect, it } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { HARNESS_BOT_LOGIN } from './dashboard';
+import { TestUserResultsView } from './components/TestUserResults';
 import {
   TEST_USER_DIARY_MARKER,
   TEST_USER_VERDICT_COMMENT_MARKER,
   extractPrLinks,
   extractVerdictReason,
+  isAllowedIssueRepo,
   loadTestUserResults,
   mapDiaryVerdict,
   normalizeVerdictToken,
+  parseDiaryCommentUrl,
   parseIssueRef,
   parseLastPageFromLinkHeader,
+  parsePrLinkUrl,
   parseTestUserDiaryFields,
   runFailureReason,
+  safeHttpsUrl,
   verdictLabel,
 } from './testUser';
 
@@ -31,6 +39,7 @@ function diaryNote(overrides: Record<string, unknown> = {}): Record<string, unkn
   return {
     id: 555,
     html_url: 'https://github.com/free-autonomy-harness/fah-core/issues/15#issuecomment-555',
+    user: { login: HARNESS_BOT_LOGIN },
     created_at: '2026-12-14T15:01:45Z',
     body: [
       TEST_USER_DIARY_MARKER,
@@ -113,6 +122,98 @@ describe('testUser: парсинг сводок дневника', () => {
     expect(parseIssueRef('http://github.com/free-autonomy-harness/fah-core/issues/48')).toBeNull();
     expect(parseIssueRef(null)).toBeNull();
   });
+
+  it('parseIssueRef: allowlist repo и строгая форма ссылки', () => {
+    expect(isAllowedIssueRepo('free-autonomy-harness/fah-core')).toBe(true);
+    expect(isAllowedIssueRepo('FREE-AUTONOMY-HARNESS/FAH-CORE')).toBe(true);
+    expect(isAllowedIssueRepo('attacker/fah-core')).toBe(false);
+    expect(isAllowedIssueRepo('free-autonomy-harness/fah-core/../attacker')).toBe(false);
+    expect(isAllowedIssueRepo(null)).toBe(false);
+    expect(parseIssueRef('https://github.com/attacker/fah-core/issues/15')).toBeNull();
+    expect(parseIssueRef('https://github.com/attacker/evil/issues/1')).toBeNull();
+    expect(parseIssueRef('https://github.com/free-autonomy-harness/fah-core/issues/..')).toBeNull();
+    expect(parseIssueRef('https://github.com/free-autonomy-harness/fah-core/issues/48?x=1')).toBeNull();
+    expect(parseIssueRef('https://github.com/free-autonomy-harness/fah-core/issues/48#evil')).toBeNull();
+    expect(parseIssueRef('https://github.com/free-autonomy-harness/fah-core/issues/48/../../evil')).toBeNull();
+    expect(parseIssueRef('https://user@github.com/free-autonomy-harness/fah-core/issues/48')).toBeNull();
+    expect(parseIssueRef('https://github.com:8443/free-autonomy-harness/fah-core/issues/48')).toBeNull();
+    expect(parseIssueRef('javascript:alert(1)')).toBeNull();
+  });
+
+  it('mapDiaryVerdict: комментарий дневника от чужого автора игнорируется', () => {
+    expect(mapDiaryVerdict(diaryNote({ user: { login: 'attacker' } }))).toBeNull();
+    expect(mapDiaryVerdict(diaryNote({ user: undefined }))).toBeNull();
+    expect(mapDiaryVerdict(diaryNote({ user: { login: null } }))).toBeNull();
+    expect(mapDiaryVerdict(diaryNote())).not.toBeNull();
+  });
+
+  it('mapDiaryVerdict: attacker repo в «Ишью» отбрасывается, issueUrl не попадает в запись', () => {
+    const entry = mapDiaryVerdict(
+      diaryNote({
+        body: [
+          TEST_USER_DIARY_MARKER,
+          '- Проект: console',
+          '- Вердикт: continue ⚠️',
+          '- Живой URL: javascript:alert(1)',
+          '- Ишью: https://github.com/attacker/fah-core/issues/15',
+        ].join('\n'),
+      }),
+    );
+    expect(entry).not.toBeNull();
+    expect(entry?.issueUrl).toBeNull();
+    expect(entry?.issueRepo).toBeNull();
+    expect(entry?.issueNumber).toBeNull();
+    expect(entry?.liveUrl).toBeNull();
+  });
+
+  it('mapDiaryVerdict: javascript:/чужой host в commentUrl и liveUrl отбрасываются', () => {
+    const badComment = mapDiaryVerdict(
+      diaryNote({ html_url: 'javascript:alert(1)', id: 'not-a-number' }),
+    );
+    expect(badComment).toBeNull();
+    const foreignComment = mapDiaryVerdict(
+      diaryNote({ html_url: 'https://evil.example/free-autonomy-harness/fah-core/issues/15#issuecomment-555', id: null }),
+    );
+    expect(foreignComment).toBeNull();
+    // Валидный комментарий с валидным html_url, но пустым id — канонический URL.
+    const validOnlyHtml = mapDiaryVerdict(
+      diaryNote({ id: undefined, html_url: 'https://github.com/free-autonomy-harness/fah-core/issues/15#issuecomment-555' }),
+    );
+    expect(validOnlyHtml?.commentUrl).toBe(
+      'https://github.com/free-autonomy-harness/fah-core/issues/15#issuecomment-555',
+    );
+    // html_url с javascript: не перекрывает каноническую ссылку по id.
+    const withBadHtml = mapDiaryVerdict(diaryNote({ html_url: 'javascript:alert(1)' }));
+    expect(withBadHtml?.commentUrl).toBe(
+      'https://github.com/free-autonomy-harness/fah-core/issues/15#issuecomment-555',
+    );
+  });
+
+  it('safeHttpsUrl/parseDiaryCommentUrl/parsePrLinkUrl: строгая валидация', () => {
+    expect(safeHttpsUrl('https://free-autonomy-harness.github.io/fain/')).toBe(
+      'https://free-autonomy-harness.github.io/fain/',
+    );
+    expect(safeHttpsUrl('javascript:alert(1)')).toBeNull();
+    expect(safeHttpsUrl('data:text/html,<script>alert(1)</script>')).toBeNull();
+    expect(safeHttpsUrl('http://example.test/')).toBeNull();
+    expect(safeHttpsUrl('https://user:pw@example.test/')).toBeNull();
+    expect(safeHttpsUrl('https://example.test:8443/')).toBeNull();
+
+    expect(
+      parseDiaryCommentUrl('https://github.com/free-autonomy-harness/fah-core/issues/15#issuecomment-555'),
+    ).toBe('https://github.com/free-autonomy-harness/fah-core/issues/15#issuecomment-555');
+    expect(parseDiaryCommentUrl('javascript:alert(1)')).toBeNull();
+    expect(parseDiaryCommentUrl('https://evil.example/free-autonomy-harness/fah-core/issues/15#issuecomment-555')).toBeNull();
+    expect(parseDiaryCommentUrl('https://github.com/free-autonomy-harness/fah-core/issues/15#issuecomment-x')).toBeNull();
+    expect(parseDiaryCommentUrl('https://github.com/free-autonomy-harness/fah-core/issues/15?x=1#issuecomment-555')).toBeNull();
+
+    expect(parsePrLinkUrl('https://github.com/free-autonomy-harness/fah-console/pull/21')).toBe(
+      'https://github.com/free-autonomy-harness/fah-console/pull/21',
+    );
+    expect(parsePrLinkUrl('javascript:alert(1)')).toBeNull();
+    expect(parsePrLinkUrl('https://evil.example/free-autonomy-harness/fah-console/pull/21')).toBeNull();
+    expect(parsePrLinkUrl('https://github.com/free-autonomy-harness/fah-console/pull/21?x=1')).toBeNull();
+  });
 });
 
 describe('testUser: причина и PR из полного вердикта', () => {
@@ -151,6 +252,10 @@ describe('testUser: причина и PR из полного вердикта', 
     expect(runFailureReason({ status: 'completed', conclusion: 'timed_out' })).toContain('тайм-аут');
   });
 });
+
+function botComment(body: string, login = HARNESS_BOT_LOGIN): Record<string, unknown> {
+  return { body, user: { login } };
+}
 
 function runPayload(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -298,7 +403,7 @@ describe('testUser: загрузка результатов', () => {
           runPayload({ id: 778, conclusion: 'failure', created_at: '2026-12-13T20:37:25Z' }),
           runPayload(),
         ],
-        issueComments: { '48': [{ body: FULL_VERDICT }] },
+        issueComments: { '48': [botComment(FULL_VERDICT)] },
       }),
     });
     expect(result.ok).toBe(true);
@@ -400,7 +505,7 @@ describe('testUser: загрузка результатов', () => {
       ].join('\n'),
     });
     const result = await loadTestUserResults(TOKEN, {
-      fetchImpl: mockFetch({ diary: [older, freshest], runs: [], issueComments: { '48': [{ body: FULL_VERDICT }] } }),
+      fetchImpl: mockFetch({ diary: [older, freshest], runs: [], issueComments: { '48': [botComment(FULL_VERDICT)] } }),
     });
     expect(result.ok).toBe(true);
     if (!result.ok) return;
@@ -412,6 +517,126 @@ describe('testUser: загрузка результатов', () => {
     ]);
     expect(result.verdicts[1]?.reason).toBeNull();
     expect(result.verdicts[1]?.prLinks).toEqual([]);
+  });
+
+  it('attacker repo в diary «Ишью»: токен не уходит на чужой repo, fetch к нему не вызывается', async () => {
+    const calls: Array<{ url: string; auth: string | null }> = [];
+    const base = mockFetch({
+      diary: [
+        diaryNote({
+          body: [
+            TEST_USER_DIARY_MARKER,
+            '- Проект: attacker',
+            '- Вердикт: continue ⚠️',
+            '- Ишью: https://github.com/attacker/fah-core/issues/15',
+          ].join('\n'),
+        }),
+      ],
+      runs: [],
+    });
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const headers = new Headers(init?.headers);
+      calls.push({ url, auth: headers.get('Authorization') });
+      if (url.includes('/repos/attacker/')) throw new Error('token leaked to attacker repo');
+      return base(input, init);
+    }) as typeof fetch;
+    const result = await loadTestUserResults(TOKEN, { fetchImpl });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(calls.some((call) => call.url.includes('/repos/attacker/'))).toBe(false);
+    expect(result.verdicts).toHaveLength(1);
+    expect(result.verdicts[0]?.issueUrl).toBeNull();
+    expect(result.verdicts[0]?.issueRepo).toBeNull();
+    expect(result.verdicts[0]?.reason).toBeNull();
+    // Все запросы с токеном шли только в allowlist repo (core/work).
+    for (const call of calls) {
+      if (!call.url.startsWith('https://api.github.com/')) continue;
+      expect(call.url).toMatch(/^https:\/\/api\.github\.com\/repos\/free-autonomy-harness\/(fah-core|fah-work)\//);
+    }
+  });
+
+  it('чужой автор комментария дневника не даёт вердикт и не вызывает enrich', async () => {
+    const calls: string[] = [];
+    const base = mockFetch({
+      diary: [
+        diaryNote({ user: { login: 'attacker' } }),
+        diaryNote({ id: 556, user: { login: 'attacker' } }),
+      ],
+      runs: [],
+    });
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      calls.push(url);
+      return base(input, init);
+    }) as typeof fetch;
+    const result = await loadTestUserResults(TOKEN, { fetchImpl });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.verdicts).toEqual([]);
+    expect(calls.some((url) => /\/issues\/(25|48)\/comments/.test(url))).toBe(false);
+  });
+
+  it('полный вердикт в учредительном issue от чужого автора игнорируется', async () => {
+    const note = diaryNote({
+      body: [
+        TEST_USER_DIARY_MARKER,
+        '- Проект: console',
+        '- Вердикт: continue ⚠️',
+        '- Ишью: https://github.com/free-autonomy-harness/fah-core/issues/48',
+      ].join('\n'),
+    });
+    const result = await loadTestUserResults(TOKEN, {
+      fetchImpl: mockFetch({
+        diary: [note],
+        runs: [],
+        issueComments: { '48': [botComment(FULL_VERDICT, 'attacker')] },
+      }),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.verdicts[0]?.reason).toBeNull();
+    expect(result.verdicts[0]?.prLinks).toEqual([]);
+  });
+
+  it('TestUserResultsView: javascript:/чужой host в issueUrl/liveUrl/commentUrl/prLinks не рендерятся в href', () => {
+    const html = renderToStaticMarkup(
+      createElement(TestUserResultsView, {
+        state: {
+          phase: 'ready',
+          result: {
+            ok: true,
+            verdicts: [
+              {
+                project: 'console',
+                verdictToken: 'continue',
+                verdictRaw: 'continue',
+                dateLabel: null,
+                mismatches: null,
+                tasks: null,
+                liveUrl: 'javascript:alert(1)',
+                issueUrl: 'https://github.com/attacker/fah-core/issues/15',
+                issueRepo: 'attacker/fah-core',
+                issueNumber: 15,
+                commentUrl: 'javascript:alert(2)',
+                createdAt: '2026-12-14T14:59:39Z',
+                reason: null,
+                prLinks: [{ url: 'javascript:alert(3)', number: 9 }],
+              },
+            ],
+            runs: [],
+            workflowRunsUrl: null,
+            warnings: [],
+          },
+        },
+      }),
+    );
+    expect(html).not.toContain('javascript:');
+    expect(html).not.toContain('attacker');
+    expect(html).not.toContain('href="javascript');
+    expect(html).not.toContain('Сводка в дневнике');
+    expect(html).not.toContain('Живой проект');
+    expect(html).not.toContain('PR #9');
   });
 
   it('упали оба источника — явная ошибка, а не пустой список', async () => {
