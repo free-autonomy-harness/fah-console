@@ -203,7 +203,22 @@ export async function requestDeviceCode(
       'github device/code вернул неполный payload (нет device_code/user_code/verification_uri)',
     );
   }
+  // verification_uri*(...) попадают в <a href>: принимаем только канонический
+  // https://github.com/login/device (для complete — с ?user_code=...), иначе
+  // fail-closed, как для любого другого некорректного payload.
+  if (!isDeviceVerificationUrl(verificationUri, false)) {
+    throw new DeviceFlowError(
+      'device_flow_failed',
+      'github device/code вернул verification_uri не на github.com/login/device',
+    );
+  }
   const verificationUriComplete = strField(json, 'verification_uri_complete');
+  if (verificationUriComplete !== '' && !isDeviceVerificationUrl(verificationUriComplete, true)) {
+    throw new DeviceFlowError(
+      'device_flow_failed',
+      'github device/code вернул verification_uri_complete не на github.com/login/device',
+    );
+  }
   return {
     deviceCode,
     userCode,
@@ -212,6 +227,41 @@ export async function requestDeviceCode(
     expiresInSeconds: numField(json, 'expires_in', DEFAULT_EXPIRES_SECONDS),
     intervalSeconds: numField(json, 'interval', DEFAULT_INTERVAL_SECONDS),
   };
+}
+
+/** Канонический адрес подтверждения device flow на github.com. */
+export const DEVICE_VERIFICATION_PATH = '/login/device';
+
+/**
+ * Whitelist-проверка verification_uri и verification_uri_complete: только
+ * https://github.com/login/device без userinfo/порта; у complete — ровно
+ * параметр user_code с непустым значением (формат GitHub:?user_code=XXXX-XXXX).
+ */
+export function isDeviceVerificationUrl(value: string, complete: boolean): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (
+    url.protocol !== 'https:' ||
+    url.hostname !== 'github.com' ||
+    url.username !== '' ||
+    url.password !== '' ||
+    url.port !== '' ||
+    url.pathname !== DEVICE_VERIFICATION_PATH ||
+    url.hash !== ''
+  ) {
+    return false;
+  }
+  const keys = [...url.searchParams.keys()];
+  if (!complete) return url.search === '';
+  return (
+    keys.length === 1 &&
+    keys[0] === 'user_code' &&
+    (url.searchParams.get('user_code') ?? '') !== ''
+  );
 }
 
 /**

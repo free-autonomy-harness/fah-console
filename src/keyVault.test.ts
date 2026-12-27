@@ -796,6 +796,89 @@ describe('audit и подтверждение', () => {
   });
 });
 
+describe('таймаут apiRequest (fetchTimeout)', () => {
+  /** fetch, который висит до abort по signal (как в webFlow.test.ts / oauth.test.ts). */
+  const hangingFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+    new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+    })) as typeof fetch;
+
+  it('зависший GitHub API отменяется таймаутом: network-сбой с явным сообщением, а не вечное ожидание', async () => {
+    const result = await loadKeyVaultState(TOKEN, 'boss', { fetchImpl: hangingFetch, timeoutMs: 5 });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('network');
+    expect(result.message).toContain('5 мс');
+    expect(result.isAdmin).toBeNull();
+  });
+
+  it('таймаут в performKeyAction превращается в network-сбой без audit-шага', async () => {
+    const result = await performKeyAction(
+      TOKEN,
+      'boss',
+      { kind: 'add', slot: 1, value: 'super-secret-value-123' },
+      { fetchImpl: hangingFetch, timeoutMs: 5 },
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('network');
+    expect(result.message).toContain('5 мс');
+    expect(result.steps).toEqual([]);
+    expect(result.message).not.toContain('super-secret-value-123');
+  });
+
+  it('каждый запрос получает составной AbortSignal от fetchSignal', async () => {
+    const seenSignals: Array<AbortSignal | null | undefined> = [];
+    const { fetchImpl } = routerFetch([
+      {
+        match: `https://api.github.com/repos/${KEY_VAULT_REPO}`,
+        exact: true,
+        respond: () => repoResponse(false),
+      },
+    ]);
+    const wrapped = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      seenSignals.push(init?.signal);
+      return fetchImpl(input as string, init);
+    }) as typeof fetch;
+    const result = await loadKeyVaultState(TOKEN, 'user', { fetchImpl: wrapped });
+    expect(result.ok).toBe(true);
+    expect(seenSignals).toHaveLength(1);
+    expect(seenSignals[0]).toBeInstanceOf(AbortSignal);
+  });
+
+  it('таймаут на чтении тела ответа (response.text() зависает) даёт network-сбой с явным сообщением', async () => {
+    const hangingBodyFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      Promise.resolve({
+        ok: true,
+        status: 200,
+        text: () =>
+          new Promise<string>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+          }),
+      } as unknown as Response)) as typeof fetch;
+
+    const result = await loadKeyVaultState(TOKEN, 'boss', {
+      fetchImpl: hangingBodyFetch,
+      timeoutMs: 5,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('network');
+    expect(result.message).toContain('5 мс');
+    expect(result.isAdmin).toBeNull();
+  });
+
+  it('внешний сигнал отмены по-прежнему пробрасывается (AbortError, не network)', async () => {
+    const controller = new AbortController();
+    const promise = loadKeyVaultState(TOKEN, 'boss', {
+      fetchImpl: hangingFetch,
+      signal: controller.signal,
+    });
+    controller.abort(new DOMException('aborted by user', 'AbortError'));
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
+  });
+});
+
 describe('sealToBase64', () => {
   it('sealed box открывается исходной парой ключей и не содержит открытый текст', async () => {
     await sodium.ready;
