@@ -968,8 +968,9 @@ export async function postIssueComment(
     const text = await safeText(response);
     if (!response.ok) return githubActionFailure(response.status, text);
     const payload = parseJson(text);
-    if (isRecord(payload) && typeof payload.html_url === 'string' && payload.html_url !== '') {
-      return { ok: true, link: payload.html_url, detail: `Комментарий к #${issueNumber} создан.` };
+    const link = isRecord(payload) ? commentLink(payload.html_url, issueNumber) : null;
+    if (link !== null) {
+      return { ok: true, link, detail: `Комментарий к #${issueNumber} создан.` };
     }
     return {
       ok: false,
@@ -980,6 +981,38 @@ export async function postIssueComment(
     if (isAbort(cause)) throw cause;
     return { ok: false, kind: 'network', message: networkMessage(`комментария к #${issueNumber}`) };
   }
+}
+
+/**
+ * Каноническая ссылка на созданный комментарий fah-core: только
+ * https://github.com/{CORE_REPO}/issues/{issueNumber}#issuecomment-<id>
+ * без userinfo/query/чужих сегментов. В отличие от dispatchRunLink,
+ * подменённый html_url не пропускается: ссылка собирается заново из
+ * проверенных частей, иначе null (fail-closed).
+ */
+function commentLink(value: unknown, issueNumber: number): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (trimmed === '') return null;
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return null;
+  }
+  if (
+    url.protocol !== 'https:' ||
+    url.host !== 'github.com' ||
+    url.username !== '' ||
+    url.password !== '' ||
+    url.pathname !== `/${CORE_REPO}/issues/${issueNumber}` ||
+    url.search !== ''
+  ) {
+    return null;
+  }
+  const match = /^#issuecomment-(\d+)$/.exec(url.hash);
+  if (match === null) return null;
+  return `https://github.com/${CORE_REPO}/issues/${issueNumber}#issuecomment-${match[1]}`;
 }
 
 /** Audit-запись о действии в issue #15; возвращает ссылку на комментарий. */

@@ -212,6 +212,21 @@ describe('createRepositoryTask', () => {
     if (!result.ok) expect(result.message).toContain('duplicate: shop-front-2');
   });
 
+  it('валидный issue-URL fah-core проходит и возвращается каноническим', async () => {
+    const fetchImpl = vi.fn(async () =>
+      jsonResponse({
+        number: 101,
+        html_url: `https://github.com/${CORE_REPO}/issues/101#issuecomment-9`,
+      }),
+    );
+    const result = await createRepositoryTask('token', validDraft, { fetchImpl });
+    expect(result).toMatchObject({
+      ok: true,
+      issueNumber: 101,
+      issueUrl: `https://github.com/${CORE_REPO}/issues/101`,
+    });
+  });
+
   it('не считает malformed 2xx подтверждением создания issue', async () => {
     for (const response of [
       new Response('not-json', { status: 201 }),
@@ -223,6 +238,23 @@ describe('createRepositoryTask', () => {
       });
       expect(result).toMatchObject({ ok: false, kind: 'response' });
     }
+  });
+
+  it.each([
+    ['javascript-scheme', { number: 101, html_url: 'javascript:alert(1)' }],
+    ['http вместо https', { number: 101, html_url: `http://github.com/${CORE_REPO}/issues/101` }],
+    ['чужой host', { number: 101, html_url: `https://evil.example/${CORE_REPO}/issues/101` }],
+    ['чужой репозиторий', { number: 101, html_url: 'https://github.com/other-owner/other-repo/issues/101' }],
+    ['чужой номер', { number: 101, html_url: `https://github.com/${CORE_REPO}/issues/102` }],
+    ['не issues-путь', { number: 101, html_url: `https://github.com/${CORE_REPO}/pull/101` }],
+    ['userinfo в URL', { number: 101, html_url: `https://user:pass@github.com/${CORE_REPO}/issues/101` }],
+    ['битый URL', { number: 101, html_url: 'not a url' }],
+  ])('невалидный html_url (%s) → fail-closed response', async (_label, payload) => {
+    const result = await createRepositoryTask('token', validDraft, {
+      fetchImpl: async () => jsonResponse(payload, 201),
+    });
+    expect(result).toMatchObject({ ok: false, kind: 'response' });
+    expect(result).not.toHaveProperty('issueUrl');
   });
 
   it('возвращает network error вместо ложного success', async () => {
