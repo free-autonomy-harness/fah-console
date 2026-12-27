@@ -329,6 +329,26 @@ describe('parseModuleRegistry', () => {
     expect(mod.healthcheckUrl).toBeNull();
   });
 
+  it('отклоняет нестрогие repo-slug (dot-сегменты, ../..) в repoUrl и fileUrl', () => {
+    const parsed = parseModuleRegistry(
+      JSON.stringify([
+        { name: 'dotdot', repo: '../..', readme: 'README.md' },
+        { name: 'owner-dotdot', repo: 'owner/..', readme: 'README.md' },
+        { name: 'leading-dash', repo: '-owner/repo' },
+        { name: 'ok', repo: 'o/r', readme: 'README.md' },
+      ]),
+    );
+    expect(parsed.malformedCount).toBe(0);
+    const byName = Object.fromEntries(parsed.modules.map((mod) => [mod.name, mod]));
+    expect(byName.dotdot?.repoUrl).toBeNull();
+    expect(byName.dotdot?.readmeUrl).toBeNull();
+    expect(byName['owner-dotdot']?.repoUrl).toBeNull();
+    expect(byName['owner-dotdot']?.readmeUrl).toBeNull();
+    expect(byName['leading-dash']?.repoUrl).toBeNull();
+    expect(byName.ok?.repoUrl).toBe('https://github.com/o/r');
+    expect(byName.ok?.readmeUrl).toBe('https://github.com/o/r/blob/HEAD/README.md');
+  });
+
   it('readme/entrypoint https-ссылкой идёт как есть, мусор отбрасывается', () => {
     const parsed = parseModuleRegistry(
       JSON.stringify([
