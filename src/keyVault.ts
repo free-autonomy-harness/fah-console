@@ -259,10 +259,13 @@ async function apiRequest(
         signal: combined.signal,
       });
     } catch (cause) {
+      // Таймаут проверяется раньше AbortError: часть fetch-реализаций
+      // отклоняет запрос DOMException('AbortError') и на таймаут-сигнале,
+      // такой сбой обязан стать network-ошибкой с явным сообщением о таймауте.
+      if (isTimeoutAbort(combined.signal)) return timeoutFailure();
       if (options.signal?.aborted || (cause instanceof Error && cause.name === 'AbortError')) {
         throw cause;
       }
-      if (isTimeoutAbort(combined.signal)) return timeoutFailure();
       return {
         ok: false,
         kind: 'network',
@@ -273,10 +276,10 @@ async function apiRequest(
       // Тело читается под тем же таймаутом: зависший ответ тоже отменяется.
       text = await response.text();
     } catch (cause) {
+      if (isTimeoutAbort(combined.signal)) return timeoutFailure();
       if (options.signal?.aborted || (cause instanceof Error && cause.name === 'AbortError')) {
         throw cause;
       }
-      if (isTimeoutAbort(combined.signal)) return timeoutFailure();
       // Пустое тело допустимо: статус важнее текста.
     }
   } finally {
@@ -493,7 +496,13 @@ export async function loadKeyVaultState(
     for (const item of list) {
       if (!isRecord(item) || typeof item.name !== 'string' || item.name.trim() === '') continue;
       const name = item.name.toUpperCase();
-      names.set(name, typeof item.updated_at === 'string' ? item.updated_at : null);
+      // Невалидная дата от API не должна доходить до UI: Intl.format бросил бы
+      // RangeError при рендере. Храним только разбираемую дату.
+      const updatedAt =
+        typeof item.updated_at === 'string' && !Number.isNaN(Date.parse(item.updated_at))
+          ? item.updated_at
+          : null;
+      names.set(name, updatedAt);
     }
   }
 
