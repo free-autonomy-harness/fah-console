@@ -1,3 +1,4 @@
+import { DEFAULT_FETCH_TIMEOUT_MS, fetchSignal, isTimeoutAbort } from './auth/fetchTimeout';
 import { REPO_SLUG_PATTERN } from './repoSlug';
 import {
   EVENT_BUS_BASE_URL_CANDIDATES,
@@ -77,6 +78,8 @@ export type BusFetchResult<T> =
 export interface BusFetchOptions {
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
+  /** Таймаут одного запроса (fetch + чтение тела), мс. */
+  timeoutMs?: number;
   baseUrlCandidates?: readonly string[];
 }
 
@@ -237,39 +240,66 @@ async function fetchBusFile<T>(
 ): Promise<BusFetchResult<T>> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const signal = options.signal;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
   const candidates = options.baseUrlCandidates ?? EVENT_BUS_BASE_URL_CANDIDATES;
 
   let lastError: BusFetchResult<never> | null = null;
   let sawNotFound = false;
   for (const base of candidates) {
+    signal?.throwIfAborted();
+    const combined = fetchSignal(signal, timeoutMs);
+    const timeoutFailure = (): BusFetchResult<never> => ({
+      ok: false,
+      kind: 'network',
+      message: `Хранилище шины недоступно (${file}): нет ответа за ${timeoutMs} мс.`,
+    });
     let response: Response;
+    let text: string;
     try {
-      signal?.throwIfAborted();
-      response = await fetchImpl(new URL(file, base).toString(), {
-        method: 'GET',
-        headers: { Accept: 'application/json, text/plain' },
-        // Лента append-only: кеш браузера/CDN не должен отдавать старый хвост.
-        cache: 'no-store',
-        signal,
-      });
-    } catch (cause) {
-      if (signal?.aborted || (cause instanceof Error && cause.name === 'AbortError')) throw cause;
-      lastError = {
-        ok: false,
-        kind: 'network',
-        message: `Хранилище шины недоступно (${file}). Показаны последние сохранённые данные, когда связь вернётся.`,
-      };
-      continue;
+      try {
+        response = await fetchImpl(new URL(file, base).toString(), {
+          method: 'GET',
+          headers: { Accept: 'application/json, text/plain' },
+          // Лента append-only: кеш браузера/CDN не должен отдавать старый хвост.
+          cache: 'no-store',
+          signal: combined.signal,
+        });
+      } catch (cause) {
+        if (signal?.aborted) throw cause;
+        if (isTimeoutAbort(combined.signal)) {
+          lastError = timeoutFailure();
+          continue;
+        }
+        if (cause instanceof Error && cause.name === 'AbortError') throw cause;
+        lastError = {
+          ok: false,
+          kind: 'network',
+          message: `Хранилище шины недоступно (${file}). Показаны последние сохранённые данные, когда связь вернётся.`,
+        };
+        continue;
+      }
+
+      if (response.status === 404) {
+        // Файла нет у этого кандидата — проверяем следующий; если 404 у всех,
+        // шина ничего не публиковала: пустое состояние, а не ошибка.
+        sawNotFound = true;
+        continue;
+      }
+
+      try {
+        text = await readText(response, combined.signal);
+      } catch (cause) {
+        if (signal?.aborted) throw cause;
+        if (isTimeoutAbort(combined.signal)) {
+          lastError = timeoutFailure();
+          continue;
+        }
+        throw cause;
+      }
+    } finally {
+      combined.cleanup();
     }
 
-    if (response.status === 404) {
-      // Файла нет у этого кандидата — проверяем следующий; если 404 у всех,
-      // шина ничего не публиковала: пустое состояние, а не ошибка.
-      sawNotFound = true;
-      continue;
-    }
-
-    const text = await readText(response);
     if (!response.ok) {
       lastError = {
         ok: false,
@@ -303,10 +333,14 @@ async function fetchBusFile<T>(
   );
 }
 
-async function readText(response: Response): Promise<string> {
+async function readText(response: Response, signal: AbortSignal): Promise<string> {
   try {
     return await response.text();
-  } catch {
+  } catch (cause) {
+    // Отмена/таймаут чтения тела не маскируются под пустой ответ.
+    if (signal.aborted || (cause instanceof Error && (cause.name === 'AbortError' || cause.name === 'TimeoutError'))) {
+      throw cause;
+    }
     return '';
   }
 }

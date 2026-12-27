@@ -456,6 +456,60 @@ describe('fetchEventFeed / fetchModuleRegistry', () => {
     ).rejects.toMatchObject({ name: 'AbortError' });
   });
 
+  it('зависший fetch отменяется таймаутом → network, а не вечное ожидание', async () => {
+    const hangingFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      })) as typeof fetch;
+    const result = await fetchEventFeed({
+      baseUrlCandidates: [RAW_BASE],
+      fetchImpl: hangingFetch,
+      timeoutMs: 5,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('network');
+    expect(result.message).toContain('5 мс');
+  });
+
+  it('зависшее тело ответа отменяется тем же таймаутом → network', async () => {
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) =>
+      ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        text: () =>
+          new Promise<string>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+          }),
+      }) as unknown as Response) as typeof fetch;
+    const result = await fetchModuleRegistry({
+      baseUrlCandidates: [RAW_BASE],
+      fetchImpl,
+      timeoutMs: 5,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('network');
+    expect(result.message).toContain('5 мс');
+  });
+
+  it('внешний AbortSignal отменяет зависший fetch как AbortError', async () => {
+    const controller = new AbortController();
+    const hangingFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      })) as typeof fetch;
+    const promise = fetchEventFeed({
+      baseUrlCandidates: [RAW_BASE],
+      fetchImpl: hangingFetch,
+      signal: controller.signal,
+      timeoutMs: 10_000,
+    });
+    controller.abort(new DOMException('aborted by unmount', 'AbortError'));
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
   it('fetchModuleRegistry: 200 массив, 403 — ошибка, 404 — пустой реестр', async () => {
     const ok = await fetchModuleRegistry({
       baseUrlCandidates: [RAW_BASE],
