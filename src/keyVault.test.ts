@@ -3,6 +3,7 @@ import sodium from 'libsodium-wrappers';
 import {
   ACTIONS_ADMIN_SCOPE,
   buildKeyAuditBody,
+  createKeyAuditComment,
   describeKeyAction,
   effectiveSlotCount,
   hasScope,
@@ -765,6 +766,42 @@ describe('performKeyAction', () => {
 });
 
 describe('audit и подтверждение', () => {
+  const auditEntry = {
+    action: 'rotate',
+    repository: KEY_VAULT_REPO,
+    target: keySlotSecretName(1),
+    actor: '@boss',
+    time: '2026-12-11T00:00:00.000Z',
+    result: 'значение заменено (HTTP 204)',
+  };
+
+  it('createKeyAuditComment: канонический URL дневника проходит как есть', async () => {
+    const url = `https://github.com/${KEY_VAULT_REPO}/issues/${KEY_AUDIT_ISSUE_NUMBER}#issuecomment-1`;
+    const { fetchImpl } = routerFetch([auditRoute({ status: 201, body: { html_url: url } })]);
+    const result = await createKeyAuditComment(TOKEN, auditEntry, { fetchImpl });
+    expect(result).toEqual({ ok: true, commentUrl: url });
+  });
+
+  it.each([
+    ['javascript-scheme', 'javascript:alert(1)'],
+    ['http вместо https', `http://github.com/${KEY_VAULT_REPO}/issues/${KEY_AUDIT_ISSUE_NUMBER}#issuecomment-1`],
+    ['чужой host', `https://evil.example/${KEY_VAULT_REPO}/issues/${KEY_AUDIT_ISSUE_NUMBER}#issuecomment-1`],
+    ['чужой репозиторий', `https://github.com/other-owner/other-repo/issues/${KEY_AUDIT_ISSUE_NUMBER}#issuecomment-1`],
+    ['чужой номер issue', `https://github.com/${KEY_VAULT_REPO}/issues/16#issuecomment-1`],
+    ['не фрагмент комментария', `https://github.com/${KEY_VAULT_REPO}/issues/${KEY_AUDIT_ISSUE_NUMBER}`],
+    ['битый id комментария', `https://github.com/${KEY_VAULT_REPO}/issues/${KEY_AUDIT_ISSUE_NUMBER}#issuecomment-x`],
+    ['query в ссылке', `https://github.com/${KEY_VAULT_REPO}/issues/${KEY_AUDIT_ISSUE_NUMBER}?x=1#issuecomment-1`],
+    ['userinfo в URL', `https://user:pass@github.com/${KEY_VAULT_REPO}/issues/${KEY_AUDIT_ISSUE_NUMBER}#issuecomment-1`],
+    ['битый URL', 'not a url'],
+  ])('createKeyAuditComment: невалидный html_url (%s) → fail-closed response', async (_label, commentUrl) => {
+    const { fetchImpl } = routerFetch([
+      auditRoute({ status: 201, body: { html_url: commentUrl } }),
+    ]);
+    const result = await createKeyAuditComment(TOKEN, auditEntry, { fetchImpl });
+    expect(result).toMatchObject({ ok: false, kind: 'response' });
+    expect(result).not.toHaveProperty('commentUrl');
+  });
+
   it('buildKeyAuditBody содержит действие, репозиторий, цель, actor и время — без значений', () => {
     const body = buildKeyAuditBody({
       action: 'rotate',

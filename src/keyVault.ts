@@ -769,6 +769,35 @@ export function buildKeyAuditBody(entry: KeyAuditEntry): string {
   ].join('\n');
 }
 
+/**
+ * Whitelist ссылки audit-комментария: только канонический адрес дневника
+ * https://github.com/{KEY_VAULT_REPO}/issues/{KEY_AUDIT_ISSUE_NUMBER}#issuecomment-<id>.
+ * Ссылка рендерится как <a href>, поэтому чужая схема/хост/путь/query и
+ * прочие фрагменты отбрасываются fail-closed.
+ */
+function parseAuditCommentUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (
+    url.protocol !== 'https:' ||
+    url.host !== 'github.com' ||
+    url.username !== '' ||
+    url.password !== '' ||
+    url.pathname !== `/${KEY_VAULT_REPO}/issues/${KEY_AUDIT_ISSUE_NUMBER}` ||
+    url.search !== ''
+  ) {
+    return null;
+  }
+  const match = /^#issuecomment-(\d+)$/.exec(url.hash);
+  if (match === null) return null;
+  return `https://github.com/${KEY_VAULT_REPO}/issues/${KEY_AUDIT_ISSUE_NUMBER}#issuecomment-${match[1]}`;
+}
+
 export async function createKeyAuditComment(
   accessToken: string,
   entry: KeyAuditEntry,
@@ -789,12 +818,21 @@ export async function createKeyAuditComment(
     return response;
   }
   const payload = parseRecord(response.text);
-  const commentUrl = payload !== null && typeof payload.html_url === 'string' ? payload.html_url : '';
-  if (commentUrl === '') {
+  const rawCommentUrl = payload !== null && typeof payload.html_url === 'string' ? payload.html_url : '';
+  if (rawCommentUrl === '') {
     return {
       ok: false,
       kind: 'response',
       message: `${action}: в ответе GitHub нет ссылки на комментарий.`,
+      status: response.status,
+    };
+  }
+  const commentUrl = parseAuditCommentUrl(rawCommentUrl);
+  if (commentUrl === null) {
+    return {
+      ok: false,
+      kind: 'response',
+      message: `${action}: GitHub вернул некорректную ссылку на комментарий.`,
       status: response.status,
     };
   }

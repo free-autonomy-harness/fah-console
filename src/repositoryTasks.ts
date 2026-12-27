@@ -1,6 +1,7 @@
 import type { AccessPolicy } from './access';
 import { requireCapability } from './access';
 import { CORE_REPO } from './config';
+import { parseIssueUrl } from './dashboard';
 
 /**
  * Slug имени нового репозитория — зеркало AUTO_SLUG_RE из core/scripts/dispatch.py:
@@ -219,11 +220,22 @@ export async function createRepositoryTask(
   ) {
     return malformedIssueResponse();
   }
+  // html_url попадает в <a href>: принимаем только настоящий issue-URL этого
+  // номера в fah-core на github.com (https, без userinfo/чужих путей) и
+  // возвращаем канонический адрес. Иначе — fail-closed malformed, как для
+  // любого другого некорректного подтверждения создания issue.
+  const parsedIssueUrl = parseIssueUrl(record.html_url, record.number);
+  if (
+    parsedIssueUrl === null ||
+    new URL(parsedIssueUrl).pathname !== `/${CORE_REPO}/issues/${record.number}`
+  ) {
+    return malformedIssueResponse();
+  }
 
   return {
     ok: true,
     issueNumber: record.number,
-    issueUrl: record.html_url,
+    issueUrl: `https://github.com/${CORE_REPO}/issues/${record.number}`,
     repositoryName: input.name,
     repositoryUrl: `${FUTURE_REPOSITORY_URL}${input.name}`,
   };

@@ -597,6 +597,25 @@ describe('postIssueComment', () => {
     expect(result).toMatchObject({ ok: false, kind: 'response' });
   });
 
+  it.each([
+    ['javascript-scheme', { html_url: 'javascript:alert(1)' }],
+    ['http вместо https', { html_url: `http://github.com/${CORE_REPO}/issues/66#issuecomment-5` }],
+    ['чужой host', { html_url: 'https://evil.example/free-autonomy-harness/fah-core/issues/66#issuecomment-5' }],
+    ['чужой репозиторий', { html_url: 'https://github.com/other-owner/other-repo/issues/66#issuecomment-5' }],
+    ['чужой номер', { html_url: `https://github.com/${CORE_REPO}/issues/67#issuecomment-5` }],
+    ['не комментарий (без фрагмента)', { html_url: `https://github.com/${CORE_REPO}/issues/66` }],
+    ['битый фрагмент', { html_url: `https://github.com/${CORE_REPO}/issues/66#issuecomment-x` }],
+    ['query в ссылке', { html_url: `https://github.com/${CORE_REPO}/issues/66?x=1#issuecomment-5` }],
+    ['userinfo в URL', { html_url: `https://user:pass@github.com/${CORE_REPO}/issues/66#issuecomment-5` }],
+    ['битый URL', { html_url: 'not a url' }],
+    ['не строка', { html_url: 123 }],
+  ])('невалидный html_url (%s) → fail-closed response', async (_label, payload) => {
+    const result = await postIssueComment('token', 66, 'x', {
+      fetchImpl: async () => json(payload, 201),
+    });
+    expect(result).toMatchObject({ ok: false, kind: 'response' });
+  });
+
   it('audit-запись уходит в канонический audit-issue с маркером и без токена', async () => {
     const bodies: string[] = [];
     const fetchImpl = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
