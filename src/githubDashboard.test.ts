@@ -716,6 +716,110 @@ describe('comments: очередь, кеш и ошибки разбора', () =
     expect(isUnauthorizedError(other)).toBe(false);
   });
 
+  it('зависший fetch листинга отменяется таймаутом и даёт понятную ошибку', async () => {
+    const hangingFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        expect(init?.signal).toBeInstanceOf(AbortSignal);
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      })) as typeof fetch;
+    const error = await loadDashboard('token', {
+      fetchImpl: hangingFetch,
+      timeoutMs: 5,
+    }).catch((cause: unknown) => cause);
+    expect(error).toBeInstanceOf(DashboardRequestError);
+    expect((error as Error).message).toMatch(/не ответил за 5 мс/);
+    expect(isUnauthorizedError(error)).toBe(false);
+  });
+
+  it('зависший fetch issues отменяется таймаутом в карточке, остальные проекты живы', async () => {
+    const base = baseFetch();
+    const timedOutFetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/issues') && aliasFromIssues(url) === 'fain') {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        });
+      }
+      return base(input, init);
+    }) as typeof fetch;
+    const result = await loadDashboard('token', {
+      fetchImpl: timedOutFetch,
+      timeoutMs: 5,
+      commentsCache: createCommentsCache(),
+    });
+    expect(byAlias(result, 'fain')?.issuesError).toMatch(/не ответил за 5 мс/);
+    expect(byAlias(result, 'core')?.issuesError).toBeNull();
+  });
+
+  it('зависшее тело ответа (text/json) отменяется тем же таймаутом', async () => {
+    const hangingBodyFetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      const hang = <T>(_value: T): Promise<T> =>
+        new Promise<T>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        });
+      if (url.pathname === TARGETS_LISTING_PATH) {
+        return {
+          ok: true,
+          status: 200,
+          json: () => hang(undefined),
+          text: () => hang(''),
+        } as unknown as Response;
+      }
+      if (manifestAlias(url) !== null) return text(manifest(manifestAlias(url)!));
+      if (url.pathname.endsWith('/issues')) {
+        return {
+          ok: true,
+          status: 200,
+          json: () => hang(undefined),
+          text: () => hang(''),
+        } as unknown as Response;
+      }
+      return json([]);
+    }) as unknown as typeof fetch;
+    const listingError = await loadDashboard('token', {
+      fetchImpl: hangingBodyFetch,
+      timeoutMs: 5,
+    }).catch((cause: unknown) => cause);
+    expect(listingError).toBeInstanceOf(DashboardRequestError);
+    expect((listingError as Error).message).toMatch(/не ответил за 5 мс/);
+
+    const issuesOnlyHanging = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === TARGETS_LISTING_PATH) return json(targetsListing(['fain']));
+      if (manifestAlias(url) !== null) return text(manifest('fain'));
+      return {
+        ok: true,
+        status: 200,
+        json: () =>
+          new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+          }),
+        text: () => Promise.resolve(''),
+      } as unknown as Response;
+    }) as unknown as typeof fetch;
+    const result = await loadDashboard('token', {
+      fetchImpl: issuesOnlyHanging,
+      timeoutMs: 5,
+    });
+    expect(byAlias(result, 'fain')?.issuesError).toMatch(/не ответил за 5 мс/);
+  });
+
+  it('внешний AbortSignal отменяет зависший fetch как AbortError, а не таймаут', async () => {
+    const controller = new AbortController();
+    const hangingFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      })) as typeof fetch;
+    const promise = loadDashboard('token', {
+      fetchImpl: hangingFetch,
+      signal: controller.signal,
+      timeoutMs: 10_000,
+    });
+    controller.abort(new DOMException('aborted by unmount', 'AbortError'));
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
   it('isUnauthorizedError узнаёт только 401-ошибку дашборда и ничего больше', () => {
     // Единый предикат выхода из сессии: 401 дашборда — да, любой другой
     // статус/тип/обрывок без статуса — нет (иначе гость или сетевая ошибка

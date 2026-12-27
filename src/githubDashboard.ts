@@ -1,4 +1,5 @@
 import type { DashboardProjectResult, DashboardTask } from './dashboard';
+import { DEFAULT_FETCH_TIMEOUT_MS, fetchSignal, isTimeoutAbort } from './auth/fetchTimeout';
 import { CORE_REPO } from './config';
 import {
   extractTaskDetails,
@@ -23,6 +24,8 @@ export interface LoadDashboardOptions {
   signal?: AbortSignal;
   /** Кеш комментариев (по умолчанию общий на страницу): ключ updated_at. */
   commentsCache?: CommentsCache;
+  /** Таймаут одного запроса, мс (по умолчанию DEFAULT_FETCH_TIMEOUT_MS). */
+  timeoutMs?: number;
 }
 
 export class DashboardRequestError extends Error {
@@ -138,6 +141,7 @@ export async function loadDashboard(
 ): Promise<DashboardProjectResult[]> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const commentsCache = options.commentsCache ?? defaultCommentsCache;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
   // Одна очередь на весь дашборд: конкурентность ограничена суммарно, а не
   // отдельно на каждый проект.
   const commentsQueue = createTaskQueue(COMMENTS_CONCURRENCY);
@@ -145,17 +149,17 @@ export async function loadDashboard(
   // новый leaf-проект появляется в дашборде сам, без правки кода консоли.
   // Сбой листинга — ошибка всего дашборда (без списка нечего показывать);
   // локальная хроника и остальные блоки продолжают работать.
-  const aliases = await listTargetAliases(accessToken, fetchImpl, options.signal);
+  const aliases = await listTargetAliases(accessToken, fetchImpl, options.signal, timeoutMs);
   return Promise.all(
     aliases.map(async (alias): Promise<DashboardProjectResult> => {
       const [manifest, issues] = await Promise.all([
-        loadManifest(alias, accessToken, fetchImpl, options.signal)
+        loadManifest(alias, accessToken, fetchImpl, options.signal, timeoutMs)
           .then((project) => ({ project, error: null }))
           .catch((cause: unknown) => {
             throwIfAborted(options.signal, cause);
             return { project: null, error: dashboardErrorMessage(cause) };
           }),
-        loadTasks(alias, accessToken, fetchImpl, options.signal, commentsQueue, commentsCache)
+        loadTasks(alias, accessToken, fetchImpl, options.signal, timeoutMs, commentsQueue, commentsCache)
           .then((tasks) => ({ tasks, error: null }))
           .catch((cause: unknown) => {
             throwIfAborted(options.signal, cause);
@@ -178,12 +182,14 @@ async function listTargetAliases(
   accessToken: string | null,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
+  timeoutMs: number,
 ): Promise<string[]> {
   const payload = await requestJson(
     `${GITHUB_API_URL}/repos/${CORE_REPO}/contents/${TARGETS_DIR}`,
     accessToken,
     fetchImpl,
     signal,
+    timeoutMs,
   );
   return parseTargetAliases(payload);
 }
@@ -193,6 +199,7 @@ async function loadManifest(
   accessToken: string | null,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
+  timeoutMs: number,
 ) {
   const source = await requestText(
     `${GITHUB_API_URL}/repos/${CORE_REPO}/contents/targets/${alias}.yml`,
@@ -200,6 +207,7 @@ async function loadManifest(
     'application/vnd.github.raw+json',
     fetchImpl,
     signal,
+    timeoutMs,
   );
   return parseTargetManifest(source, alias);
 }
@@ -209,6 +217,7 @@ async function loadTasks(
   accessToken: string | null,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
+  timeoutMs: number,
   commentsQueue: <T>(task: () => Promise<T>) => Promise<T>,
   commentsCache: CommentsCache,
 ): Promise<DashboardTask[]> {
@@ -227,6 +236,7 @@ async function loadTasks(
       accessToken,
       fetchImpl,
       signal,
+      timeoutMs,
     );
     if (!Array.isArray(payload)) throw new Error('unexpected issues payload');
     issues.push(...payload);
@@ -248,7 +258,7 @@ async function loadTasks(
       try {
         // Комментарии грузятся через общую очередь, а не залпом по всем задачам.
         const comments = await commentsQueue(() =>
-          loadComments(task.number, accessToken, fetchImpl, signal),
+          loadComments(task.number, accessToken, fetchImpl, signal, timeoutMs),
         );
         commentsCache.set(task.number, task.updatedAt, comments);
         const details = extractTaskDetails(comments);
@@ -266,6 +276,7 @@ async function loadComments(
   accessToken: string | null,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
+  timeoutMs: number,
 ): Promise<unknown[]> {
   const comments: unknown[] = [];
   for (let page = 1; page <= MAX_PAGES; page += 1) {
@@ -275,6 +286,7 @@ async function loadComments(
       accessToken,
       fetchImpl,
       signal,
+      timeoutMs,
     );
     if (!Array.isArray(payload)) throw new Error('unexpected comments payload');
     comments.push(...payload);
@@ -288,21 +300,34 @@ async function requestJson(
   accessToken: string | null,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
+  timeoutMs: number,
 ): Promise<unknown> {
-  const response = await request(
-    url,
-    accessToken,
-    'application/vnd.github+json',
-    fetchImpl,
-    signal,
-  );
+  const combined = fetchSignal(signal, timeoutMs);
   try {
-    return await response.json();
-  } catch (cause) {
-    throw new DashboardRequestError(
-      `GitHub вернул некорректный JSON${errorDetail(cause)}.`,
-      response.status,
+    const response = await request(
+      url,
+      accessToken,
+      'application/vnd.github+json',
+      fetchImpl,
+      combined.signal,
+      signal,
+      timeoutMs,
     );
+    try {
+      // Тело читается под тем же таймаутом: зависший ответ тоже отменяется.
+      return await response.json();
+    } catch (cause) {
+      throwBodyReadError(
+        `GitHub вернул некорректный JSON${errorDetail(cause)}.`,
+        response.status,
+        cause,
+        signal,
+        combined.signal,
+        timeoutMs,
+      );
+    }
+  } finally {
+    combined.cleanup();
   }
 }
 
@@ -312,15 +337,34 @@ async function requestText(
   accept: string,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
+  timeoutMs: number,
 ): Promise<string> {
-  const response = await request(url, accessToken, accept, fetchImpl, signal);
+  const combined = fetchSignal(signal, timeoutMs);
   try {
-    return await response.text();
-  } catch (cause) {
-    throw new DashboardRequestError(
-      `Не удалось прочитать ответ GitHub${errorDetail(cause)}.`,
-      response.status,
+    const response = await request(
+      url,
+      accessToken,
+      accept,
+      fetchImpl,
+      combined.signal,
+      signal,
+      timeoutMs,
     );
+    try {
+      // Тело читается под тем же таймаутом: зависший ответ тоже отменяется.
+      return await response.text();
+    } catch (cause) {
+      throwBodyReadError(
+        `Не удалось прочитать ответ GitHub${errorDetail(cause)}.`,
+        response.status,
+        cause,
+        signal,
+        combined.signal,
+        timeoutMs,
+      );
+    }
+  } finally {
+    combined.cleanup();
   }
 }
 
@@ -329,14 +373,37 @@ function errorDetail(cause: unknown): string {
   return cause instanceof Error && cause.message !== '' ? `: ${cause.message}` : '';
 }
 
+function timeoutMessage(timeoutMs: number): string {
+  return `GitHub API не ответил за ${timeoutMs} мс. Проверьте соединение и обновите страницу.`;
+}
+
+/**
+ * Отмена пользовательским signal пробрасывается как есть, таймаут становится
+ * DashboardRequestError с понятным текстом, остальное — ошибка чтения тела.
+ */
+function throwBodyReadError(
+  parseMessage: string,
+  status: number,
+  cause: unknown,
+  userSignal: AbortSignal | undefined,
+  combined: AbortSignal,
+  timeoutMs: number,
+): never {
+  throwIfAborted(userSignal, cause);
+  if (isTimeoutAbort(combined)) throw new DashboardRequestError(timeoutMessage(timeoutMs), status);
+  throw new DashboardRequestError(parseMessage, status);
+}
+
 async function request(
   url: string,
   accessToken: string | null,
   accept: string,
   fetchImpl: typeof fetch,
-  signal: AbortSignal | undefined,
+  combined: AbortSignal,
+  userSignal: AbortSignal | undefined,
+  timeoutMs: number,
 ): Promise<Response> {
-  signal?.throwIfAborted();
+  userSignal?.throwIfAborted();
   let response: Response;
   try {
     response = await fetchImpl(url, {
@@ -346,10 +413,11 @@ async function request(
         Accept: accept,
         'X-GitHub-Api-Version': '2022-11-28',
       },
-      signal,
+      signal: combined,
     });
   } catch (cause) {
-    throwIfAborted(signal, cause);
+    throwIfAborted(userSignal, cause);
+    if (isTimeoutAbort(combined)) throw new DashboardRequestError(timeoutMessage(timeoutMs));
     // Причина сети сохраняется в тексте: без cause.message диагностика в UI
     // сводится к общему «недоступен» и не отличает CORS от обрыва связи.
     throw new DashboardRequestError(
