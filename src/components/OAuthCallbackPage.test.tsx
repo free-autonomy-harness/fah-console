@@ -131,6 +131,29 @@ describe('OAuthCallbackPage: AbortSignal на размонтировании', (
     expect(stateSetterCalls).toEqual([]);
   });
 
+  it('unmount, затем ok-результат: onSuccess не вызывается и ошибка не показывается', async () => {
+    const { cleanup, onSuccess } = mount();
+    cleanup();
+    await flush();
+    // Обмен завершился успехом уже после unmount: guard (!active || aborted)
+    // обязан сработать и на ok-ветке, а не только на error-ветке.
+    pending.resolve({
+      ok: true,
+      session: {
+        userId: 501,
+        login: 'web-user',
+        name: 'Web User',
+        avatarUrl: null,
+        accessToken: 'gho_web',
+        scopes: '',
+        createdAt: '2026-12-27T00:00:00.000Z',
+      },
+    });
+    await flush();
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(stateSetterCalls).toEqual([]);
+  });
+
   it('StrictMode remount (cleanup → mount в том же тике) не рвёт одноразовый обмен', async () => {
     const { onSuccess } = mount();
     const firstCleanup = effects[0]?.() as (() => void) | undefined;
