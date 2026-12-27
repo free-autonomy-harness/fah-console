@@ -256,7 +256,7 @@ async function requestJson(
     };
   }
 
-  const text = await readText(response);
+  const text = await readText(response, signal);
   if (!response.ok) {
     return { ok: false, kind: 'github', status: response.status, message: statusMessage(response.status, text) };
   }
@@ -267,10 +267,18 @@ async function requestJson(
   }
 }
 
-async function readText(response: Response): Promise<string> {
+async function readText(
+  response: Response,
+  signal: AbortSignal | undefined,
+): Promise<string> {
   try {
     return await response.text();
-  } catch {
+  } catch (cause) {
+    // Отмена чтения тела не маскируется под пустой ответ: AbortError
+    // пробрасывается вызывающему (как в catch fetch в requestJson).
+    if (signal?.aborted || (cause instanceof Error && cause.name === 'AbortError')) {
+      throw cause;
+    }
     return '';
   }
 }

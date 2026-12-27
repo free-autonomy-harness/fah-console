@@ -543,6 +543,44 @@ describe('dispatchWorkflow', () => {
     );
     expect(result).toMatchObject({ ok: false, kind: 'network' });
   });
+
+  it('abort во время чтения тела пробрасывается как AbortError, а не network', async () => {
+    const controller = new AbortController();
+    const abort = new DOMException('The operation was aborted', 'AbortError');
+    const fetchImpl = async (): Promise<Response> => {
+      const response = json({ message: 'forbidden' }, 403);
+      response.text = async () => {
+        controller.abort();
+        throw abort;
+      };
+      return response;
+    };
+    await expect(
+      dispatchWorkflow(
+        'token',
+        workflow(),
+        'main',
+        {},
+        { fetchImpl: fetchImpl as typeof fetch, signal: controller.signal },
+      ),
+    ).rejects.toBe(abort);
+  });
+
+  it('обычная ошибка чтения тела не меняет поведение: пустой текст → github-ошибка', async () => {
+    const fetchImpl = async (): Promise<Response> => {
+      const response = json({ message: 'forbidden' }, 403);
+      response.text = () => Promise.reject(new Error('stream broke'));
+      return response;
+    };
+    const result = await dispatchWorkflow(
+      'token',
+      workflow(),
+      'main',
+      {},
+      { fetchImpl: fetchImpl as typeof fetch },
+    );
+    expect(result).toMatchObject({ ok: false, kind: 'github', status: 403 });
+  });
 });
 
 describe('cancelWorkflowRun', () => {
@@ -648,6 +686,25 @@ describe('postIssueComment', () => {
 });
 
 describe('loadRunsHistory', () => {
+  it('abort во время чтения тела reference-запроса пробрасывается, а не errors per-repo', async () => {
+    const controller = new AbortController();
+    const abort = new DOMException('The operation was aborted', 'AbortError');
+    const fetchImpl = async (): Promise<Response> => {
+      const response = json({ workflow_runs: [] });
+      response.text = async () => {
+        controller.abort();
+        throw abort;
+      };
+      return response;
+    };
+    await expect(
+      loadRunsHistory('token', [workflow()], {
+        fetchImpl: fetchImpl as typeof fetch,
+        signal: controller.signal,
+      }),
+    ).rejects.toBe(abort);
+  });
+
   it('фильтрует по именам workflow, сортирует по времени и изолирует ошибки per-repo', async () => {
     const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
       const url = new URL(String(input));

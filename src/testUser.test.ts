@@ -648,4 +648,43 @@ describe('testUser: загрузка результатов', () => {
     expect(result.message).toContain('Не удалось загрузить результаты test-user');
     expect(result.message).toContain('Повторить');
   });
+
+  it('abort во время чтения тела пробрасывается, а не превращается в предупреждение', async () => {
+    const controller = new AbortController();
+    const abort = new DOMException('The operation was aborted', 'AbortError');
+    const base = mockFetch({ diary: [diaryNote()], runs: [] });
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/issues/15/comments')) {
+        const response = json([diaryNote()]);
+        response.text = async () => {
+          controller.abort();
+          throw abort;
+        };
+        return response;
+      }
+      return base(input, init);
+    }) as typeof fetch;
+    await expect(
+      loadTestUserResults(TOKEN, { fetchImpl, signal: controller.signal }),
+    ).rejects.toBe(abort);
+  });
+
+  it('обычная ошибка чтения тела по-прежнему даёт пустой текст и предупреждение', async () => {
+    const base = mockFetch({ diary: [diaryNote()], runs: [] });
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/issues/15/comments')) {
+        const response = json([diaryNote()]);
+        response.text = () => Promise.reject(new Error('stream broke'));
+        return response;
+      }
+      return base(input, init);
+    }) as typeof fetch;
+    const result = await loadTestUserResults(TOKEN, { fetchImpl });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.diaryUnavailable).toBe(true);
+    expect(result.warnings.join(' ')).toContain('некорректный JSON');
+  });
 });
