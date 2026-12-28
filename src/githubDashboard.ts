@@ -389,8 +389,11 @@ function throwBodyReadError(
   combined: AbortSignal,
   timeoutMs: number,
 ): never {
-  throwIfAborted(userSignal, cause);
+  // Внешняя отмена важнее таймаута; таймаут — раньше generic AbortError,
+  // который часть fetch-реализаций отдаёт на abort составного сигнала.
+  if (userSignal?.aborted) throwIfAborted(userSignal, cause);
   if (isTimeoutAbort(combined)) throw new DashboardRequestError(timeoutMessage(timeoutMs), status);
+  if (cause instanceof Error && cause.name === 'AbortError') throw cause;
   throw new DashboardRequestError(parseMessage, status);
 }
 
@@ -416,8 +419,15 @@ async function request(
       signal: combined,
     });
   } catch (cause) {
-    throwIfAborted(userSignal, cause);
+    // Внешняя отмена важнее таймаута; таймаут — раньше generic AbortError,
+    // который часть fetch-реализаций отдаёт на abort составного сигнала
+    // (иначе таймаут пролетал бы сырым AbortError мимо DashboardRequestError
+    // и валил весь дашборд вместо понятной ошибки «не ответил за N мс»).
+    if (userSignal?.aborted) throwIfAborted(userSignal, cause);
     if (isTimeoutAbort(combined)) throw new DashboardRequestError(timeoutMessage(timeoutMs));
+    if (cause instanceof Error && cause.name === 'AbortError') {
+      throw cause;
+    }
     // Причина сети сохраняется в тексте: без cause.message диагностика в UI
     // сводится к общему «недоступен» и не отличает CORS от обрыва связи.
     throw new DashboardRequestError(
