@@ -179,16 +179,19 @@ function findRepositoryUrl(comments: readonly unknown[], repositoryName: string)
 }
 
 /**
- * Доверенным считается комментарий харнеса: с state-маркером в body либо от
- * бота harness — та же проверка, что в `extractTaskDetails`. Обычный
- * комментарий пользователя (или без автора) ссылку не подтверждает.
+ * Доверенным считается комментарий бота harness; при отсутствии автора
+ * (legacy-фикстуры/ответ без user) — только с state-маркером, как раньше.
+ * Комментарий с известным чужим автором не доверенный даже с маркером:
+ * маркер не является аутентификацией (та же семантика, что в dashboard).
  */
 function isTrustedHarnessComment(comment: Record<string, unknown>, body: string): boolean {
   const author =
     isRecord(comment.user) && typeof comment.user.login === 'string'
       ? comment.user.login
       : null;
-  return body.includes(HARNESS_STATE_MARKER) || author === HARNESS_BOT_LOGIN;
+  if (author === HARNESS_BOT_LOGIN) return true;
+  if (author === null) return body.includes(HARNESS_STATE_MARKER);
+  return false;
 }
 
 type JsonOutcome =
