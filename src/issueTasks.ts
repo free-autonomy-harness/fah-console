@@ -1,5 +1,6 @@
 import type { AccessPolicy } from './access';
 import { requireCapability } from './access';
+import { DEFAULT_FETCH_TIMEOUT_MS, fetchSignal, isTimeoutAbort } from './auth/fetchTimeout';
 import { CORE_REPO } from './config';
 import { parseIssueUrl } from './dashboard';
 import { REPO_SLUG_PATTERN } from './repoSlug';
@@ -179,6 +180,8 @@ export type LoadIssueLabelsResult =
 export interface IssueRequestOptions {
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
+  /** Таймаут одного запроса (fetch + чтение тела), мс. */
+  timeoutMs?: number;
   /** Контекст доступа вызывающего UI; гость отсекается до любой сети. */
   access?: AccessPolicy;
 }
@@ -227,33 +230,52 @@ export async function createIssue(
   const repo = draft.repo.trim();
   const payload = buildCreateIssuePayload(draft);
   const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
   options.signal?.throwIfAborted();
+  const combined = fetchSignal(options.signal, timeoutMs);
+  const timeoutFailure = (): CreateIssueResult => ({
+    ok: false,
+    kind: 'network',
+    message: `Не удалось создать issue: GitHub API не ответил за ${timeoutMs} мс.`,
+  });
 
   let response: Response;
+  let responseText: string;
   try {
-    response = await fetchImpl(`${GITHUB_API_URL}/repos/${repo}/issues`, {
-      method: 'POST',
-      headers: {
-        ...authHeaders(accessToken),
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify(payload),
-      cache: 'no-store',
-      signal: options.signal,
-    });
-  } catch (cause) {
-    if (options.signal?.aborted || (cause instanceof Error && cause.name === 'AbortError')) {
+    try {
+      response = await fetchImpl(`${GITHUB_API_URL}/repos/${repo}/issues`, {
+        method: 'POST',
+        headers: {
+          ...authHeaders(accessToken),
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+        cache: 'no-store',
+        signal: combined.signal,
+      });
+    } catch (cause) {
+      if (options.signal?.aborted) throw cause;
+      if (isTimeoutAbort(combined.signal)) return timeoutFailure();
+      if (cause instanceof Error && cause.name === 'AbortError') throw cause;
+      const detail = cause instanceof Error && cause.message !== '' ? ` ${cause.message}` : '';
+      return {
+        ok: false,
+        kind: 'network',
+        message: `Не удалось создать issue: GitHub API недоступен.${detail}`,
+      };
+    }
+
+    try {
+      responseText = await readResponseText(response, combined.signal);
+    } catch (cause) {
+      if (options.signal?.aborted) throw cause;
+      if (isTimeoutAbort(combined.signal)) return timeoutFailure();
       throw cause;
     }
-    const detail = cause instanceof Error && cause.message !== '' ? ` ${cause.message}` : '';
-    return {
-      ok: false,
-      kind: 'network',
-      message: `Не удалось создать issue: GitHub API недоступен.${detail}`,
-    };
+  } finally {
+    combined.cleanup();
   }
 
-  const responseText = await readResponseText(response);
   if (!response.ok) {
     return { ok: false, ...statusFailure(response.status, responseText, response.headers) };
   }
@@ -329,6 +351,7 @@ export async function loadRepositoryLabels(
   }
 
   const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
   options.signal?.throwIfAborted();
 
   const labels: string[] = [];
@@ -354,28 +377,47 @@ export async function loadRepositoryLabels(
       };
     }
     visited.add(nextUrl);
+    options.signal?.throwIfAborted();
+    const combined = fetchSignal(options.signal, timeoutMs);
+    const timeoutFailure = (): LoadIssueLabelsResult => ({
+      ok: false,
+      kind: 'network',
+      message: `Не удалось загрузить labels: GitHub API не ответил за ${timeoutMs} мс.`,
+    });
 
     let response: Response;
+    let responseText: string;
     try {
-      response = await fetchImpl(nextUrl, {
-        method: 'GET',
-        headers: authHeaders(accessToken),
-        cache: 'no-store',
-        signal: options.signal,
-      });
-    } catch (cause) {
-      if (options.signal?.aborted || (cause instanceof Error && cause.name === 'AbortError')) {
+      try {
+        response = await fetchImpl(nextUrl, {
+          method: 'GET',
+          headers: authHeaders(accessToken),
+          cache: 'no-store',
+          signal: combined.signal,
+        });
+      } catch (cause) {
+        if (options.signal?.aborted) throw cause;
+        if (isTimeoutAbort(combined.signal)) return timeoutFailure();
+        if (cause instanceof Error && cause.name === 'AbortError') throw cause;
+        const detail = cause instanceof Error && cause.message !== '' ? ` ${cause.message}` : '';
+        return {
+          ok: false,
+          kind: 'network',
+          message: `Не удалось загрузить labels: GitHub API недоступен.${detail}`,
+        };
+      }
+
+      try {
+        responseText = await readResponseText(response, combined.signal);
+      } catch (cause) {
+        if (options.signal?.aborted) throw cause;
+        if (isTimeoutAbort(combined.signal)) return timeoutFailure();
         throw cause;
       }
-      const detail = cause instanceof Error && cause.message !== '' ? ` ${cause.message}` : '';
-      return {
-        ok: false,
-        kind: 'network',
-        message: `Не удалось загрузить labels: GitHub API недоступен.${detail}`,
-      };
+    } finally {
+      combined.cleanup();
     }
 
-    const responseText = await readResponseText(response);
     if (!response.ok) {
       return { ok: false, ...statusFailure(response.status, responseText, response.headers) };
     }
@@ -412,10 +454,15 @@ export async function loadRepositoryLabels(
   return { ok: true, labels };
 }
 
-async function readResponseText(response: Response): Promise<string> {
+async function readResponseText(response: Response, signal: AbortSignal): Promise<string> {
   try {
     return await response.text();
-  } catch {
+  } catch (cause) {
+    // Отмена/таймаут чтения тела не маскируются под пустой ответ: причина
+    // пробрасывается, вызывающий отличает внешний abort от таймаута.
+    if (signal.aborted || (cause instanceof Error && (cause.name === 'AbortError' || cause.name === 'TimeoutError'))) {
+      throw cause;
+    }
     return '';
   }
 }

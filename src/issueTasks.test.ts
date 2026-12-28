@@ -379,6 +379,51 @@ describe('createIssue', () => {
     ).rejects.toThrow();
     expect(fetchImpl).not.toHaveBeenCalled();
   });
+
+  it('зависший fetch отменяется таймаутом → network', async () => {
+    const hangingFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      })) as typeof fetch;
+    const result = await createIssue('token', validDraft, { fetchImpl: hangingFetch, timeoutMs: 5 });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('network');
+    expect(result.message).toContain('5 мс');
+  });
+
+  it('зависшее тело ответа отменяется тем же таймаутом → network, не response', async () => {
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) =>
+      ({
+        ok: true,
+        status: 201,
+        headers: new Headers(),
+        text: () =>
+          new Promise<string>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+          }),
+      }) as unknown as Response) as typeof fetch;
+    const result = await createIssue('token', validDraft, { fetchImpl, timeoutMs: 5 });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('network');
+    expect(result.message).toContain('5 мс');
+  });
+
+  it('внешний AbortSignal отменяет зависший fetch как AbortError', async () => {
+    const controller = new AbortController();
+    const hangingFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      })) as typeof fetch;
+    const promise = createIssue('token', validDraft, {
+      fetchImpl: hangingFetch,
+      signal: controller.signal,
+      timeoutMs: 10_000,
+    });
+    controller.abort(new DOMException('aborted by unmount', 'AbortError'));
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
+  });
 });
 
 describe('nextLabelsPageUrl', () => {
@@ -535,5 +580,50 @@ describe('loadRepositoryLabels', () => {
     expect(result.ok).toBe(false);
     if (result.ok) return;
     expect(result.kind).toBe('network');
+  });
+
+  it('зависший fetch labels отменяется таймаутом → network', async () => {
+    const hangingFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      })) as typeof fetch;
+    const result = await loadRepositoryLabels('token', CORE_REPO, { fetchImpl: hangingFetch, timeoutMs: 5 });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('network');
+    expect(result.message).toContain('5 мс');
+  });
+
+  it('зависшее тело ответа labels отменяется тем же таймаутом → network', async () => {
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) =>
+      ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        text: () =>
+          new Promise<string>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+          }),
+      }) as unknown as Response) as typeof fetch;
+    const result = await loadRepositoryLabels('token', CORE_REPO, { fetchImpl, timeoutMs: 5 });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('network');
+    expect(result.message).toContain('5 мс');
+  });
+
+  it('внешний AbortSignal отменяет зависшую загрузку labels как AbortError', async () => {
+    const controller = new AbortController();
+    const hangingFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      })) as typeof fetch;
+    const promise = loadRepositoryLabels('token', CORE_REPO, {
+      fetchImpl: hangingFetch,
+      signal: controller.signal,
+      timeoutMs: 10_000,
+    });
+    controller.abort(new DOMException('aborted by unmount', 'AbortError'));
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
   });
 });
