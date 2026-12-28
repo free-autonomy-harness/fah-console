@@ -18,6 +18,7 @@
     400 {"error": "bad_verification_code", "error_description": "…"}   — ошибка GitHub
     400 {"error": "invalid_request", "error_description": "…"}          — плохой запрос
     403 {"error": "origin_forbidden", "error_description": "…"}         — Origin вне allowlist
+    403 {"error": "redirect_uri_forbidden", "error_description": "…"}   — redirect_uri вне allowlist
     502 {"error": "upstream_unavailable" | "upstream_invalid_response", …}
 
 Секрет и выданные токены никогда не пишутся в логи. Code одноразовый и живёт
@@ -28,6 +29,12 @@
     GITHUB_CLIENT_ID=Ov23li… GITHUB_CLIENT_SECRET=… \
     EXCHANGE_ALLOWED_ORIGINS=https://free-autonomy-harness.github.io \
     PORT=8787 python3 oauth_exchange_server.py
+
+redirect_uri из тела запроса проверяется по allowlist (defense-in-depth к
+проверке GitHub): по умолчанию это <каждый origin из EXCHANGE_ALLOWED_ORIGINS>
++ /fah-console/ (Callback URL OAuth App); переопределяется явным списком
+OAUTH_ALLOWED_REDIRECT_URIS через запятую (точное совпадение строк). Пустой
+allowlist — fail-closed: любой redirect_uri отклоняется 403.
 
 За HTTPS-прокси (обязательно в проде: браузеры не шлют form POST на http)
 сервис ставится за nginx/caddy/облачным LB, который терминирует TLS и
@@ -58,6 +65,18 @@ EXCHANGE_ALLOWED_ORIGINS = [
     ).split(",")
     if origin.strip()
 ]
+# Allowlist redirect_uri из тела POST /token (defense-in-depth: GitHub тоже
+# сверяет redirect_uri с Callback URL OAuth App). Точное совпадение строк,
+# как у GitHub. Явный список — OAUTH_ALLOWED_REDIRECT_URIS; без него выводим
+# callback из EXCHANGE_ALLOWED_ORIGINS (origin консоли + BASE_PATH /fah-console/).
+OAUTH_ALLOWED_REDIRECT_URIS = [
+    uri.strip()
+    for uri in os.environ.get(
+        "OAUTH_ALLOWED_REDIRECT_URIS",
+        ",".join(f"{origin}/fah-console/" for origin in EXCHANGE_ALLOWED_ORIGINS),
+    ).split(",")
+    if uri.strip()
+]
 BIND_ADDRESS = os.environ.get("BIND", "127.0.0.1")
 PORT = int(os.environ.get("PORT", "8787"))
 EXCHANGE_PATH = "/token"
@@ -72,6 +91,13 @@ def log(message: str) -> None:
 
 class ExchangeConfigError(RuntimeError):
     """Сервис нельзя запускать без client_id/client_secret."""
+
+
+def is_allowed_redirect_uri(redirect_uri: str) -> bool:
+    """redirect_uri разрешён, только если он непустой и точно совпадает с allowlist."""
+    if redirect_uri == "":
+        return False
+    return redirect_uri in OAUTH_ALLOWED_REDIRECT_URIS
 
 
 def exchange_code(code: str, redirect_uri: str) -> tuple[int, dict]:
@@ -215,6 +241,14 @@ class ExchangeHandler(BaseHTTPRequestHandler):
             })
             return
 
+        if not is_allowed_redirect_uri(redirect_uri):
+            log(f"forbidden redirect_uri (POST {path})")
+            self._send_json(403, {
+                "error": "redirect_uri_forbidden",
+                "error_description": "redirect_uri не входит в allowlist обменного endpoint",
+            })
+            return
+
         status, payload = exchange_code(code, redirect_uri)
         log(f"POST {path} -> {status} ({(time.monotonic() - started) * 1000:.0f} ms)")
         self._send_json(status, payload)
@@ -240,6 +274,7 @@ def main() -> int:
     server.daemon_threads = True
     log(f"exchange endpoint listening on http://{BIND_ADDRESS}:{PORT}{EXCHANGE_PATH}")
     log(f"allowed origins: {', '.join(EXCHANGE_ALLOWED_ORIGINS) or '(никакие)'}")
+    log(f"allowed redirect_uris: {', '.join(OAUTH_ALLOWED_REDIRECT_URIS) or '(никакие)'}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
