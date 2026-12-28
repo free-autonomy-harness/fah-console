@@ -217,6 +217,8 @@ describe('issue comments → PR and outcome', () => {
         body: '## Harness: состояние итерации\n\n- Завершено: **нет — работа продолжается**\n\nСделано: промежуточный итог\n\n<!-- harness-state v1 -->\n```json\n{"iteration": 1, "finished": false, "summary": "Изучены OAuth-сессии", "next": "реализовать mapping"}\n```',
       },
       {
+        // Комментарий бота: без автора PR-ссылка требовала бы state-маркера.
+        user: { login: 'free-autonomy-harness-bot[bot]' },
         body: '## Harness: что происходит\n\n- ✅ **[Pull request](https://github.com/free-autonomy-harness/fah-console/pull/72)**: done — патч и проверки зелёные',
       },
       {
@@ -326,19 +328,39 @@ describe('issue comments → PR and outcome', () => {
   });
 
   it('PR-ссылка в конце предложения распознаётся', () => {
+    // Осознанно: раньше здесь были комментарии без user — legacy-фикстуры,
+    // которые полагались на доверие к null-author без маркера. Теперь
+    // null-author без маркера не доверенный, поэтому автор — бот harness.
+    const bot = { login: 'free-autonomy-harness-bot[bot]' };
     expect(
       extractTaskDetails([
-        { body: 'PR: https://github.com/free-autonomy-harness/fah-console/pull/91.' },
+        { user: bot, body: 'PR: https://github.com/free-autonomy-harness/fah-console/pull/91.' },
       ]).prNumber,
     ).toBe(91);
     expect(
       extractTaskDetails([
-        { body: 'Смотри https://github.com/o/r/pull/12, там фикс' },
+        { user: bot, body: 'Смотри https://github.com/o/r/pull/12, там фикс' },
       ]).prNumber,
     ).toBe(12);
     expect(
-      extractTaskDetails([{ body: 'https://github.com/o/r/issues/12.' }]).prNumber,
+      extractTaskDetails([{ user: bot, body: 'https://github.com/o/r/issues/12.' }]).prNumber,
     ).toBeNull();
+  });
+
+  it('комментарий без автора: PR-ссылка без state-маркера отклоняется, с маркером — принимается', () => {
+    const url = 'https://github.com/free-autonomy-harness/fah-console/pull/93';
+    expect(extractTaskDetails([{ body: url }])).toEqual({
+      summary: null,
+      prUrl: null,
+      prNumber: null,
+    });
+    expect(
+      extractTaskDetails([{ body: `<!-- harness-state v1 -->\n${url}` }]),
+    ).toEqual({
+      summary: null,
+      prUrl: url,
+      prNumber: 93,
+    });
   });
 
   it('не выдумывает итог или PR при их отсутствии', () => {

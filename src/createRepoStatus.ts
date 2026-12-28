@@ -1,3 +1,4 @@
+import { DEFAULT_FETCH_TIMEOUT_MS, fetchSignal, isTimeoutAbort } from './auth/fetchTimeout';
 import { CORE_REPO } from './config';
 import { HARNESS_BOT_LOGIN, HARNESS_STATE_MARKER, extractTaskDetails, parseIssueUrl } from './dashboard';
 
@@ -59,6 +60,8 @@ export type CreateRepoStatusResult =
 export interface CreateRepoStatusOptions {
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
+  /** Таймаут одного запроса (fetch + чтение тела), мс. */
+  timeoutMs?: number;
 }
 
 /**
@@ -75,12 +78,14 @@ export async function fetchCreateRepoStatus(
 ): Promise<CreateRepoStatusResult> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const signal = options.signal;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
 
   const issueResult = await requestJson(
     `${GITHUB_API_URL}/repos/${CORE_REPO}/issues/${issueNumber}`,
     accessToken,
     fetchImpl,
     signal,
+    timeoutMs,
   );
   if (!issueResult.ok) return issueResult;
 
@@ -104,6 +109,7 @@ export async function fetchCreateRepoStatus(
     accessToken,
     fetchImpl,
     signal,
+    timeoutMs,
   );
   if (!commentsResult.ok) return commentsResult;
 
@@ -207,6 +213,7 @@ async function requestAllPages(
   accessToken: string,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
+  timeoutMs: number,
 ): Promise<PagesOutcome> {
   const items: unknown[] = [];
   for (let page = 1; page <= MAX_PAGES; page += 1) {
@@ -214,7 +221,13 @@ async function requestAllPages(
       per_page: String(PAGE_SIZE),
       page: String(page),
     });
-    const result = await requestJson(`${url}?${query.toString()}`, accessToken, fetchImpl, signal);
+    const result = await requestJson(
+      `${url}?${query.toString()}`,
+      accessToken,
+      fetchImpl,
+      signal,
+      timeoutMs,
+    );
     if (!result.ok) return result;
     if (!Array.isArray(result.payload)) {
       return {
@@ -234,32 +247,52 @@ async function requestJson(
   accessToken: string,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
+  timeoutMs: number,
 ): Promise<JsonOutcome> {
   signal?.throwIfAborted();
+  const combined = fetchSignal(signal, timeoutMs);
+  const timeoutFailure = (): JsonOutcome => ({
+    ok: false,
+    kind: 'network',
+    message: `GitHub API не ответил за ${timeoutMs} мс, статус create_repo не получен.`,
+  });
   let response: Response;
+  let text: string;
   try {
-    response = await fetchImpl(url, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-      },
-      signal,
-    });
-  } catch (cause) {
-    if (signal?.aborted || (cause instanceof Error && cause.name === 'AbortError')) {
+    try {
+      response = await fetchImpl(url, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+        signal: combined.signal,
+      });
+    } catch (cause) {
+      if (signal?.aborted) throw cause;
+      if (isTimeoutAbort(combined.signal)) return timeoutFailure();
+      if (cause instanceof Error && cause.name === 'AbortError') throw cause;
+      const detail = cause instanceof Error && cause.message !== '' ? ` ${cause.message}` : '';
+      return {
+        ok: false,
+        kind: 'network',
+        message: `GitHub API недоступен, статус create_repo не получен.${detail}`,
+      };
+    }
+
+    try {
+      // Тело читается под тем же таймаутом: зависший ответ тоже отменяется.
+      text = await readText(response, combined.signal);
+    } catch (cause) {
+      if (signal?.aborted) throw cause;
+      if (isTimeoutAbort(combined.signal)) return timeoutFailure();
       throw cause;
     }
-    const detail = cause instanceof Error && cause.message !== '' ? ` ${cause.message}` : '';
-    return {
-      ok: false,
-      kind: 'network',
-      message: `GitHub API недоступен, статус create_repo не получен.${detail}`,
-    };
+  } finally {
+    combined.cleanup();
   }
 
-  const text = await readText(response, signal);
   if (!response.ok) {
     return { ok: false, kind: 'github', status: response.status, message: statusMessage(response.status, text) };
   }
@@ -277,9 +310,12 @@ async function readText(
   try {
     return await response.text();
   } catch (cause) {
-    // Отмена чтения тела не маскируется под пустой ответ: AbortError
-    // пробрасывается вызывающему (как в catch fetch в requestJson).
-    if (signal?.aborted || (cause instanceof Error && cause.name === 'AbortError')) {
+    // Отмена/таймаут чтения тела не маскируются под пустой ответ: причина
+    // пробрасывается, вызывающий отличает внешний abort от таймаута.
+    if (
+      signal?.aborted ||
+      (cause instanceof Error && (cause.name === 'AbortError' || cause.name === 'TimeoutError'))
+    ) {
       throw cause;
     }
     return '';

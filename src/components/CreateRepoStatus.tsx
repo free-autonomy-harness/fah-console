@@ -14,6 +14,8 @@ interface CreateRepoStatusPanelProps {
   issueNumber: number;
   issueUrl: string;
   repositoryName: string;
+  /** Таймаут одного запроса статуса, мс (по умолчанию DEFAULT_FETCH_TIMEOUT_MS). */
+  timeoutMs?: number;
   onRepositoryCreated?: () => void;
 }
 
@@ -36,6 +38,7 @@ export function CreateRepoStatusPanel({
   issueNumber,
   issueUrl,
   repositoryName,
+  timeoutMs,
   onRepositoryCreated,
 }: CreateRepoStatusPanelProps) {
   const [state, setState] = useState<PanelState>({ status: null, error: null, loading: true });
@@ -76,6 +79,7 @@ export function CreateRepoStatusPanel({
     try {
       const result = await fetchCreateRepoStatus(accessToken, issueNumber, repositoryName, {
         signal: controller.signal,
+        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       });
       if (!mounted.current || controller.signal.aborted) return;
       const nextPhase = result.ok ? result.status.phase : phaseRef.current;
@@ -111,7 +115,7 @@ export function CreateRepoStatusPanel({
         scheduleNext();
       }
     }
-  }, [accessToken, issueNumber, repositoryName, scheduleNext]);
+  }, [accessToken, issueNumber, repositoryName, timeoutMs, scheduleNext]);
 
   // setTimeout-цепочка ссылается на актуальный refresh через ref: сам эффект
   // не перезапускается на каждый ответ, поэтому backoff не сбрасывается.
