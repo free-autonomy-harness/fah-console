@@ -298,4 +298,65 @@ describe('createRepositoryTask', () => {
     });
     expect(errorResult).toMatchObject({ ok: false, kind: 'github', status: 403 });
   });
+
+  it('зависший fetch отменяется таймаутом → network с явным сообщением', async () => {
+    const hangingFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        expect(init?.signal).toBeInstanceOf(AbortSignal);
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      })) as typeof fetch;
+    const result = await createRepositoryTask('token', validDraft, {
+      fetchImpl: hangingFetch,
+      timeoutMs: 5,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('network');
+    expect(result.message).toContain('5 мс');
+  });
+
+  it('зависшее тело ответа отменяется тем же таймаутом → network, не response', async () => {
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) =>
+      ({
+        ok: true,
+        status: 201,
+        headers: new Headers(),
+        text: () =>
+          new Promise<string>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+          }),
+      }) as unknown as Response) as typeof fetch;
+    const result = await createRepositoryTask('token', validDraft, {
+      fetchImpl,
+      timeoutMs: 5,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('network');
+    expect(result.message).toContain('5 мс');
+  });
+
+  it('внешний AbortSignal отменяет зависший fetch как AbortError', async () => {
+    const controller = new AbortController();
+    const hangingFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      })) as typeof fetch;
+    const promise = createRepositoryTask('token', validDraft, {
+      fetchImpl: hangingFetch,
+      signal: controller.signal,
+      timeoutMs: 10_000,
+    });
+    controller.abort(new DOMException('aborted by unmount', 'AbortError'));
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('без timeoutMs каждый запрос получает составной AbortSignal', async () => {
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+      return jsonResponse(createdIssue());
+    });
+    const result = await createRepositoryTask('token', validDraft, { fetchImpl });
+    expect(result).toMatchObject({ ok: true, issueNumber: 101 });
+  });
 });

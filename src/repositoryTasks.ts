@@ -1,5 +1,6 @@
 import type { AccessPolicy } from './access';
 import { requireCapability } from './access';
+import { DEFAULT_FETCH_TIMEOUT_MS, fetchSignal, isTimeoutAbort } from './auth/fetchTimeout';
 import { CORE_REPO } from './config';
 import { parseIssueUrl } from './dashboard';
 
@@ -75,6 +76,8 @@ export type CreateRepositoryTaskResult =
 export interface CreateRepositoryTaskOptions {
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
+  /** Таймаут одного запроса (fetch + чтение тела), мс. */
+  timeoutMs?: number;
   /** Контекст доступа вызывающего UI; гость отсекается до любой сети. */
   access?: AccessPolicy;
 }
@@ -169,34 +172,54 @@ export async function createRepositoryTask(
   };
   const issue = buildCreateRepoIssue(input);
   const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
   options.signal?.throwIfAborted();
+  const combined = fetchSignal(options.signal, timeoutMs);
+  const timeoutFailure = (): CreateRepositoryTaskResult => ({
+    ok: false,
+    kind: 'network',
+    message: `Не удалось создать issue: GitHub API не ответил за ${timeoutMs} мс.`,
+  });
 
   let response: Response;
+  let responseText: string;
   try {
-    response = await fetchImpl(CREATE_ISSUE_URL, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        Accept: 'application/vnd.github+json',
-        'Content-Type': 'application/json',
-        'X-GitHub-Api-Version': '2022-11-28',
-      },
-      body: JSON.stringify(issue),
-      signal: options.signal,
-    });
-  } catch (cause) {
-    if (options.signal?.aborted || (cause instanceof Error && cause.name === 'AbortError')) {
+    try {
+      response = await fetchImpl(CREATE_ISSUE_URL, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: 'application/vnd.github+json',
+          'Content-Type': 'application/json',
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+        body: JSON.stringify(issue),
+        signal: combined.signal,
+      });
+    } catch (cause) {
+      if (options.signal?.aborted) throw cause;
+      if (isTimeoutAbort(combined.signal)) return timeoutFailure();
+      if (cause instanceof Error && cause.name === 'AbortError') throw cause;
+      const detail = cause instanceof Error && cause.message !== '' ? ` ${cause.message}` : '';
+      return {
+        ok: false,
+        kind: 'network',
+        message: `Не удалось создать issue: GitHub API недоступен.${detail}`,
+      };
+    }
+
+    try {
+      // Тело читается под тем же таймаутом: зависший ответ тоже отменяется.
+      responseText = await readResponseText(response, combined.signal);
+    } catch (cause) {
+      if (options.signal?.aborted) throw cause;
+      if (isTimeoutAbort(combined.signal)) return timeoutFailure();
       throw cause;
     }
-    const detail = cause instanceof Error && cause.message !== '' ? ` ${cause.message}` : '';
-    return {
-      ok: false,
-      kind: 'network',
-      message: `Не удалось создать issue: GitHub API недоступен.${detail}`,
-    };
+  } finally {
+    combined.cleanup();
   }
 
-  const responseText = await readResponseText(response, options.signal);
   if (!response.ok) {
     return {
       ok: false,
@@ -248,9 +271,12 @@ async function readResponseText(
   try {
     return await response.text();
   } catch (cause) {
-    // Отмена чтения тела не маскируется под пустой ответ: AbortError
-    // пробрасывается вызывающему (как в catch fetch в createRepositoryTask).
-    if (signal?.aborted || (cause instanceof Error && cause.name === 'AbortError')) {
+    // Отмена/таймаут чтения тела не маскируются под пустой ответ:
+    // причина пробрасывается, вызывающий отличает внешний abort от таймаута.
+    if (
+      signal?.aborted ||
+      (cause instanceof Error && (cause.name === 'AbortError' || cause.name === 'TimeoutError'))
+    ) {
       throw cause;
     }
     return '';

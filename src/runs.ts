@@ -11,6 +11,7 @@
  */
 
 import { parseTargetManifest } from './dashboard';
+import { DEFAULT_FETCH_TIMEOUT_MS, fetchSignal, isTimeoutAbort } from './auth/fetchTimeout';
 import { CORE_REPO, KEY_AUDIT_ISSUE_NUMBER } from './config';
 import { requireCapability } from './access';
 import type { AccessPolicy } from './access';
@@ -213,6 +214,8 @@ export interface AuditEntry {
 export interface RunsRequestOptions {
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
+  /** Таймаут одного запроса (fetch + чтение тела), мс. */
+  timeoutMs?: number;
 }
 
 const ACTIVE_RUN_STATUSES = new Set(['queued', 'in_progress', 'waiting', 'requested', 'pending']);
@@ -524,6 +527,7 @@ export async function loadWorkflowCatalog(
   options: RunsRequestOptions = {},
 ): Promise<ResolvedCatalog> {
   const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
   const notes: string[] = [];
 
   const candidateRepos: string[] = [];
@@ -531,7 +535,7 @@ export async function loadWorkflowCatalog(
     if (repo !== null && !candidateRepos.includes(repo)) candidateRepos.push(repo);
   };
   for (const alias of WORKFLOW_SOURCE_ALIASES) {
-    const repo = await loadTargetRepo(alias, accessToken, fetchImpl, options.signal);
+    const repo = await loadTargetRepo(alias, accessToken, fetchImpl, options.signal, timeoutMs);
     if (repo === null) {
       notes.push(`target-манифест «${alias}» недоступен: репозиторий workflow берём из остальных кандидатов.`);
       if (alias === 'core') pushRepo(CORE_REPO);
@@ -557,6 +561,7 @@ export async function loadWorkflowCatalog(
         accessToken,
         fetchImpl,
         options.signal,
+        timeoutMs,
       );
       items = mapWorkflowList(payload);
     } catch (cause) {
@@ -592,7 +597,9 @@ async function loadTargetRepo(
   accessToken: string | null,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
+  timeoutMs: number,
 ): Promise<string | null> {
+  const combined = fetchSignal(signal, timeoutMs);
   try {
     const response = await request(
       `${GITHUB_API_URL}/repos/${CORE_REPO}/contents/targets/${alias}.yml`,
@@ -600,14 +607,18 @@ async function loadTargetRepo(
       'application/vnd.github.raw+json',
       'GET',
       fetchImpl,
-      signal,
+      combined.signal,
+      timeoutMs,
     );
+    // Тело читается под тем же таймаутом: зависший ответ тоже отменяется.
     const source = await response.text();
     const manifest = parseTargetManifest(source, alias);
     return manifest.repo;
   } catch (cause) {
     if (isAbort(cause)) throw cause;
     return null;
+  } finally {
+    combined.cleanup();
   }
 }
 
@@ -622,6 +633,7 @@ export async function loadOperatorStatus(
   options: RunsRequestOptions = {},
 ): Promise<OperatorStatus> {
   const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
   const unique = [...new Set(repos.filter((repo) => repo !== ''))];
 
   const settled = await Promise.all(
@@ -632,6 +644,7 @@ export async function loadOperatorStatus(
           accessToken,
           fetchImpl,
           options.signal,
+          timeoutMs,
         );
         if (!isRecord(payload)) {
           return {
@@ -695,6 +708,7 @@ export async function loadRunsHistory(
   options: RunsRequestOptions = {},
 ): Promise<RunHistoryResult> {
   const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
   const errors: string[] = [];
   if (workflows.length === 0) return { runs: [], errors };
 
@@ -713,6 +727,7 @@ export async function loadRunsHistory(
           accessToken,
           fetchImpl,
           options.signal,
+          timeoutMs,
         );
         if (!isRecord(payload) || !Array.isArray(payload.workflow_runs)) {
           throw new Error('GitHub runs response must contain workflow_runs array');
@@ -751,9 +766,11 @@ export async function loadWorkflowInputsSchema(
   options: RunsRequestOptions = {},
 ): Promise<InputsSchemaResult> {
   const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
   if (workflow.path === '') {
     return { schema: FALLBACK_INPUT_SCHEMAS[workflow.key], source: 'fallback', note: 'Путь workflow-файла неизвестен: форма собрана по базовым inputs.' };
   }
+  const combined = fetchSignal(options.signal, timeoutMs);
   try {
     const response = await request(
       `${GITHUB_API_URL}/repos/${workflow.repo}/contents/${workflow.path}`,
@@ -761,8 +778,10 @@ export async function loadWorkflowInputsSchema(
       'application/vnd.github.raw+json',
       'GET',
       fetchImpl,
-      options.signal,
+      combined.signal,
+      timeoutMs,
     );
+    // Тело читается под тем же таймаутом: зависший ответ тоже отменяется.
     const source = await response.text();
     const parsed = parseWorkflowInputs(source);
     if (parsed === null) {
@@ -775,11 +794,16 @@ export async function loadWorkflowInputsSchema(
     return { schema: parsed, source: 'workflow', note: null };
   } catch (cause) {
     if (isAbort(cause)) throw cause;
+    const reason = isTimeoutAbort(combined.signal)
+      ? `GitHub API не ответил за ${timeoutMs} мс`
+      : asMessage(cause);
     return {
       schema: FALLBACK_INPUT_SCHEMAS[workflow.key],
       source: 'fallback',
-      note: `Inputs «${workflow.name}» не удалось прочитать (${asMessage(cause)}): форма собрана по базовым inputs.`,
+      note: `Inputs «${workflow.name}» не удалось прочитать (${reason}): форма собрана по базовым inputs.`,
     };
+  } finally {
+    combined.cleanup();
   }
 }
 
@@ -801,9 +825,11 @@ export async function dispatchWorkflow(
   options: RunsRequestOptions = {},
 ): Promise<WorkflowActionResult> {
   const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
   if (ref.trim() === '') {
     return { ok: false, kind: 'validation', message: 'Не определён ref (default branch) для запуска.' };
   }
+  const combined = fetchSignal(options.signal, timeoutMs);
   try {
     const response = await request(
       `${GITHUB_API_URL}/repos/${workflow.repo}/actions/workflows/${workflow.workflowId}/dispatches`,
@@ -811,14 +837,15 @@ export async function dispatchWorkflow(
       'application/vnd.github+json',
       'POST',
       fetchImpl,
-      options.signal,
+      combined.signal,
+      timeoutMs,
       JSON.stringify({ ref: ref.trim(), inputs }),
     );
     if (response.status === 204 || response.status === 201) {
       return dispatchAccepted(workflow, ref.trim());
     }
     if (response.status === 200) {
-      const text = await safeText(response);
+      const text = await safeText(response, combined.signal, timeoutMs);
       const payload = parseJson(text);
       const runLink = dispatchRunLink(payload, workflow.repo);
       const runId = dispatchRunId(payload);
@@ -832,7 +859,7 @@ export async function dispatchWorkflow(
       }
       return dispatchAccepted(workflow, ref.trim(), runId);
     }
-    const text = await safeText(response);
+    const text = await safeText(response, combined.signal, timeoutMs);
     if (!response.ok) return githubActionFailure(response.status, text);
     return {
       ok: false,
@@ -840,8 +867,14 @@ export async function dispatchWorkflow(
       message: `GitHub ответил ${response.status} без подтверждения запуска; проверьте список прогонов перед повтором.`,
     };
   } catch (cause) {
+    if (options.signal?.aborted) throw cause;
     if (isAbort(cause)) throw cause;
+    if (isTimeoutAbort(combined.signal)) {
+      return { ok: false, kind: 'network', message: timeoutMessage('запуска workflow', timeoutMs) };
+    }
     return { ok: false, kind: 'network', message: networkMessage('запуска workflow') };
+  } finally {
+    combined.cleanup();
   }
 }
 
@@ -916,6 +949,8 @@ export async function cancelWorkflowRun(
   options: RunsRequestOptions = {},
 ): Promise<WorkflowActionResult> {
   const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
+  const combined = fetchSignal(options.signal, timeoutMs);
   try {
     const response = await request(
       `${GITHUB_API_URL}/repos/${run.repo}/actions/runs/${run.id}/cancel`,
@@ -923,12 +958,13 @@ export async function cancelWorkflowRun(
       'application/vnd.github+json',
       'POST',
       fetchImpl,
-      options.signal,
+      combined.signal,
+      timeoutMs,
     );
     if (response.status === 202 || response.status === 200) {
       return { ok: true, link: run.htmlUrl, detail: `Отмена запрошена для run ${run.id}.` };
     }
-    const text = await safeText(response);
+    const text = await safeText(response, combined.signal, timeoutMs);
     if (!response.ok) return githubActionFailure(response.status, text);
     return {
       ok: false,
@@ -936,8 +972,14 @@ export async function cancelWorkflowRun(
       message: `GitHub ответил ${response.status} на cancel; проверьте статус прогона в списке.`,
     };
   } catch (cause) {
+    if (options.signal?.aborted) throw cause;
     if (isAbort(cause)) throw cause;
+    if (isTimeoutAbort(combined.signal)) {
+      return { ok: false, kind: 'network', message: timeoutMessage('отмены прогона', timeoutMs) };
+    }
     return { ok: false, kind: 'network', message: networkMessage('отмены прогона') };
+  } finally {
+    combined.cleanup();
   }
 }
 
@@ -952,9 +994,11 @@ export async function postIssueComment(
   options: RunsRequestOptions = {},
 ): Promise<WorkflowActionResult> {
   const fetchImpl = options.fetchImpl ?? fetch;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
   if (!Number.isInteger(issueNumber) || issueNumber <= 0) {
     return { ok: false, kind: 'validation', message: 'Номер задачи должен быть положительным целым числом.' };
   }
+  const combined = fetchSignal(options.signal, timeoutMs);
   try {
     const response = await request(
       `${GITHUB_API_URL}/repos/${CORE_REPO}/issues/${issueNumber}/comments`,
@@ -962,10 +1006,11 @@ export async function postIssueComment(
       'application/vnd.github+json',
       'POST',
       fetchImpl,
-      options.signal,
+      combined.signal,
+      timeoutMs,
       JSON.stringify({ body }),
     );
-    const text = await safeText(response);
+    const text = await safeText(response, combined.signal, timeoutMs);
     if (!response.ok) return githubActionFailure(response.status, text);
     const payload = parseJson(text);
     const link = isRecord(payload) ? commentLink(payload.html_url, issueNumber) : null;
@@ -978,8 +1023,14 @@ export async function postIssueComment(
       message: `GitHub не подтвердил комментарий к #${issueNumber}: в ответе нет ссылки. Проверьте issue перед повтором.`,
     };
   } catch (cause) {
+    if (options.signal?.aborted) throw cause;
     if (isAbort(cause)) throw cause;
+    if (isTimeoutAbort(combined.signal)) {
+      return { ok: false, kind: 'network', message: timeoutMessage(`комментария к #${issueNumber}`, timeoutMs) };
+    }
     return { ok: false, kind: 'network', message: networkMessage(`комментария к #${issueNumber}`) };
+  } finally {
+    combined.cleanup();
   }
 }
 
@@ -1082,20 +1133,28 @@ async function requestJson(
   accessToken: string | null,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
+  timeoutMs: number,
 ): Promise<unknown> {
-  const response = await request(
-    url,
-    accessToken,
-    'application/vnd.github+json',
-    'GET',
-    fetchImpl,
-    signal,
-  );
-  const text = await safeText(response);
+  const combined = fetchSignal(signal, timeoutMs);
   try {
-    return JSON.parse(text) as unknown;
-  } catch {
-    throw new Error('GitHub вернул некорректный JSON.');
+    const response = await request(
+      url,
+      accessToken,
+      'application/vnd.github+json',
+      'GET',
+      fetchImpl,
+      combined.signal,
+      timeoutMs,
+    );
+    // Тело читается под тем же таймаутом: зависший ответ тоже отменяется.
+    const text = await safeText(response, combined.signal, timeoutMs);
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      throw new Error('GitHub вернул некорректный JSON.');
+    }
+  } finally {
+    combined.cleanup();
   }
 }
 
@@ -1105,10 +1164,11 @@ async function request(
   accept: string,
   method: 'GET' | 'POST',
   fetchImpl: typeof fetch,
-  signal: AbortSignal | undefined,
+  combined: AbortSignal,
+  timeoutMs: number,
   body?: string,
 ): Promise<Response> {
-  signal?.throwIfAborted();
+  combined.throwIfAborted();
   let response: Response;
   try {
     response = await fetchImpl(url, {
@@ -1120,10 +1180,13 @@ async function request(
         ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
       },
       ...(method === 'POST' && body !== undefined ? { body } : {}),
-      signal,
+      signal: combined,
     });
   } catch (cause) {
-    if (signal?.aborted || (cause instanceof Error && cause.name === 'AbortError')) throw cause;
+    if (isTimeoutAbort(combined)) {
+      throw new Error(`GitHub API не ответил за ${timeoutMs} мс. Проверьте соединение и попробуйте ещё раз.`);
+    }
+    if (combined.aborted || (cause instanceof Error && cause.name === 'AbortError')) throw cause;
     throw new Error('GitHub API недоступен. Проверьте соединение и попробуйте ещё раз.');
   }
   if (!response.ok && method === 'GET') {
@@ -1144,13 +1207,24 @@ function networkMessage(action: string): string {
   return `GitHub API недоступен во время ${action}. Проверьте соединение и попробуйте ещё раз.`;
 }
 
-async function safeText(response: Response): Promise<string> {
+function timeoutMessage(action: string, timeoutMs: number): string {
+  return `GitHub API не ответил за ${timeoutMs} мс во время ${action}. Проверьте соединение и попробуйте ещё раз.`;
+}
+
+async function safeText(
+  response: Response,
+  signal: AbortSignal,
+  timeoutMs: number,
+): Promise<string> {
   try {
     return await response.text();
   } catch (cause) {
-    // Отмена чтения тела не маскируется под пустой ответ: AbortError
-    // пробрасывается вызывающему (как в catch fetch в request).
-    if (isAbort(cause)) throw cause;
+    // Отмена/таймаут чтения тела не маскируются под пустой ответ:
+    // причина пробрасывается, вызывающий отличает внешний abort от таймаута.
+    if (isTimeoutAbort(signal)) {
+      throw new Error(`GitHub API не ответил за ${timeoutMs} мс. Проверьте соединение и попробуйте ещё раз.`);
+    }
+    if (signal.aborted || isAbort(cause)) throw cause;
     return '';
   }
 }

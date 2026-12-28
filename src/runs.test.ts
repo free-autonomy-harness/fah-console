@@ -1156,3 +1156,196 @@ describe('ошибки и края мутирующих действий', () =>
     expect(result.notes.some((note) => note.includes(WORKFLOW_NAMES.dispatch))).toBe(true);
   });
 });
+
+describe('таймауты и отмена сетевых запросов', () => {
+  const hangingFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+    new Promise<Response>((_resolve, reject) => {
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+      init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+    })) as typeof fetch;
+
+  it('dispatch: зависший fetch отменяется таймаутом → network с 5 мс', async () => {
+    const result = await dispatchWorkflow('token', workflow(), 'main', {}, {
+      fetchImpl: hangingFetch,
+      timeoutMs: 5,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('network');
+    expect(result.message).toContain('5 мс');
+  });
+
+  it('dispatch: зависшее тело ответа отменяется тем же таймаутом → network', async () => {
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) =>
+      ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        text: () =>
+          new Promise<string>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+          }),
+      }) as unknown as Response) as typeof fetch;
+    const result = await dispatchWorkflow('token', workflow(), 'main', {}, {
+      fetchImpl,
+      timeoutMs: 5,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('network');
+    expect(result.message).toContain('5 мс');
+  });
+
+  it('dispatch: внешний AbortSignal отменяет зависший fetch как AbortError', async () => {
+    const controller = new AbortController();
+    const promise = dispatchWorkflow('token', workflow(), 'main', {}, {
+      fetchImpl: hangingFetch,
+      signal: controller.signal,
+      timeoutMs: 10_000,
+    });
+    controller.abort(new DOMException('aborted by unmount', 'AbortError'));
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('cancel: зависший fetch отменяется таймаутом → network с 5 мс', async () => {
+    const active = mapWorkflowRun(runPayload({ status: 'in_progress', conclusion: null }), CORE_REPO)!;
+    const result = await cancelWorkflowRun('token', active, {
+      fetchImpl: hangingFetch,
+      timeoutMs: 5,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('network');
+    expect(result.message).toContain('5 мс');
+  });
+
+  it('cancel: внешний AbortSignal отменяет зависший fetch как AbortError', async () => {
+    const controller = new AbortController();
+    const active = mapWorkflowRun(runPayload({ status: 'in_progress', conclusion: null }), CORE_REPO)!;
+    const promise = cancelWorkflowRun('token', active, {
+      fetchImpl: hangingFetch,
+      signal: controller.signal,
+      timeoutMs: 10_000,
+    });
+    controller.abort(new DOMException('aborted by unmount', 'AbortError'));
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('postIssueComment: зависший fetch отменяется таймаутом → network с 5 мс', async () => {
+    const result = await postIssueComment('token', 66, RETRY_COMMENT_BODY, {
+      fetchImpl: hangingFetch,
+      timeoutMs: 5,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('network');
+    expect(result.message).toContain('5 мс');
+  });
+
+  it('postIssueComment: зависшее тело ответа отменяется тем же таймаутом → network', async () => {
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) =>
+      ({
+        ok: true,
+        status: 201,
+        headers: new Headers(),
+        text: () =>
+          new Promise<string>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+          }),
+      }) as unknown as Response) as typeof fetch;
+    const result = await postIssueComment('token', 66, RETRY_COMMENT_BODY, {
+      fetchImpl,
+      timeoutMs: 5,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('network');
+    expect(result.message).toContain('5 мс');
+  });
+
+  it('postIssueComment: внешний AbortSignal отменяет зависший fetch как AbortError', async () => {
+    const controller = new AbortController();
+    const promise = postIssueComment('token', 66, RETRY_COMMENT_BODY, {
+      fetchImpl: hangingFetch,
+      signal: controller.signal,
+      timeoutMs: 10_000,
+    });
+    controller.abort(new DOMException('aborted by unmount', 'AbortError'));
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('loadWorkflowCatalog: зависший fetch каталога отменяется таймаутом → note с 5 мс', async () => {
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith('/contents/targets/core.yml')) {
+        return text(`alias: core\nrepo: ${CORE_REPO}\n`);
+      }
+      if (url.pathname.endsWith('/contents/targets/work.yml')) return text('missing', 404);
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      });
+    }) as typeof fetch;
+    const result = await loadWorkflowCatalog('token', { fetchImpl, timeoutMs: 5 });
+    expect(result.workflows).toEqual([]);
+    expect(result.notes.join(' ')).toContain('5 мс');
+  });
+
+  it('loadOperatorStatus: зависший fetch отменяется таймаутом → ошибка в note, не вечное ожидание', async () => {
+    const result = await loadOperatorStatus('token', [CORE_REPO], {
+      fetchImpl: hangingFetch,
+      timeoutMs: 5,
+    });
+    expect(result.isOperator).toBe(false);
+    expect(result.repos).toEqual([]);
+    expect(result.note ?? '').toContain('5 мс');
+  });
+
+  it('loadRunsHistory: зависший fetch отменяется таймаутом → errors per-repo с 5 мс', async () => {
+    const result = await loadRunsHistory('token', [workflow()], {
+      fetchImpl: hangingFetch,
+      timeoutMs: 5,
+    });
+    expect(result.runs).toEqual([]);
+    expect(result.errors.join(' ')).toContain('5 мс');
+  });
+
+  it('loadWorkflowInputsSchema: зависшее тело ответа отменяется таймаутом → fallback с 5 мс', async () => {
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) =>
+      ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        text: () =>
+          new Promise<string>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+          }),
+      }) as unknown as Response) as typeof fetch;
+    const result = await loadWorkflowInputsSchema('token', workflow(), {
+      fetchImpl,
+      timeoutMs: 5,
+    });
+    expect(result.source).toBe('fallback');
+    expect(result.note ?? '').toContain('5 мс');
+  });
+
+  it('читающие функции: внешний AbortSignal отменяет зависший fetch как AbortError', async () => {
+    const controller = new AbortController();
+    const promise = loadOperatorStatus('token', [CORE_REPO], {
+      fetchImpl: hangingFetch,
+      signal: controller.signal,
+      timeoutMs: 10_000,
+    });
+    controller.abort(new DOMException('aborted by unmount', 'AbortError'));
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('каждый запрос получает составной AbortSignal (cancel)', async () => {
+    const active = mapWorkflowRun(runPayload({ status: 'in_progress', conclusion: null }), CORE_REPO)!;
+    const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+      return new Response(null, { status: 202 });
+    });
+    const result = await cancelWorkflowRun('token', active, { fetchImpl });
+    expect(result).toMatchObject({ ok: true, link: active.htmlUrl });
+  });
+});

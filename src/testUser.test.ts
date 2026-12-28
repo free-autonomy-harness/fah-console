@@ -687,4 +687,105 @@ describe('testUser: загрузка результатов', () => {
     expect(result.diaryUnavailable).toBe(true);
     expect(result.warnings.join(' ')).toContain('некорректный JSON');
   });
+
+  it('зависший fetch дневника отменяется таймаутом → предупреждение с 5 мс, прогоны живы', async () => {
+    const base = mockFetch({ diary: [diaryNote()], runs: [] });
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/issues/15/comments')) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        });
+      }
+      return base(input, init);
+    }) as typeof fetch;
+    const result = await loadTestUserResults(TOKEN, { fetchImpl, timeoutMs: 5 });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.diaryUnavailable).toBe(true);
+    expect(result.warnings.join(' ')).toContain('5 мс');
+    expect(result.runs).toEqual([]);
+  });
+
+  it('зависшее тело ответа дневника отменяется тем же таймаутом → предупреждение с 5 мс', async () => {
+    const base = mockFetch({ diary: [diaryNote()], runs: [] });
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/issues/15/comments')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          text: () =>
+            new Promise<string>((_resolve, reject) => {
+              init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+            }),
+        } as unknown as Response;
+      }
+      return base(input, init);
+    }) as typeof fetch;
+    const result = await loadTestUserResults(TOKEN, { fetchImpl, timeoutMs: 5 });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.diaryUnavailable).toBe(true);
+    expect(result.warnings.join(' ')).toContain('5 мс');
+  });
+
+  it('зависший fetch прогонов отменяется таймаутом → прогоны недоступны с 5 мс, дневник показан', async () => {
+    const base = mockFetch({ diary: [diaryNote()], runs: [] });
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/runs?')) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        });
+      }
+      return base(input, init);
+    }) as typeof fetch;
+    const result = await loadTestUserResults(TOKEN, { fetchImpl, timeoutMs: 5 });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.runsUnavailable).toBe(true);
+    expect(result.verdicts).toHaveLength(1);
+    expect(result.warnings.join(' ')).toContain('5 мс');
+  });
+
+  it('зависший каталог workflow отменяется таймаутом → прогоны недоступны, дневник показан', async () => {
+    const base = mockFetch({ diary: [diaryNote()], runs: [] });
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/actions/workflows?')) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        });
+      }
+      return base(input, init);
+    }) as typeof fetch;
+    const result = await loadTestUserResults(TOKEN, { fetchImpl, timeoutMs: 5 });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.runsUnavailable).toBe(true);
+    expect(result.verdicts).toHaveLength(1);
+  });
+
+  it('внешний AbortSignal отменяет зависший fetch как AbortError, а не предупреждение', async () => {
+    const controller = new AbortController();
+    const base = mockFetch({ diary: [diaryNote()], runs: [] });
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes('/issues/15/comments')) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+        });
+      }
+      return base(input, init);
+    }) as typeof fetch;
+    const promise = loadTestUserResults(TOKEN, {
+      fetchImpl,
+      signal: controller.signal,
+      timeoutMs: 10_000,
+    });
+    controller.abort(new DOMException('aborted by unmount', 'AbortError'));
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
+  });
 });
