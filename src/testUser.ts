@@ -32,6 +32,7 @@ import {
   TEST_USER_RUNS_LIMIT,
   TEST_USER_VERDICT_LIMIT,
 } from './config';
+import { DEFAULT_FETCH_TIMEOUT_MS, fetchSignal, isTimeoutAbort } from './auth/fetchTimeout';
 import { HARNESS_BOT_LOGIN } from './dashboard';
 import { getStatusMessage, loadWorkflowCatalog, mapWorkflowRun } from './runs';
 import type { RunRecord } from './runs';
@@ -133,6 +134,8 @@ export type TestUserLoadResult =
 export interface TestUserRequestOptions {
   fetchImpl?: typeof fetch;
   signal?: AbortSignal;
+  /** Таймаут одного запроса (fetch + чтение тела), мс. */
+  timeoutMs?: number;
 }
 
 /** Человеческая подпись токена вердикта. */
@@ -483,12 +486,21 @@ export async function loadTestUserResults(
 ): Promise<TestUserLoadResult> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const { signal } = options;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
   const warnings: string[] = [];
 
   let diaryComments: unknown[] | null = null;
   let diaryError: string | null = null;
   try {
-    diaryComments = await fetchAllComments(accessToken, TEST_USER_REPO, TEST_USER_DIARY_ISSUE_NUMBER, DIARY_MAX_PAGES, fetchImpl, signal);
+    diaryComments = await fetchAllComments(
+      accessToken,
+      TEST_USER_REPO,
+      TEST_USER_DIARY_ISSUE_NUMBER,
+      DIARY_MAX_PAGES,
+      fetchImpl,
+      signal,
+      timeoutMs,
+    );
   } catch (cause) {
     throwIfAborted(signal, cause);
     diaryError = asMessage(cause);
@@ -499,7 +511,7 @@ export async function loadTestUserResults(
   let runsError: string | null = null;
   let workflowRunsUrl: string | null = null;
   try {
-    const catalog = await loadWorkflowCatalog(accessToken, { fetchImpl, signal });
+    const catalog = await loadWorkflowCatalog(accessToken, { fetchImpl, signal, timeoutMs });
     const workflow = catalog.workflows.find((item) => item.key === 'testUser') ?? null;
     if (workflow === null) {
       runsError = 'workflow «work / test-user» не найден в каталоге workflow.';
@@ -514,6 +526,7 @@ export async function loadTestUserResults(
         accessToken,
         fetchImpl,
         signal,
+        timeoutMs,
       );
       if (!isRecord(payload) || !Array.isArray(payload.workflow_runs)) {
         throw new Error('GitHub runs response must contain workflow_runs array');
@@ -552,7 +565,7 @@ export async function loadTestUserResults(
   }
 
   if (verdicts.length > 0) {
-    const enriched = await enrichVerdicts(accessToken, verdicts, fetchImpl, signal);
+    const enriched = await enrichVerdicts(accessToken, verdicts, fetchImpl, signal, timeoutMs);
     if (enriched.failed) {
       warnings.push('Полные вердикты из учредительных issue не загрузились: показаны сводки дневника.');
     }
@@ -574,6 +587,7 @@ async function enrichVerdicts(
   verdicts: TestUserVerdictEntry[],
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
+  timeoutMs: number,
 ): Promise<{ failed: boolean }> {
   const byIssue = new Map<string, TestUserVerdictEntry[]>();
   for (const entry of verdicts) {
@@ -590,7 +604,7 @@ async function enrichVerdicts(
     const repo = entries[0]!.issueRepo!;
     const numberText = String(entries[0]!.issueNumber!);
     try {
-      const comments = await fetchAllComments(accessToken, repo, Number(numberText), ISSUE_MAX_PAGES, fetchImpl, signal);
+      const comments = await fetchAllComments(accessToken, repo, Number(numberText), ISSUE_MAX_PAGES, fetchImpl, signal, timeoutMs);
       let latestBody: string | null = null;
       for (const comment of comments) {
         if (
@@ -674,6 +688,7 @@ async function fetchAllComments(
   maxPages: number,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
+  timeoutMs: number,
 ): Promise<unknown[]> {
   // Fail-closed до любого fetch с Authorization: только allowlist repo и
   // положительный целый номер issue.
@@ -686,6 +701,7 @@ async function fetchAllComments(
       accessToken,
       fetchImpl,
       signal,
+      timeoutMs,
     );
     if (!Array.isArray(payload)) throw new Error('GitHub comments response must be an array');
     return { items: payload, link };
@@ -696,7 +712,7 @@ async function fetchAllComments(
 
   let lastPage = parseLastPageFromLinkHeader(first.link);
   if (lastPage === null) {
-    const total = await probeIssueCommentCount(accessToken, repo, issueNumber, fetchImpl, signal);
+    const total = await probeIssueCommentCount(accessToken, repo, issueNumber, fetchImpl, signal, timeoutMs);
     if (total !== null) lastPage = Math.ceil(total / COMMENTS_PAGE_SIZE);
   }
 
@@ -727,6 +743,7 @@ async function probeIssueCommentCount(
   issueNumber: number,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
+  timeoutMs: number,
 ): Promise<number | null> {
   try {
     const payload = await requestJson(
@@ -734,6 +751,7 @@ async function probeIssueCommentCount(
       accessToken,
       fetchImpl,
       signal,
+      timeoutMs,
     );
     if (!isRecord(payload)) return null;
     const count = payload.comments;
@@ -749,8 +767,13 @@ async function requestJson(
   accessToken: string | null,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
+  timeoutMs: number,
 ): Promise<unknown> {
-  return (await requestJsonWithLink(url, accessToken, fetchImpl, signal)).payload;
+  return (await requestJsonWithLink(url, accessToken, fetchImpl, signal, timeoutMs)).payload;
+}
+
+function timeoutError(timeoutMs: number): Error {
+  return new Error(`GitHub API не ответил за ${timeoutMs} мс. Проверьте соединение и попробуйте ещё раз.`);
 }
 
 async function requestJsonWithLink(
@@ -758,26 +781,43 @@ async function requestJsonWithLink(
   accessToken: string | null,
   fetchImpl: typeof fetch,
   signal: AbortSignal | undefined,
+  timeoutMs: number,
 ): Promise<{ payload: unknown; link: string | null }> {
   signal?.throwIfAborted();
+  const combined = fetchSignal(signal, timeoutMs);
   let response: Response;
+  let link: string | null;
+  let text: string;
   try {
-    response = await fetchImpl(url, {
-      method: 'GET',
-      headers: {
-        ...(accessToken !== null ? { Authorization: `Bearer ${accessToken}` } : {}),
-        Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-      },
-      signal,
-    });
-  } catch (cause) {
-    if (signal?.aborted || (cause instanceof Error && cause.name === 'AbortError')) throw cause;
-    throw new Error('GitHub API недоступен. Проверьте соединение и попробуйте ещё раз.');
+    try {
+      response = await fetchImpl(url, {
+        method: 'GET',
+        headers: {
+          ...(accessToken !== null ? { Authorization: `Bearer ${accessToken}` } : {}),
+          Accept: 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+        signal: combined.signal,
+      });
+    } catch (cause) {
+      if (signal?.aborted) throw cause;
+      if (isTimeoutAbort(combined.signal)) throw timeoutError(timeoutMs);
+      if (cause instanceof Error && cause.name === 'AbortError') throw cause;
+      throw new Error('GitHub API недоступен. Проверьте соединение и попробуйте ещё раз.');
+    }
+    if (!response.ok) throw new Error(getStatusMessage(response.status));
+    link = response.headers?.get?.('link') ?? response.headers?.get?.('Link') ?? null;
+    try {
+      // Тело читается под тем же таймаутом: зависший ответ тоже отменяется.
+      text = await safeText(response, combined.signal);
+    } catch (cause) {
+      if (signal?.aborted) throw cause;
+      if (isTimeoutAbort(combined.signal)) throw timeoutError(timeoutMs);
+      throw cause;
+    }
+  } finally {
+    combined.cleanup();
   }
-  if (!response.ok) throw new Error(getStatusMessage(response.status));
-  const link = response.headers?.get?.('link') ?? response.headers?.get?.('Link') ?? null;
-  const text = await safeText(response, signal);
   try {
     return { payload: JSON.parse(text) as unknown, link };
   } catch {
@@ -787,14 +827,16 @@ async function requestJsonWithLink(
 
 async function safeText(
   response: Response,
-  signal: AbortSignal | undefined,
+  signal: AbortSignal,
 ): Promise<string> {
   try {
     return await response.text();
   } catch (cause) {
-    // Отмена чтения тела не маскируется под пустой ответ: AbortError
-    // пробрасывается вызывающему (как в catch fetch в requestJsonWithLink).
-    throwIfAborted(signal, cause);
+    // Отмена/таймаут чтения тела не маскируются под пустой ответ:
+    // причина пробрасывается, вызывающий отличает внешний abort от таймаута.
+    if (signal.aborted || (cause instanceof Error && (cause.name === 'AbortError' || cause.name === 'TimeoutError'))) {
+      throw cause;
+    }
     return '';
   }
 }
