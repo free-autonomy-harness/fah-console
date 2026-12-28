@@ -153,6 +153,9 @@ describe('GitHub dashboard loading', () => {
         issueNumber === 60
           ? json([
               {
+                // Автор — бот harness: PR-ссылка без state-маркера
+                // принимается только от доверенного автора.
+                user: { login: 'free-autonomy-harness-bot[bot]' },
                 body: '## Harness: что происходит\n\n- ✅ **[Pull request](https://github.com/free-autonomy-harness/fain/pull/44)**: done',
               },
               {

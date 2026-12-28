@@ -395,6 +395,69 @@ describe('fetchCreateRepoStatus', () => {
     });
     expect(result).toMatchObject({ ok: false, kind: 'github', status: 500 });
   });
+
+  it('зависший fetch отменяется таймаутом → network с явным сообщением', async () => {
+    const hangingFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        expect(init?.signal).toBeInstanceOf(AbortSignal);
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      })) as typeof fetch;
+    const result = await fetchCreateRepoStatus('token', 77, REPO, {
+      fetchImpl: hangingFetch,
+      timeoutMs: 5,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('network');
+    expect(result.message).toContain('5 мс');
+  });
+
+  it('зависшее тело ответа отменяется тем же таймаутом → network, не response', async () => {
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) =>
+      ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        text: () =>
+          new Promise<string>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+          }),
+      }) as unknown as Response) as typeof fetch;
+    const result = await fetchCreateRepoStatus('token', 77, REPO, {
+      fetchImpl,
+      timeoutMs: 5,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('network');
+    expect(result.message).toContain('5 мс');
+  });
+
+  it('внешний AbortSignal отменяет зависший fetch как AbortError', async () => {
+    const controller = new AbortController();
+    const hangingFetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+      })) as typeof fetch;
+    const promise = fetchCreateRepoStatus('token', 77, REPO, {
+      fetchImpl: hangingFetch,
+      signal: controller.signal,
+      timeoutMs: 10_000,
+    });
+    controller.abort(new DOMException('aborted by unmount', 'AbortError'));
+    await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('без timeoutMs каждый запрос получает составной AbortSignal', async () => {
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+      const url = String(input);
+      const payload = url.includes('/comments') ? [] : issuePayload();
+      return new Response(JSON.stringify(payload), { status: 200 });
+    }) as typeof fetch;
+    const result = await fetchCreateRepoStatus('token', 77, REPO, { fetchImpl });
+    expect(result.ok).toBe(true);
+  });
 });
 
 describe('terminal-фазы и backoff опроса', () => {

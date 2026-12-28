@@ -359,6 +359,28 @@ describe('parseModuleRegistry', () => {
     expect(mod.readmeUrl).toBe('https://example.com/README');
     expect(mod.entrypointUrl).toBeNull();
   });
+
+  it('отклоняет dot-segments и обходные пути в readme/entrypoint (не уводит в чужой репозиторий)', () => {
+    const parsed = parseModuleRegistry(
+      JSON.stringify([
+        { name: 'escape', repo: 'free-autonomy-harness/fah-core', readme: '../../fah-docs/README.md' },
+        { name: 'dot', repo: 'o/r', readme: './README.md', entrypoint: 'docs/../x.md' },
+        { name: 'encoded', repo: 'o/r', readme: '%2e%2e/%2e%2e/x.md', entrypoint: '..%2fx.md' },
+        { name: 'backslash', repo: 'o/r', readme: '..\\..\\x.md' },
+        { name: 'ok', repo: 'o/r', readme: 'docs/x.md', entrypoint: 'README.md' },
+      ]),
+    );
+    expect(parsed.malformedCount).toBe(0);
+    const byName = Object.fromEntries(parsed.modules.map((mod) => [mod.name, mod]));
+    expect(byName.escape?.readmeUrl).toBeNull();
+    expect(byName.dot?.readmeUrl).toBeNull();
+    expect(byName.dot?.entrypointUrl).toBeNull();
+    expect(byName.encoded?.readmeUrl).toBeNull();
+    expect(byName.encoded?.entrypointUrl).toBeNull();
+    expect(byName.backslash?.readmeUrl).toBeNull();
+    expect(byName.ok?.readmeUrl).toBe('https://github.com/o/r/blob/HEAD/docs/x.md');
+    expect(byName.ok?.entrypointUrl).toBe('https://github.com/o/r/blob/HEAD/README.md');
+  });
 });
 
 describe('fetchEventFeed / fetchModuleRegistry', () => {

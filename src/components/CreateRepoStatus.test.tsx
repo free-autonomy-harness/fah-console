@@ -36,7 +36,12 @@ function deferred(): Deferred {
   return { promise, resolve };
 }
 
-const fetchCalls: Array<{ issueNumber: number; repositoryName: string; signal: AbortSignal | undefined }> = [];
+const fetchCalls: Array<{
+  issueNumber: number;
+  repositoryName: string;
+  signal: AbortSignal | undefined;
+  timeoutMs: number | undefined;
+}> = [];
 const queue: Deferred[] = [];
 
 /** Заранее готовит ответ для следующего вызова fetchCreateRepoStatus. */
@@ -54,9 +59,14 @@ vi.mock('../createRepoStatus', async (importOriginal) => {
       _token: string,
       issueNumber: number,
       repositoryName: string,
-      options?: { signal?: AbortSignal },
+      options?: { signal?: AbortSignal; timeoutMs?: number },
     ) => {
-      fetchCalls.push({ issueNumber, repositoryName, signal: options?.signal });
+      fetchCalls.push({
+        issueNumber,
+        repositoryName,
+        signal: options?.signal,
+        timeoutMs: options?.timeoutMs,
+      });
       const next = queue.shift();
       if (next !== undefined) return next.promise;
       return new Promise<CreateRepoStatusResult>(() => undefined);
@@ -80,7 +90,10 @@ function statusResult(phase: 'pending' | 'active' | 'done' | 'needs-approval'): 
   };
 }
 
-function renderPanel(issueUrl = 'https://github.com/free-autonomy-harness/fah-core/issues/77'): string {
+function renderPanel(
+  issueUrl = 'https://github.com/free-autonomy-harness/fah-core/issues/77',
+  timeoutMs?: number,
+): string {
   effects.length = 0;
   return renderToStaticMarkup(
     <CreateRepoStatusPanel
@@ -88,13 +101,14 @@ function renderPanel(issueUrl = 'https://github.com/free-autonomy-harness/fah-co
       issueNumber={77}
       issueUrl={issueUrl}
       repositoryName="fah-console-e2e"
+      {...(timeoutMs !== undefined ? { timeoutMs } : {})}
     />,
   );
 }
 
 /** Монтирует панель: исполняет все эффекты и возвращает cleanup polling-эффекта. */
-function mount(): () => void {
-  renderPanel();
+function mount(timeoutMs?: number): () => void {
+  renderPanel(undefined, timeoutMs);
   let cleanup: (() => void) | undefined;
   for (const effect of effects) {
     const result = effect();
@@ -139,6 +153,19 @@ describe('CreateRepoStatusPanel: abort и backoff', () => {
     cleanup();
     expect(signal?.aborted).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('пробрасывает timeoutMs в fetchCreateRepoStatus (и не задаёт, если проп не передан)', () => {
+    enqueue();
+    const cleanupDefault = mount();
+    expect(fetchCalls[0]?.timeoutMs).toBeUndefined();
+    cleanupDefault();
+    fetchCalls.length = 0;
+
+    enqueue();
+    const cleanupTimed = mount(1234);
+    expect(fetchCalls[0]?.timeoutMs).toBe(1234);
+    cleanupTimed();
   });
 
   it('unmount во время опроса: поздний ответ не ошибка и не новый таймер', async () => {

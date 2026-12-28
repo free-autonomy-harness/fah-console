@@ -375,6 +375,26 @@ function repoUrl(value: unknown): string | null {
   return `https://github.com/${slug}`;
 }
 
+/**
+ * Безопасный относительный путь внутри репозитория: без dot-сегментов
+ * (`.`/`..`), обратных слэшей и закодированных разделителей/точек, иначе
+ * URL-нормализация уведёт ссылку в чужой путь (encodeURIComponent('..') === '..').
+ */
+function isSafeRepoPath(raw: string): boolean {
+  if (raw.includes('://') || raw.startsWith('/') || raw.includes('\\')) return false;
+  for (const segment of raw.split('/')) {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch {
+      return false;
+    }
+    if (decoded === '.' || decoded === '..') return false;
+    if (decoded.includes('/') || decoded.includes('\\') || decoded.includes('\0')) return false;
+  }
+  return true;
+}
+
 /** https-ссылка — как есть; путь в модуле-репозитории — ссылка на blob HEAD. */
 function fileUrl(value: unknown, repo: unknown): string | null {
   const asHttps = optionalHttpsUrl(value);
@@ -383,7 +403,7 @@ function fileUrl(value: unknown, repo: unknown): string | null {
   const repoSlug = optionalNonEmptyString(repo);
   if (raw === null || repoSlug === null) return null;
   if (!REPO_SLUG_PATTERN.test(repoSlug.trim())) return null;
-  if (raw.includes('://') || raw.startsWith('/')) return null;
+  if (!isSafeRepoPath(raw)) return null;
   return `https://github.com/${repoSlug.trim()}/blob/HEAD/${raw
     .split('/')
     .map(encodeURIComponent)

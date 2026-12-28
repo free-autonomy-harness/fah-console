@@ -305,12 +305,14 @@ export const HARNESS_STATE_MARKER = '<!-- harness-state v1 -->';
  * Единый trust-предикат для комментария харнеса. Комментарий бота harness
  * доверенный; комментарий с известным чужим автором — нет, даже если в теле
  * есть `<!-- harness-state v1 -->` (маркер не является аутентификацией).
- * Если author отсутствует (user/login нет) — сохраняем прежнее поведение
- * ради обратной совместимости: state-комментарием считается только тело
- * с маркером, PR-ссылка принимается как раньше.
+ * Если author отсутствует (user/login нет в legacy-фикстуре/ответе без user) —
+ * доверенным считается только комментарий с state-маркером: ни итог, ни
+ * PR-ссылка из комментария без автора и без маркера не принимаются (#12).
  */
-function isTrustedHarnessComment(author: string | null): boolean {
-  return author === HARNESS_BOT_LOGIN || author === null;
+function isTrustedHarnessComment(author: string | null, body: string): boolean {
+  if (author === HARNESS_BOT_LOGIN) return true;
+  if (author === null) return body.includes(HARNESS_STATE_MARKER);
+  return false;
 }
 
 /** Извлекает итог и PR из state/progress-комментариев harness. */
@@ -327,7 +329,7 @@ export function extractTaskDetails(payload: unknown): TaskDetails {
       isRecord(comment.user) && typeof comment.user.login === 'string'
         ? comment.user.login
         : null;
-    if (!isTrustedHarnessComment(author)) continue;
+    if (!isTrustedHarnessComment(author, body)) continue;
     for (const match of body.matchAll(PR_URL_PATTERN)) {
       const parsed = parsePrUrl(match[0]);
       if (parsed !== null) {
@@ -353,9 +355,7 @@ const PR_URL_PATTERN =
  * подменяет итог. Поздние комментарии перезаписывают ранние.
  */
 function stateCommentSummary(body: string, author: string | null): string | null {
-  const trusted =
-    author === HARNESS_BOT_LOGIN || (author === null && body.includes(HARNESS_STATE_MARKER));
-  if (!trusted) return null;
+  if (!isTrustedHarnessComment(author, body)) return null;
   const fromJson = stateJsonSummary(body);
   if (fromJson !== null) return fromJson;
   for (const rawLine of body.split(/\r?\n/)) {
