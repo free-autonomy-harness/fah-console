@@ -266,4 +266,36 @@ describe('createRepositoryTask', () => {
     expect(result).toMatchObject({ ok: false, kind: 'network' });
     if (!result.ok) expect(result.message).toContain('connection refused');
   });
+
+  it('abort во время чтения тела пробрасывается как AbortError, а не response', async () => {
+    const controller = new AbortController();
+    const abort = new DOMException('The operation was aborted', 'AbortError');
+    const response = jsonResponse(createdIssue(), 201);
+    response.text = async () => {
+      controller.abort();
+      throw abort;
+    };
+    await expect(
+      createRepositoryTask('token', validDraft, {
+        fetchImpl: async () => response,
+        signal: controller.signal,
+      }),
+    ).rejects.toBe(abort);
+  });
+
+  it('обычная ошибка чтения тела не изменилась: пустой текст → response/github', async () => {
+    const okResponse = jsonResponse(createdIssue(), 201);
+    okResponse.text = () => Promise.reject(new Error('stream broke'));
+    const okResult = await createRepositoryTask('token', validDraft, {
+      fetchImpl: async () => okResponse,
+    });
+    expect(okResult).toMatchObject({ ok: false, kind: 'response' });
+
+    const errorResponse = jsonResponse({ message: 'forbidden' }, 403);
+    errorResponse.text = () => Promise.reject(new Error('stream broke'));
+    const errorResult = await createRepositoryTask('token', validDraft, {
+      fetchImpl: async () => errorResponse,
+    });
+    expect(errorResult).toMatchObject({ ok: false, kind: 'github', status: 403 });
+  });
 });

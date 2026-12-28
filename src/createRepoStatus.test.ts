@@ -319,6 +319,32 @@ describe('fetchCreateRepoStatus', () => {
     expect(result).toMatchObject({ ok: false, kind: 'response' });
   });
 
+  it('abort во время чтения тела пробрасывается как AbortError, а не response/network', async () => {
+    const controller = new AbortController();
+    const abort = new DOMException('The operation was aborted', 'AbortError');
+    const fetchImpl = (async () => {
+      const response = new Response(JSON.stringify(issuePayload()), { status: 200 });
+      response.text = async () => {
+        controller.abort();
+        throw abort;
+      };
+      return response;
+    }) as typeof fetch;
+    await expect(
+      fetchCreateRepoStatus('token', 77, REPO, { fetchImpl, signal: controller.signal }),
+    ).rejects.toBe(abort);
+  });
+
+  it('обычная ошибка чтения тела не изменилась: пустой текст → некорректный JSON', async () => {
+    const fetchImpl = (async () => {
+      const response = new Response(JSON.stringify(issuePayload()), { status: 200 });
+      response.text = () => Promise.reject(new Error('stream broke'));
+      return response;
+    }) as typeof fetch;
+    const result = await fetchCreateRepoStatus('token', 77, REPO, { fetchImpl });
+    expect(result).toMatchObject({ ok: false, kind: 'response' });
+  });
+
   it('ошибка чтения комментариев пробрасывается, а не маскируется под pending', async () => {
     const result = await fetchCreateRepoStatus('token', 77, REPO, {
       fetchImpl: mockFetch({ commentsStatus: 500 }),

@@ -1147,7 +1147,10 @@ function networkMessage(action: string): string {
 async function safeText(response: Response): Promise<string> {
   try {
     return await response.text();
-  } catch {
+  } catch (cause) {
+    // Отмена чтения тела не маскируется под пустой ответ: AbortError
+    // пробрасывается вызывающему (как в catch fetch в request).
+    if (isAbort(cause)) throw cause;
     return '';
   }
 }

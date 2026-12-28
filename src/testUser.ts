@@ -777,7 +777,7 @@ async function requestJsonWithLink(
   }
   if (!response.ok) throw new Error(getStatusMessage(response.status));
   const link = response.headers?.get?.('link') ?? response.headers?.get?.('Link') ?? null;
-  const text = await safeText(response);
+  const text = await safeText(response, signal);
   try {
     return { payload: JSON.parse(text) as unknown, link };
   } catch {
@@ -785,10 +785,16 @@ async function requestJsonWithLink(
   }
 }
 
-async function safeText(response: Response): Promise<string> {
+async function safeText(
+  response: Response,
+  signal: AbortSignal | undefined,
+): Promise<string> {
   try {
     return await response.text();
-  } catch {
+  } catch (cause) {
+    // Отмена чтения тела не маскируется под пустой ответ: AbortError
+    // пробрасывается вызывающему (как в catch fetch в requestJsonWithLink).
+    throwIfAborted(signal, cause);
     return '';
   }
 }

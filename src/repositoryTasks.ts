@@ -196,7 +196,7 @@ export async function createRepositoryTask(
     };
   }
 
-  const responseText = await readResponseText(response);
+  const responseText = await readResponseText(response, options.signal);
   if (!response.ok) {
     return {
       ok: false,
@@ -241,10 +241,18 @@ export async function createRepositoryTask(
   };
 }
 
-async function readResponseText(response: Response): Promise<string> {
+async function readResponseText(
+  response: Response,
+  signal: AbortSignal | undefined,
+): Promise<string> {
   try {
     return await response.text();
-  } catch {
+  } catch (cause) {
+    // Отмена чтения тела не маскируется под пустой ответ: AbortError
+    // пробрасывается вызывающему (как в catch fetch в createRepositoryTask).
+    if (signal?.aborted || (cause instanceof Error && cause.name === 'AbortError')) {
+      throw cause;
+    }
     return '';
   }
 }
