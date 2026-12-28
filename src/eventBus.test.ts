@@ -458,6 +458,22 @@ describe('fetchEventFeed / fetchModuleRegistry', () => {
     expect(result.ok && result.value.events).toHaveLength(1);
   });
 
+  it('сбой чтения тела (response.text() reject TypeError) — network-ошибка, а не пустая лента', async () => {
+    const fetchImpl = (async () => {
+      const response = new Response(line(), { status: 200 });
+      response.text = () => Promise.reject(new TypeError('stream broke'));
+      return response;
+    }) as typeof fetch;
+    const result = await fetchEventFeed({
+      baseUrlCandidates: [RAW_BASE],
+      fetchImpl,
+    });
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.kind).toBe('network');
+    expect(result.message).toContain('прочитать');
+  });
+
   it('битый JSONL при 200 — format-ошибка', async () => {
     const result = await fetchEventFeed({
       baseUrlCandidates: [RAW_BASE],

@@ -639,6 +639,59 @@ describe('testUser: загрузка результатов', () => {
     expect(html).not.toContain('PR #9');
   });
 
+  it('TestUserResultsView: невалидные workflowRunsUrl/run.htmlUrl не рендерятся в href, валидный github URL — ссылка', () => {
+    const baseResult = {
+      ok: true as const,
+      verdicts: [],
+      runs: [
+        {
+          id: 9001,
+          runNumber: 12,
+          status: 'completed',
+          conclusion: 'success',
+          htmlUrl: 'javascript:alert(1)',
+          createdAt: '2026-12-14T15:01:45Z',
+          failureReason: null,
+        },
+      ],
+      workflowRunsUrl: 'javascript:alert(2)',
+      warnings: [],
+    };
+    const badHtml = renderToStaticMarkup(
+      createElement(TestUserResultsView, { state: { phase: 'ready', result: baseResult } }),
+    );
+    expect(badHtml).not.toContain('javascript:');
+    expect(badHtml).not.toContain('href="javascript');
+    expect(badHtml).not.toContain('все прогоны');
+    expect(badHtml).toContain('work / test-user · run #12');
+
+    const goodHtml = renderToStaticMarkup(
+      createElement(TestUserResultsView, {
+        state: {
+          phase: 'ready',
+          result: {
+            ...baseResult,
+            runs: [
+              {
+                ...baseResult.runs[0]!,
+                htmlUrl: 'https://github.com/free-autonomy-harness/fah-work/actions/runs/9001',
+              },
+            ],
+            workflowRunsUrl:
+              'https://github.com/free-autonomy-harness/fah-work/actions/workflows/test-user.yml',
+          },
+        },
+      }),
+    );
+    expect(goodHtml).toContain(
+      'href="https://github.com/free-autonomy-harness/fah-work/actions/runs/9001"',
+    );
+    expect(goodHtml).toContain(
+      'href="https://github.com/free-autonomy-harness/fah-work/actions/workflows/test-user.yml"',
+    );
+    expect(goodHtml).toContain('все прогоны');
+  });
+
   it('упали оба источника — явная ошибка, а не пустой список', async () => {
     const result = await loadTestUserResults(TOKEN, {
       fetchImpl: mockFetch({ diaryStatus: 500, workflowsStatus: 500, runs: [] }),
