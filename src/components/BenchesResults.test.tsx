@@ -1,6 +1,11 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { BenchesResults, BenchesResultsView, benchConclusionLabel } from './BenchesResults';
+import {
+  BenchesResults,
+  BenchesResultsView,
+  benchConclusionLabel,
+  benchSourceLabel,
+} from './BenchesResults';
 import type { BenchEntry } from '../benches';
 
 /**
@@ -13,6 +18,7 @@ import type { BenchEntry } from '../benches';
 const ENTRY: BenchEntry = {
   id: 52447363395,
   runId: 52447363395,
+  source: 'agent',
   title: 'agent console issue-42',
   runUrl: 'https://github.com/free-autonomy-harness/fah-work/actions/runs/52447363395',
   createdAt: '2026-12-28T10:00:00Z',
@@ -176,5 +182,49 @@ describe('BenchesResults: контейнер и подписи', () => {
     expect(benchConclusionLabel('skipped')).toBe('пропущен');
     expect(benchConclusionLabel('pending')).toBe('ещё нет итога');
     expect(benchConclusionLabel('not-found')).toBe('шаг не найден');
+  });
+
+  it('подписи источника: agent и harness2-lab', () => {
+    expect(benchSourceLabel('agent')).toBe('agent');
+    expect(benchSourceLabel('lab')).toBe('harness2-lab');
+  });
+
+  it('ready: метка источника у каждой строки, lab-строка со своим итогом и без target/issue', () => {
+    const html = renderToStaticMarkup(
+      <BenchesResultsView
+        state={{
+          phase: 'ready',
+          result: {
+            ok: true,
+            entries: [
+              ENTRY,
+              {
+                ...ENTRY,
+                id: 7001,
+                runId: 7001,
+                source: 'lab',
+                title: 'fah-shell / harness2-lab',
+                runUrl: 'https://github.com/free-autonomy-harness/fah-shell/actions/runs/7001',
+                benchConclusion: 'skipped',
+                targetLabel: null,
+                issueNumber: null,
+              },
+            ],
+            workflowRunsUrl: 'https://github.com/free-autonomy-harness/fah-work/actions/workflows/agent.yml',
+            labRunsUrl: 'https://github.com/free-autonomy-harness/fah-shell/actions/workflows/harness2-lab.yml',
+            warnings: [],
+            runsUnavailable: false,
+          },
+        }}
+      />,
+    );
+    expect(html).toContain('источник: agent');
+    expect(html).toContain('источник: harness2-lab');
+    expect(html).toContain('fah-shell / harness2-lab');
+    expect(html).toContain('прогоны лаборатории');
+    expect(html).toContain(
+      'href="https://github.com/free-autonomy-harness/fah-shell/actions/workflows/harness2-lab.yml"',
+    );
+    expect(html.match(/bench-item/g) ?? []).toHaveLength(2);
   });
 });
