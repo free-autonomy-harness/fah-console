@@ -86,4 +86,94 @@ describe('runs audit7: таймаут чтения тела как сырой Ab
     controller.abort(new DOMException('aborted by unmount', 'AbortError'));
     await expect(promise).rejects.toMatchObject({ name: 'AbortError' });
   });
+
+  // First-guard: внешний сигнал с reason TimeoutError (не наш внутренний
+  // таймаут) должен пробрасываться как есть, а не превращаться в fallback
+  // из-за того, что isTimeoutAbort(combined.signal) видит reason внешнего
+  // сигнала. Без `if (options.signal?.aborted) throw cause` эти тесты падают
+  // (возвращается fallback/note вместо reject).
+  it('loadWorkflowInputsSchema: внешний signal с reason TimeoutError пробрасывается, не fallback', async () => {
+    const controller = new AbortController();
+    const reason = new DOMException('timed out externally', 'TimeoutError');
+    controller.abort(reason);
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      throw init?.signal?.reason ?? reason;
+    }) as unknown as typeof fetch;
+    const promise = loadWorkflowInputsSchema('token', workflow(), {
+      fetchImpl,
+      signal: controller.signal,
+      timeoutMs: 1000,
+    });
+    await expect(promise).rejects.toBe(reason);
+  });
+
+  it('loadWorkflowInputsSchema: abort in-flight с reason TimeoutError пробрасывается, не fallback', async () => {
+    let bodyStarted: () => void = () => undefined;
+    const bodyListening = new Promise<void>((resolve) => {
+      bodyStarted = resolve;
+    });
+    let calls = 0;
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      calls += 1;
+      if (init?.signal?.aborted) throw init.signal.reason;
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        text: () =>
+          new Promise<string>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+            bodyStarted();
+          }),
+      } as unknown as Response;
+    }) as unknown as typeof fetch;
+
+    const controller = new AbortController();
+    const reason = new DOMException('timed out externally', 'TimeoutError');
+    const promise = loadWorkflowInputsSchema('token', workflow(), {
+      fetchImpl,
+      signal: controller.signal,
+      timeoutMs: 10_000,
+    });
+    await bodyListening;
+    controller.abort(reason);
+    await expect(promise).rejects.toBe(reason);
+    expect(calls).toBe(1);
+  });
+
+  it('loadWorkflowCatalog/loadTargetRepo: внешний abort с reason TimeoutError при чтении target-манифеста пробрасывается', async () => {
+    let bodyStarted: () => void = () => undefined;
+    const bodyListening = new Promise<void>((resolve) => {
+      bodyStarted = resolve;
+    });
+    let calls = 0;
+    const fetchImpl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      calls += 1;
+      if (init?.signal?.aborted) throw init.signal.reason;
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        text: () =>
+          new Promise<string>((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(init.signal?.reason));
+            bodyStarted();
+          }),
+      } as unknown as Response;
+    }) as unknown as typeof fetch;
+
+    const controller = new AbortController();
+    const reason = new DOMException('timed out externally', 'TimeoutError');
+    const promise = loadWorkflowCatalog('token', {
+      fetchImpl,
+      signal: controller.signal,
+      timeoutMs: 10_000,
+    });
+    await bodyListening;
+    controller.abort(reason);
+    await expect(promise).rejects.toBe(reason);
+    // Без first-guard loadTargetRepo проглотил бы отмену как недоступный
+    // манифест и пошёл бы за следующим alias (calls > 1).
+    expect(calls).toBe(1);
+  });
 });
