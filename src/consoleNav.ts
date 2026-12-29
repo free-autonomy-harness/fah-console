@@ -48,7 +48,7 @@ export const SECTION_ITEMS: readonly ConsoleNavItem[] = [
   {
     id: 'benches',
     label: 'Бенчи',
-    description: 'Результаты Harness2 bench из живых прогонов агента.',
+    description: 'Результаты Harness2 bench из живых прогонов агента и лаборатории Harness².',
   },
   {
     id: 'runs',

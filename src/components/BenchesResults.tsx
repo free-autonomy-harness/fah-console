@@ -1,8 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Session } from '../auth/types';
-import { BENCH_RUNS_LIMIT, BENCH_WORKFLOW_NAME, WORK_REPO } from '../config';
+import {
+  BENCH_ENTRIES_LIMIT,
+  BENCH_LAB_RUN_STEP_PREFIX,
+  BENCH_LAB_STEP_PREFIX,
+  BENCH_LAB_WORKFLOW_NAME,
+  BENCH_RUNS_LIMIT,
+  BENCH_STEP_PREFIX,
+  BENCH_WORKFLOW_NAME,
+  SHELL_REPO,
+  WORK_REPO,
+} from '../config';
 import { loadBenchEntries } from '../benches';
-import type { BenchConclusion, BenchEntry, BenchesLoadResult } from '../benches';
+import type { BenchConclusion, BenchEntry, BenchesLoadResult, BenchSource } from '../benches';
 import { safeHttpsUrl } from '../testUser';
 
 const dateFormatter = new Intl.DateTimeFormat('ru-RU', {
@@ -40,6 +50,25 @@ export function benchConclusionLabel(conclusion: BenchConclusion): string {
   }
 }
 
+/** Короткая метка источника записи для строки списка. */
+export function benchSourceLabel(source: BenchSource): string {
+  switch (source) {
+    case 'agent':
+      return 'agent';
+    case 'lab':
+      return 'harness2-lab';
+    default:
+      return source;
+  }
+}
+
+/** Человеческое описание шага, по итогу которого получен статус бенча. */
+function benchStepTitle(source: BenchSource): string {
+  return source === 'lab'
+    ? `Итог шага ${BENCH_LAB_STEP_PREFIX} (Harness² lab, fallback — ${BENCH_LAB_RUN_STEP_PREFIX})`
+    : `Итог шага ${BENCH_STEP_PREFIX} (Harness2 bench)`;
+}
+
 function benchConclusionClass(conclusion: BenchConclusion): string {
   switch (conclusion) {
     case 'success':
@@ -71,7 +100,7 @@ export function BenchesResultsView({ state, onRetry }: BenchesResultsViewProps) 
     >
       <div className="section-heading">
         <div>
-          <p className="eyebrow">Harness2 bench · живые прогоны агента</p>
+          <p className="eyebrow">Harness2 bench · живые прогоны агента и лаборатории</p>
           <h3 id="benches-title">Бенчи</h3>
         </div>
         {onRetry !== undefined && state.phase !== 'loading' && (
@@ -85,8 +114,14 @@ export function BenchesResultsView({ state, onRetry }: BenchesResultsViewProps) 
         workflow <code>{WORKFLOW_NAME}</code> в{' '}
         <a href={`https://github.com/${WORK_REPO}/actions`} target="_blank" rel="noreferrer">
           {WORK_REPO}
+        </a>{' '}
+        и шагов <code>{BENCH_LAB_STEP_PREFIX}</code>/<code>{BENCH_LAB_RUN_STEP_PREFIX}</code> из прогонов
+        workflow <code>{BENCH_LAB_WORKFLOW_NAME}</code> в{' '}
+        <a href={`https://github.com/${SHELL_REPO}/actions`} target="_blank" rel="noreferrer">
+          {SHELL_REPO}
         </a>
-        . Если прогонов или итога шага ещё нет, раздел честно покажет это состояние.
+        ; в списке — последние {BENCH_ENTRIES_LIMIT} записей обоих источников. Если прогонов или
+        итога шага ещё нет, раздел честно покажет это состояние.
       </p>
 
       {state.phase === 'loading' && (
@@ -112,7 +147,7 @@ export function BenchesResultsView({ state, onRetry }: BenchesResultsViewProps) 
 }
 
 function BenchesReady({ result }: { result: Extract<BenchesLoadResult, { ok: true }> }) {
-  const { entries, warnings, workflowRunsUrl, runsUnavailable } = result;
+  const { entries, warnings, workflowRunsUrl, labRunsUrl, runsUnavailable } = result;
   const unavailable = runsUnavailable ?? warnings.some((warning) => warning.includes('Прогоны'));
 
   return (
@@ -140,16 +175,24 @@ function BenchesReady({ result }: { result: Extract<BenchesLoadResult, { ok: tru
       {entries.length > 0 && (
         <div className="test-user-runs">
           <h4 className="test-user-runs-title">
-            Последние прогоны агента и итог бенча{' '}
+            Последние прогоны агента и лаборатории{' '}
             {workflowRunsUrl !== null && (
               <a href={workflowRunsUrl} target="_blank" rel="noreferrer">
                 все прогоны ↗
               </a>
             )}
+            {labRunsUrl !== null && labRunsUrl !== undefined && (
+              <>
+                {' '}
+                <a href={labRunsUrl} target="_blank" rel="noreferrer">
+                  прогоны лаборатории ↗
+                </a>
+              </>
+            )}
           </h4>
           <ol className="test-user-run-list">
             {entries.map((entry) => (
-              <BenchItem key={entry.runId} entry={entry} />
+              <BenchItem key={`${entry.source}-${entry.runId}`} entry={entry} />
             ))}
           </ol>
         </div>
@@ -176,13 +219,14 @@ function BenchItem({ entry }: { entry: BenchEntry }) {
         )}
         <span
           className={`run-state ${benchConclusionClass(entry.benchConclusion)}`}
-          title="Итог шага Bench report (Harness2 bench)"
+          title={benchStepTitle(entry.source)}
         >
           Бенч: {benchConclusionLabel(entry.benchConclusion)}
         </span>
       </div>
       <p className="test-user-meta">
         <time dateTime={entry.createdAt}>{formatDate(entry.createdAt)}</time>
+        <span className="bench-source">источник: {benchSourceLabel(entry.source)}</span>
         {entry.targetLabel !== null && <span>цель: {entry.targetLabel}</span>}
         {entry.issueNumber !== null && <span>issue #{entry.issueNumber}</span>}
         <span>

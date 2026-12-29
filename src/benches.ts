@@ -1,34 +1,45 @@
 /**
- * Раздел «Бенчи»: реальные результаты Harness2 bench из живых прогонов агента.
+ * Раздел «Бенчи»: реальные результаты Harness2 bench из живых прогонов.
  *
- * Источник — только существующие данные GitHub Actions (endpoint'ы не
+ * Источники — только существующие данные GitHub Actions (endpoint'ы не
  * выдумываются):
  *
- * 1. GET /repos/{workRepo}/actions/workflows/{workflow}/runs — последние
+ * 1. Агент: GET /repos/{workRepo}/actions/workflows/{workflow}/runs — последние
  *    прогоны workflow `work / agent` (fah-work, workflow_dispatch, заголовок
- *    «agent <target> issue-<N>»).
- * 2. GET /repos/{workRepo}/actions/runs/{run_id}/jobs — шаги прогона; шаг с
- *    именем, начинающимся с «Bench report» (Harness2 bench, post-publish),
- *    даёт честный статус бенча: success | failure | skipped | pending |
- *    not-found.
+ *    «agent <target> issue-<N>»). Шаг с именем, начинающимся с «Bench report»
+ *    (Harness2 bench, post-publish), даёт честный статус бенча.
+ * 2. Лаборатория: GET /repos/{shellRepo}/actions/workflows (поиск workflow по
+ *    файлу BENCH_LAB_WORKFLOW_FILE / имени BENCH_LAB_WORKFLOW_NAME) → прогоны
+ *    `fah-shell / harness2-lab` и их jobs. Приоритет у шага «A/B benchmark
+ *    model run» (mode=bench); если он skipped или отсутствует — итог шага
+ *    «Harness² lab model run» (mode=run); если нет ни одного — not-found.
  *
  * Честные состояния: прогонов нет — empty (фейковых результатов нет);
- * ошибка GitHub/сети — ok:false с причиной; jobs отдельного прогона не
- * загрузились — запись остаётся с benchConclusion 'pending' (неизвестно) и
- * предупреждением, а не выдуманным успехом/провалом. Запросы — только GET;
- * токен сессии опционален (гость читает публичные прогоны без Authorization).
+ * ошибка GitHub/сети по всем источникам — ok:false с причиной; ошибка одного
+ * источника при живом втором — warning и записи живого источника; jobs
+ * отдельного прогона не загрузились — запись остаётся с benchConclusion
+ * 'pending' (неизвестно) и предупреждением, а не выдуманным успехом/провалом.
+ * Запросы — только GET; токен сессии опционален (гость читает публичные
+ * прогоны без Authorization).
  */
 
 import {
+  BENCH_ENTRIES_LIMIT,
+  BENCH_LAB_RUNS_LIMIT,
+  BENCH_LAB_RUN_STEP_PREFIX,
+  BENCH_LAB_STEP_PREFIX,
+  BENCH_LAB_WORKFLOW_FILE,
+  BENCH_LAB_WORKFLOW_NAME,
   BENCH_RUNS_LIMIT,
   BENCH_STEP_PREFIX,
   BENCH_WORKFLOW_KEY,
   BENCH_WORKFLOW_NAME,
+  SHELL_REPO,
 } from './config';
 import { DEFAULT_FETCH_TIMEOUT_MS, fetchSignal, isTimeoutAbort } from './auth/fetchTimeout';
-import { getStatusMessage, loadWorkflowCatalog, parseRunTargetIssue } from './runs';
+import { getStatusMessage, loadWorkflowCatalog, mapWorkflowList, parseRunTargetIssue } from './runs';
 
-export { BENCH_STEP_PREFIX };
+export { BENCH_STEP_PREFIX, BENCH_LAB_STEP_PREFIX };
 
 const GITHUB_API_URL = 'https://api.github.com';
 const WORKFLOWS_PAGE_SIZE = 100;
@@ -39,16 +50,34 @@ function isBenchStepName(name: string): boolean {
   return name.trim().toLowerCase().startsWith(BENCH_STEP_PREFIX.toLowerCase());
 }
 
+/** Шаг A/B benchmark лаборатории: префикс имени без учёта регистра. */
+function isLabBenchStepName(name: string): boolean {
+  return name.trim().toLowerCase().startsWith(BENCH_LAB_STEP_PREFIX.toLowerCase());
+}
+
+/**
+ * Шаг model run лаборатории: в workflow это «Harness² lab model run», поэтому
+ * матчим вхождение BENCH_LAB_RUN_STEP_PREFIX без учёта регистра.
+ */
+function isLabRunStepName(name: string): boolean {
+  return name.trim().toLowerCase().includes(BENCH_LAB_RUN_STEP_PREFIX.toLowerCase());
+}
+
 /**
  * Итог бенча по шагу прогона. pending — шаг/прогон ещё не завершён или
  * jobs временно недоступны (статус честно «неизвестно/идёт», не выдумывается).
  */
 export type BenchConclusion = 'success' | 'failure' | 'skipped' | 'pending' | 'not-found';
 
+/** Источник записи: прогоны агента (fah-work) или лаборатория (fah-shell). */
+export type BenchSource = 'agent' | 'lab';
+
 export interface BenchEntry {
   /** id прогона (= runId; оставлен алиасом для явного контракта). */
   id: number;
   runId: number;
+  /** Откуда запись: workflow `work / agent` или `fah-shell / harness2-lab`. */
+  source: BenchSource;
   /** Заголовок прогона (display_title), напр. «agent console issue-42». */
   title: string;
   /** Ссылка на прогон в GitHub UI (только https). */
@@ -70,8 +99,10 @@ export type BenchesLoadResult =
   | {
       ok: true;
       entries: BenchEntry[];
-      /** Страница прогонов workflow (GitHub UI), если workflow найден. */
+      /** Страница прогонов workflow агента (GitHub UI), если workflow найден. */
       workflowRunsUrl: string | null;
+      /** Страница прогонов workflow лаборатории (GitHub UI), если найден. */
+      labRunsUrl?: string | null;
       warnings: string[];
       /**
        * Прогоны не загрузились: пустой список нельзя выдавать за «прогонов
@@ -260,13 +291,267 @@ export function resolveBenchConclusion(runStatus: string, fromJobs: BenchConclus
 }
 
 // ---------------------------------------------------------------------------
+// Лаборатория Harness² (fah-shell / harness2-lab): чистые парсеры
+// ---------------------------------------------------------------------------
+
+interface JobsPayload {
+  jobs: unknown[];
+}
+
+function requireJobsPayload(jobsPayload: unknown): JobsPayload {
+  if (!isRecord(jobsPayload) || !Array.isArray(jobsPayload.jobs)) {
+    throw new Error('GitHub jobs response must contain jobs array');
+  }
+  return { jobs: jobsPayload.jobs };
+}
+
+/**
+ * Разбор ответа GET /repos/{repo}/actions/workflows/{harness2-lab.yml}/runs:
+ * та же форма workflow_runs, что и у агента; malformed записи отбрасываются.
+ * Бросает ошибку на malformed верхнем уровне (нет workflow_runs).
+ */
+export function parseLabBenchRunsPayload(payload: unknown, shellRepo: string): ParsedBenchRun[] {
+  if (!isRecord(payload) || !Array.isArray(payload.workflow_runs)) {
+    throw new Error('GitHub runs response must contain workflow_runs array');
+  }
+  const runs: ParsedBenchRun[] = [];
+  for (const item of payload.workflow_runs) {
+    const mapped = mapLabBenchRun(item, shellRepo);
+    if (mapped !== null) runs.push(mapped);
+  }
+  return runs;
+}
+
+/**
+ * Терпимый маппер одного прогона лаборатории; null — malformed запись.
+ * Заголовок прогона лаборатории не содержит target/issue агента, поэтому
+ * targetLabel/issueNumber всегда null (ничего не выдумываем).
+ */
+export function mapLabBenchRun(payload: unknown, shellRepo: string): ParsedBenchRun | null {
+  if (!isRecord(payload)) return null;
+  const runId = payload.id;
+  const status = typeof payload.status === 'string' ? payload.status.trim() : '';
+  const createdAt = typeof payload.created_at === 'string' ? payload.created_at : '';
+  if (
+    typeof runId !== 'number' ||
+    !Number.isInteger(runId) ||
+    runId <= 0 ||
+    status === '' ||
+    !isValidDate(createdAt)
+  ) {
+    return null;
+  }
+  const runUrl =
+    safeRunUrl(payload.html_url) ?? `https://github.com/${shellRepo}/actions/runs/${runId}`;
+  const conclusion =
+    typeof payload.conclusion === 'string' && payload.conclusion !== ''
+      ? payload.conclusion
+      : null;
+  const rawTitle = typeof payload.display_title === 'string' ? payload.display_title.trim() : '';
+  const title = rawTitle !== '' ? rawTitle : typeof payload.name === 'string' ? payload.name.trim() : '';
+  if (title === '') return null;
+  return {
+    runId,
+    title,
+    runUrl,
+    createdAt,
+    runStatus: status,
+    runConclusion: conclusion,
+    targetLabel: null,
+    issueNumber: null,
+  };
+}
+
+function collectStepConclusions(
+  jobs: readonly unknown[],
+  predicate: (name: string) => boolean,
+): BenchConclusion[] {
+  const found: BenchConclusion[] = [];
+  for (const job of jobs) {
+    if (!isRecord(job) || !Array.isArray(job.steps)) continue;
+    for (const step of job.steps) {
+      if (!isRecord(step)) continue;
+      const name = typeof step.name === 'string' ? step.name : '';
+      if (!predicate(name)) continue;
+      const conclusion = conclusionFromStep(step);
+      if (conclusion !== null) found.push(conclusion);
+    }
+  }
+  return found;
+}
+
+/** Свёртка нескольких вхождений шага: failure > pending > success > skipped. */
+function foldConclusions(found: readonly BenchConclusion[]): BenchConclusion | null {
+  if (found.length === 0) return null;
+  if (found.includes('failure')) return 'failure';
+  if (found.includes('pending')) return 'pending';
+  if (found.includes('success')) return 'success';
+  if (found.includes('skipped')) return 'skipped';
+  return null;
+}
+
+/**
+ * Итог бенча лаборатории по jobs прогона `fah-shell / harness2-lab`.
+ *
+ * Честные правила выбора шага:
+ * 1. Приоритет — шаг «A/B benchmark model run» (mode=bench). Если его итог
+ *    success/failure/pending — возвращается он.
+ * 2. Если A/B шаг skipped или отсутствует — берётся итог шага «Harness² lab
+ *    model run» (mode=run), если он есть.
+ * 3. Прогоны check/setup/demo: оба шага законно skipped → 'skipped' (не
+ *    success). Если нет ни одного из шагов → 'not-found'.
+ *
+ * Бросает ошибку на malformed верхнем уровне (нет jobs).
+ */
+export function extractLabBenchConclusion(jobsPayload: unknown): BenchConclusion {
+  const { jobs } = requireJobsPayload(jobsPayload);
+  const bench = foldConclusions(collectStepConclusions(jobs, isLabBenchStepName));
+  if (bench !== null && bench !== 'skipped') return bench;
+  const run = foldConclusions(collectStepConclusions(jobs, isLabRunStepName));
+  if (run !== null) return run;
+  return bench !== null ? 'skipped' : 'not-found';
+}
+
+// ---------------------------------------------------------------------------
 // Загрузка (только GET; токен опционален)
 // ---------------------------------------------------------------------------
 
+interface SourceLoad {
+  runsUrl: string | null;
+  runs: ParsedBenchRun[] | null;
+  runsRepo: string | null;
+  error: string | null;
+}
+
+function pickRuns(parsed: ParsedBenchRun[], limit: number): ParsedBenchRun[] {
+  return parsed
+    .filter((run) => run.runStatus === 'completed' || run.runStatus === 'in_progress')
+    .sort(
+      (left, right) =>
+        Date.parse(right.createdAt) - Date.parse(left.createdAt) || right.runId - left.runId,
+    )
+    .slice(0, limit);
+}
+
 /**
- * Загрузка бенчей: последние прогоны `work / agent` + итог шага «Bench report»
- * по каждому. Ошибка загрузки списка прогонов → ok:false; ошибка jobs
- * отдельного прогона → запись остаётся с честным pending и warning.
+ * Прогоны агента: workflow ищем в каталоге по ключу BENCH_WORKFLOW_KEY
+ * (существующий путь без изменений).
+ */
+async function loadAgentRuns(
+  accessToken: string | null,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+): Promise<SourceLoad> {
+  let workflowRunsUrl: string | null = null;
+  let runsRepo: string | null = null;
+  try {
+    const catalog = await loadWorkflowCatalog(accessToken, { fetchImpl, signal, timeoutMs });
+    const workflow = catalog.workflows.find((item) => item.key === BENCH_WORKFLOW_KEY) ?? null;
+    if (workflow === null) {
+      return {
+        runsUrl: null,
+        runs: null,
+        runsRepo: null,
+        error: `workflow «${BENCH_WORKFLOW_NAME}» не найден в каталоге workflow.`,
+      };
+    }
+    runsRepo = workflow.repo;
+    workflowRunsUrl =
+      workflow.path !== ''
+        ? `https://github.com/${workflow.repo}/actions/workflows/${workflow.path.split('/').pop()}`
+        : `https://github.com/${workflow.repo}/actions`;
+    const payload = await requestJson(
+      `${GITHUB_API_URL}/repos/${workflow.repo}/actions/workflows/${workflow.workflowId}/runs?per_page=${WORKFLOWS_PAGE_SIZE}`,
+      accessToken,
+      fetchImpl,
+      signal,
+      timeoutMs,
+    );
+    return {
+      runsUrl: workflowRunsUrl,
+      runs: pickRuns(parseBenchRunsPayload(payload, workflow.repo), BENCH_RUNS_LIMIT),
+      runsRepo,
+      error: null,
+    };
+  } catch (cause) {
+    throwIfAborted(signal, cause);
+    return { runsUrl: workflowRunsUrl, runs: null, runsRepo, error: asMessage(cause) };
+  }
+}
+
+/**
+ * Прогоны лаборатории Harness²: каталог workflow резолвит только core/work,
+ * поэтому workflow `fah-shell / harness2-lab` ищем в списке workflows
+ * SHELL_REPO по имени файла BENCH_LAB_WORKFLOW_FILE (fallback — по имени
+ * BENCH_LAB_WORKFLOW_NAME). GitHub принимает имя файла как workflow_id.
+ */
+async function loadLabRuns(
+  accessToken: string | null,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+): Promise<SourceLoad> {
+  let runsUrl: string | null = null;
+  try {
+    const listPayload = await requestJson(
+      `${GITHUB_API_URL}/repos/${SHELL_REPO}/actions/workflows?per_page=${WORKFLOWS_PAGE_SIZE}`,
+      accessToken,
+      fetchImpl,
+      signal,
+      timeoutMs,
+    );
+    const items = mapWorkflowList(listPayload).filter(
+      (item) => item.state !== 'deleted_manually_without_disabled',
+    );
+    const workflow =
+      items.find((item) => item.path.split('/').pop() === BENCH_LAB_WORKFLOW_FILE) ??
+      items.find((item) => item.name === BENCH_LAB_WORKFLOW_NAME) ??
+      null;
+    if (workflow === null) {
+      return {
+        runsUrl: null,
+        runs: null,
+        runsRepo: null,
+        error: `workflow «${BENCH_LAB_WORKFLOW_NAME}» не найден в ${SHELL_REPO}.`,
+      };
+    }
+    runsUrl =
+      workflow.path !== ''
+        ? `https://github.com/${SHELL_REPO}/actions/workflows/${workflow.path.split('/').pop()}`
+        : `https://github.com/${SHELL_REPO}/actions`;
+    const payload = await requestJson(
+      `${GITHUB_API_URL}/repos/${SHELL_REPO}/actions/workflows/${workflow.id}/runs?per_page=${WORKFLOWS_PAGE_SIZE}`,
+      accessToken,
+      fetchImpl,
+      signal,
+      timeoutMs,
+    );
+    return {
+      runsUrl,
+      runs: pickRuns(parseLabBenchRunsPayload(payload, SHELL_REPO), BENCH_LAB_RUNS_LIMIT),
+      runsRepo: SHELL_REPO,
+      error: null,
+    };
+  } catch (cause) {
+    throwIfAborted(signal, cause);
+    return { runsUrl, runs: null, runsRepo: null, error: asMessage(cause) };
+  }
+}
+
+/**
+ * Загрузка бенчей из двух источников: последние прогоны `work / agent` (итог
+ * шага «Bench report») и `fah-shell / harness2-lab` (итог A/B benchmark с
+ * fallback на lab model run). Ошибка списка прогонов отдельного источника:
+ * - если упали оба — ok:false с причиной;
+ * - если жив хотя бы один — ok:true с записями живого источника и warning.
+ * Ошибка jobs отдельного прогона → запись с честным pending и warning.
+ *
+ * Слияние и лимит: записи обоих источников объединяются, сортируются по
+ * createdAt desc (при равенстве — по runId desc, затем lab перед agent для
+ * детерминизма) и обрезаются до BENCH_ENTRIES_LIMIT суммарно. Каждый
+ * источник предварительно берёт не больше своего лимита (BENCH_RUNS_LIMIT /
+ * BENCH_LAB_RUNS_LIMIT) последних прогонов.
  */
 export async function loadBenchEntries(
   accessToken: string | null,
@@ -277,51 +562,63 @@ export async function loadBenchEntries(
   const timeoutMs = options.timeoutMs ?? DEFAULT_FETCH_TIMEOUT_MS;
   const warnings: string[] = [];
 
-  let workflowRunsUrl: string | null = null;
-  let runsRepo: string | null = null;
-  let runs: ParsedBenchRun[] | null = null;
-  let runsError: string | null = null;
-  try {
-    const catalog = await loadWorkflowCatalog(accessToken, { fetchImpl, signal, timeoutMs });
-    const workflow = catalog.workflows.find((item) => item.key === BENCH_WORKFLOW_KEY) ?? null;
-    if (workflow === null) {
-      runsError = `workflow «${BENCH_WORKFLOW_NAME}» не найден в каталоге workflow.`;
-    } else {
-      runsRepo = workflow.repo;
-      workflowRunsUrl =
-        workflow.path !== ''
-          ? `https://github.com/${workflow.repo}/actions/workflows/${workflow.path.split('/').pop()}`
-          : `https://github.com/${workflow.repo}/actions`;
-      const payload = await requestJson(
-        `${GITHUB_API_URL}/repos/${workflow.repo}/actions/workflows/${workflow.workflowId}/runs?per_page=${WORKFLOWS_PAGE_SIZE}`,
-        accessToken,
-        fetchImpl,
-        signal,
-        timeoutMs,
-      );
-      const parsed = parseBenchRunsPayload(payload, workflow.repo);
-      runs = parsed
-        .filter((run) => run.runStatus === 'completed' || run.runStatus === 'in_progress')
-        .sort(
-          (left, right) =>
-            Date.parse(right.createdAt) - Date.parse(left.createdAt) || right.runId - left.runId,
-        )
-        .slice(0, BENCH_RUNS_LIMIT);
-    }
-  } catch (cause) {
-    throwIfAborted(signal, cause);
-    runsError = asMessage(cause);
-  }
+  const [agentSource, labSource] = await Promise.all([
+    loadAgentRuns(accessToken, fetchImpl, signal, timeoutMs),
+    loadLabRuns(accessToken, fetchImpl, signal, timeoutMs),
+  ]);
 
-  if (runs === null || runsRepo === null) {
+  if (agentSource.error !== null && labSource.error !== null) {
+    const trim = (text: string | null): string => (text ?? 'недоступны').replace(/\.$/, '');
     return {
       ok: false,
-      message: `Не удалось загрузить бенчи. Прогоны workflow: ${runsError ?? 'недоступны'}. Попробуйте «Повторить».`,
+      message: `Не удалось загрузить бенчи. Прогоны workflow: ${trim(agentSource.error)}. Прогоны лаборатории: ${trim(labSource.error)}. Попробуйте «Повторить».`,
     };
+  }
+  if (agentSource.error !== null) {
+    warnings.push(`Прогоны «${BENCH_WORKFLOW_NAME}» не загрузились: ${agentSource.error}`);
+  }
+  if (labSource.error !== null) {
+    warnings.push(`Прогоны «${BENCH_LAB_WORKFLOW_NAME}» не загрузились: ${labSource.error}`);
   }
 
   const entries: BenchEntry[] = [];
-  for (const run of runs) {
+  entries.push(
+    ...(await collectEntries('agent', agentSource, extractBenchConclusion, accessToken, fetchImpl, signal, timeoutMs, warnings)),
+  );
+  entries.push(
+    ...(await collectEntries('lab', labSource, extractLabBenchConclusion, accessToken, fetchImpl, signal, timeoutMs, warnings)),
+  );
+
+  entries.sort(
+    (left, right) =>
+      Date.parse(right.createdAt) - Date.parse(left.createdAt) ||
+      right.runId - left.runId ||
+      (left.source === right.source ? 0 : left.source === 'lab' ? -1 : 1),
+  );
+
+  return {
+    ok: true,
+    entries: entries.slice(0, BENCH_ENTRIES_LIMIT),
+    workflowRunsUrl: agentSource.runsUrl,
+    labRunsUrl: labSource.runsUrl,
+    warnings,
+    runsUnavailable: false,
+  };
+}
+
+async function collectEntries(
+  source: BenchSource,
+  loaded: SourceLoad,
+  extract: (jobsPayload: unknown) => BenchConclusion,
+  accessToken: string | null,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+  warnings: string[],
+): Promise<BenchEntry[]> {
+  if (loaded.runs === null || loaded.runsRepo === null) return [];
+  const entries: BenchEntry[] = [];
+  for (const run of loaded.runs) {
     let fromJobs: BenchConclusion;
     if (run.runStatus !== 'completed') {
       // Прогон ещё идёт: шаг бенча мог не начаться — не тратим запрос и не
@@ -330,13 +627,13 @@ export async function loadBenchEntries(
     } else {
       try {
         const jobsPayload = await requestJson(
-          `${GITHUB_API_URL}/repos/${runsRepo}/actions/runs/${run.runId}/jobs?per_page=${JOBS_PAGE_SIZE}`,
+          `${GITHUB_API_URL}/repos/${loaded.runsRepo}/actions/runs/${run.runId}/jobs?per_page=${JOBS_PAGE_SIZE}`,
           accessToken,
           fetchImpl,
           signal,
           timeoutMs,
         );
-        fromJobs = extractBenchConclusion(jobsPayload);
+        fromJobs = extract(jobsPayload);
       } catch (cause) {
         throwIfAborted(signal, cause);
         // Jobs конкретного прогона не загрузились: честный pending + warning,
@@ -348,6 +645,7 @@ export async function loadBenchEntries(
     entries.push({
       id: run.runId,
       runId: run.runId,
+      source,
       title: run.title,
       runUrl: run.runUrl,
       createdAt: run.createdAt,
@@ -358,14 +656,7 @@ export async function loadBenchEntries(
       issueNumber: run.issueNumber,
     });
   }
-
-  return {
-    ok: true,
-    entries,
-    workflowRunsUrl,
-    warnings,
-    runsUnavailable: false,
-  };
+  return entries;
 }
 
 async function requestJson(

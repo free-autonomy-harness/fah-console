@@ -178,3 +178,40 @@ export const BENCH_STEP_PREFIX = 'Bench report';
 
 /** Сколько последних прогонов агента показывает раздел «Бенчи». */
 export const BENCH_RUNS_LIMIT = 10;
+
+/**
+ * Второй источник «Бенчей» — лаборатория Harness² в fah-shell: workflow
+ * `fah-shell / harness2-lab` (workflow_dispatch, режимы check/setup/demo/run/
+ * bench). Репозиторий берётся из канонической карты SHARED_REPOS (роль
+ * shell), а не дублируется литералом.
+ */
+export const SHELL_REPO = `${SHARED_REPO_OWNER}/${SHARED_REPOS.shell}`;
+
+/**
+ * Workflow лаборатории определяется по имени файла: каталог workflow (runs.ts)
+ * резолвит только WORKFLOW_NAMES (core/work), а GitHub API принимает имя
+ * файла workflow как workflow_id в /actions/workflows/{workflow_id}/runs.
+ */
+export const BENCH_LAB_WORKFLOW_FILE = 'harness2-lab.yml';
+
+/** Человеческое имя workflow лаборатории (как в GitHub Actions UI). */
+export const BENCH_LAB_WORKFLOW_NAME = 'fah-shell / harness2-lab';
+
+/** Префикс шага A/B benchmark в jobs прогона лаборатории (mode=bench). */
+export const BENCH_LAB_STEP_PREFIX = 'A/B benchmark';
+
+/**
+ * Префикс шага model run лаборатории (mode=run). В workflow шаг называется
+ * «Harness² lab model run», поэтому префикс матчится по вхождению без учёта
+ * регистра, а не только с начала имени шага.
+ */
+export const BENCH_LAB_RUN_STEP_PREFIX = 'lab model run';
+
+/** Сколько последних прогонов лаборатории запрашивает раздел «Бенчи». */
+export const BENCH_LAB_RUNS_LIMIT = BENCH_RUNS_LIMIT;
+
+/**
+ * Общий лимит записей «Бенчей» после слияния источников (agent + lab вместе):
+ * итоговый список сортируется по createdAt desc и обрезается до этого лимита.
+ */
+export const BENCH_ENTRIES_LIMIT = BENCH_RUNS_LIMIT;

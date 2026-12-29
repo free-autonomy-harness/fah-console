@@ -430,7 +430,7 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth, in
         <section id="section-benches" aria-labelledby="benches-section-title">
           <div className="section-heading">
             <div>
-              <p className="eyebrow">Harness2 bench · живые прогоны агента</p>
+              <p className="eyebrow">Harness2 bench · живые прогоны агента и лаборатории</p>
               <h2 id="benches-section-title">Бенчи</h2>
             </div>
           </div>
