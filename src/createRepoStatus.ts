@@ -201,13 +201,41 @@ function isTrustedHarnessComment(comment: Record<string, unknown>, body: string)
 }
 
 type JsonOutcome =
-  | { ok: true; payload: unknown }
+  | { ok: true; payload: unknown; link: string | null }
   | { ok: false; kind: 'github' | 'network' | 'response'; message: string; status?: number };
 
 type PagesOutcome =
   | { ok: true; items: unknown[] }
   | { ok: false; kind: 'github' | 'network' | 'response'; message: string; status?: number };
 
+/**
+ * Последняя страница из Link-заголовка GitHub (`rel="last"`); null — нет
+ * заголовка или он не распарсился.
+ */
+function parseLastPageFromLinkHeader(linkHeader: string | null): number | null {
+  if (linkHeader === null || linkHeader === '') return null;
+  for (const segment of linkHeader.split(',')) {
+    if (!/;\s*rel="last"/.test(segment)) continue;
+    const urlMatch = /<([^>]+)>/.exec(segment);
+    if (urlMatch === null) continue;
+    try {
+      const page = Number(new URL(urlMatch[1]!).searchParams.get('page'));
+      if (Number.isInteger(page) && page > 0) return page;
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+/**
+ * Читает комментарии issue. Страница 1 — всегда; если она полная, хвост
+ * докачивается по `Link rel="last"` (последние MAX_PAGES страниц, как в
+ * testUser.fetchAllComments): подтверждение харнеса на 11-й+ странице не
+ * должно теряться. Если последней страницы не видно ни из Link, ни из
+ * неполной страницы за MAX_PAGES — fail-closed ошибка `response`, а не
+ * молчаливое `ok:true` с обрезанным списком.
+ */
 async function requestAllPages(
   url: string,
   accessToken: string,
@@ -215,8 +243,12 @@ async function requestAllPages(
   signal: AbortSignal | undefined,
   timeoutMs: number,
 ): Promise<PagesOutcome> {
-  const items: unknown[] = [];
-  for (let page = 1; page <= MAX_PAGES; page += 1) {
+  const fetchPage = async (
+    page: number,
+  ): Promise<
+    | { ok: true; items: unknown[]; link: string | null }
+    | { ok: false; kind: 'github' | 'network' | 'response'; message: string; status?: number }
+  > => {
     const query = new URLSearchParams({
       per_page: String(PAGE_SIZE),
       page: String(page),
@@ -236,10 +268,62 @@ async function requestAllPages(
         message: 'GitHub вернул неожиданный payload комментариев (ожидался массив).',
       };
     }
-    items.push(...result.payload);
-    if (result.payload.length < PAGE_SIZE) return { ok: true, items };
+    return { ok: true, items: result.payload, link: result.link };
+  };
+
+  const dedupe = (entries: unknown[]): unknown[] => {
+    const seen = new Set<string>();
+    const out: unknown[] = [];
+    for (const entry of entries) {
+      const id = isRecord(entry) ? entry.id : undefined;
+      if (typeof id === 'number' || typeof id === 'string') {
+        const key = String(id);
+        if (seen.has(key)) continue;
+        seen.add(key);
+      }
+      out.push(entry);
+    }
+    return out;
+  };
+
+  const first = await fetchPage(1);
+  if (!first.ok) return first;
+  if (first.items.length < PAGE_SIZE) return { ok: true, items: first.items };
+
+  const lastPage = parseLastPageFromLinkHeader(first.link);
+  if (lastPage !== null && lastPage > 1) {
+    const startPage = Math.max(1, lastPage - MAX_PAGES + 1);
+    const items = startPage === 1 ? [...first.items] : [];
+    for (let page = Math.max(2, startPage); page <= lastPage; page += 1) {
+      const next = await fetchPage(page);
+      if (!next.ok) return next;
+      items.push(...next.items);
+      if (next.items.length < PAGE_SIZE) break;
+    }
+    return { ok: true, items: dedupe(items) };
   }
-  return { ok: true, items };
+
+  const items = [...first.items];
+  for (let page = 2; page <= MAX_PAGES; page += 1) {
+    const next = await fetchPage(page);
+    if (!next.ok) return next;
+    items.push(...next.items);
+    if (next.items.length < PAGE_SIZE) return { ok: true, items };
+  }
+  // Все MAX_PAGES страниц полные, а хвост из Link неизвестен. Пробуем
+  // следующую страницу: пустая/неполная — список полный; полная — данных
+  // больше, чем можно молча отдать, поэтому fail-closed ошибка `response`.
+  const overflow = await fetchPage(MAX_PAGES + 1);
+  if (!overflow.ok) return overflow;
+  if (overflow.items.length < PAGE_SIZE) {
+    items.push(...overflow.items);
+    return { ok: true, items: dedupe(items) };
+  }
+  return {
+    ok: false,
+    kind: 'response',
+    message: `GitHub вернул больше ${MAX_PAGES * PAGE_SIZE} комментариев без Link rel="last": полный список недоступен.`,
+  };
 }
 
 async function requestJson(
@@ -297,7 +381,11 @@ async function requestJson(
     return { ok: false, kind: 'github', status: response.status, message: statusMessage(response.status, text) };
   }
   try {
-    return { ok: true, payload: JSON.parse(text) as unknown };
+    return {
+      ok: true,
+      payload: JSON.parse(text) as unknown,
+      link: response.headers?.get?.('link') ?? response.headers?.get?.('Link') ?? null,
+    };
   } catch {
     return { ok: false, kind: 'response', message: 'GitHub вернул некорректный JSON.' };
   }

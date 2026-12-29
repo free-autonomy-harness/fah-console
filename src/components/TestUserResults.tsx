@@ -134,8 +134,28 @@ function VerdictItem({ entry }: { entry: TestUserVerdictEntry }) {
   );
 }
 
+/**
+ * Defense-in-depth для ссылок на прогоны: только https на github.com без
+ * userinfo/порта. `TestUserResultsView` экспортируется, поэтому ручной
+ * `result` не должен уметь протащить `javascript:` в `<a href>` — невалидный
+ * URL не рендерится ссылкой вовсе.
+ */
+function safeGithubUrl(value: unknown): string | null {
+  const https = safeHttpsUrl(value);
+  if (https === null) return null;
+  try {
+    const url = new URL(https);
+    return url.hostname === 'github.com' && url.port === '' && url.username === '' && url.password === ''
+      ? https
+      : null;
+  } catch {
+    return null;
+  }
+}
+
 function TestUserReady({ result }: { result: Extract<TestUserLoadResult, { ok: true }> }) {
   const { verdicts, runs, warnings, workflowRunsUrl } = result;
+  const runsUrl = safeGithubUrl(workflowRunsUrl);
   const nothing = verdicts.length === 0 && runs.length === 0;
   // Упавший источник нельзя описывать как пустой: «нет свежих сводок» верно,
   // только если дневник загрузился и сводок действительно нет (и наоборот
@@ -196,26 +216,34 @@ function TestUserReady({ result }: { result: Extract<TestUserLoadResult, { ok: t
         <div className="test-user-runs">
           <h4 className="test-user-runs-title">
             Последние прогоны work / test-user{' '}
-            {workflowRunsUrl !== null && (
-              <a href={workflowRunsUrl} target="_blank" rel="noreferrer">
+            {runsUrl !== null && (
+              <a href={runsUrl} target="_blank" rel="noreferrer">
                 все прогоны ↗
               </a>
             )}
           </h4>
           <ol className="test-user-run-list">
-            {runs.map((run) => (
-              <li key={run.id} className="test-user-run-item">
-                <a href={run.htmlUrl} target="_blank" rel="noreferrer">
-                  work / test-user · run {run.runNumber > 0 ? `#${run.runNumber}` : run.id}
-                </a>
-                <span className={`run-state ${runStateClass(run.status, run.conclusion)}`}>
-                  {run.status}
-                  {run.conclusion !== null ? ` · ${run.conclusion}` : ''}
-                </span>
-                <time dateTime={run.createdAt}>{formatDate(run.createdAt)}</time>
-                {run.failureReason !== null && <span className="test-user-run-reason">{run.failureReason}</span>}
-              </li>
-            ))}
+            {runs.map((run) => {
+              const runUrl = safeGithubUrl(run.htmlUrl);
+              const label = `work / test-user · run ${run.runNumber > 0 ? `#${run.runNumber}` : run.id}`;
+              return (
+                <li key={run.id} className="test-user-run-item">
+                  {runUrl !== null ? (
+                    <a href={runUrl} target="_blank" rel="noreferrer">
+                      {label}
+                    </a>
+                  ) : (
+                    <span>{label}</span>
+                  )}
+                  <span className={`run-state ${runStateClass(run.status, run.conclusion)}`}>
+                    {run.status}
+                    {run.conclusion !== null ? ` · ${run.conclusion}` : ''}
+                  </span>
+                  <time dateTime={run.createdAt}>{formatDate(run.createdAt)}</time>
+                  {run.failureReason !== null && <span className="test-user-run-reason">{run.failureReason}</span>}
+                </li>
+              );
+            })}
           </ol>
         </div>
       )}

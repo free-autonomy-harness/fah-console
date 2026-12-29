@@ -294,7 +294,15 @@ async function fetchBusFile<T>(
           lastError = timeoutFailure();
           continue;
         }
-        throw cause;
+        // Сбой чтения тела — не пустой ответ: не отдаём ok:true с пустой
+        // лентой, а честно сообщаем network-ошибку (и пробуем следующего
+        // кандидата, как при сбое fetch).
+        lastError = {
+          ok: false,
+          kind: 'network',
+          message: `Хранилище шины недоступно (${file}): не удалось прочитать ответ.`,
+        };
+        continue;
       }
     } finally {
       combined.cleanup();
@@ -341,7 +349,9 @@ async function readText(response: Response, signal: AbortSignal): Promise<string
     if (signal.aborted || (cause instanceof Error && (cause.name === 'AbortError' || cause.name === 'TimeoutError'))) {
       throw cause;
     }
-    return '';
+    // Прочие сбои чтения тоже не превращаются в '' (иначе parseEventFeed('')
+    // даёт ok:true и UI «Шина пока не публиковала событий» вместо ошибки).
+    throw new Error('Не удалось прочитать тело ответа хранилища шины.', { cause });
   }
 }
 

@@ -458,6 +458,81 @@ describe('fetchCreateRepoStatus', () => {
     const result = await fetchCreateRepoStatus('token', 77, REPO, { fetchImpl });
     expect(result.ok).toBe(true);
   });
+
+  it('хвост по Link rel="last": подтверждение харнеса на 11-й странице находится (не обрезается на 10)', async () => {
+    const pages = new Map<number, unknown[]>();
+    for (let page = 1; page <= 10; page += 1) {
+      pages.set(
+        page,
+        Array.from({ length: 100 }, (_, index) => botComment(`обычный комментарий ${page}-${index}`)),
+      );
+    }
+    pages.set(11, [stateComment('Репозиторий free-autonomy-harness/fah-console-e2e создан из template leaf')]);
+    const requested: number[] = [];
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === `${API}/issues/77`) {
+        return new Response(JSON.stringify(issuePayload({ labels: ['harness:done'] })), { status: 200 });
+      }
+      const parsed = new URL(url);
+      const page = Number(parsed.searchParams.get('page'));
+      requested.push(page);
+      const link =
+        page < 11
+          ? `<${API}/issues/77/comments?per_page=100&page=2>; rel="next", <${API}/issues/77/comments?per_page=100&page=11>; rel="last"`
+          : `<${API}/issues/77/comments?per_page=100&page=10>; rel="prev"`;
+      return new Response(JSON.stringify(pages.get(page) ?? []), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', Link: link },
+      });
+    }) as typeof fetch;
+    const result = await fetchCreateRepoStatus('token', 77, REPO, { fetchImpl });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.status.phase).toBe('done');
+    expect(result.status.repositoryUrlConfirmed).toBe(true);
+    expect(result.status.repositoryUrl).toBe(REPO_URL);
+    expect(requested).toContain(11);
+    expect(requested).toContain(10);
+    expect(requested.length).toBeLessThanOrEqual(11);
+  });
+
+  it('больше 10 полных страниц без Link — fail-closed response, а не ok:true с обрезанным списком', async () => {
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === `${API}/issues/77`) {
+        return new Response(JSON.stringify(issuePayload()), { status: 200 });
+      }
+      const parsed = new URL(url);
+      const page = Number(parsed.searchParams.get('page'));
+      const items = Array.from({ length: 100 }, (_, index) => botComment(`комментарий ${page}-${index}`));
+      return new Response(JSON.stringify(items), { status: 200 });
+    }) as typeof fetch;
+    const result = await fetchCreateRepoStatus('token', 77, REPO, { fetchImpl });
+    expect(result).toMatchObject({ ok: false, kind: 'response' });
+    if (!result.ok) expect(result.message).toContain('Link');
+  });
+
+  it('10 полных страниц без Link и короткий 11-й хвост — читается, ничего не теряется', async () => {
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === `${API}/issues/77`) {
+        return new Response(JSON.stringify(issuePayload({ labels: ['harness:done'] })), { status: 200 });
+      }
+      const parsed = new URL(url);
+      const page = Number(parsed.searchParams.get('page'));
+      const items =
+        page <= 10
+          ? Array.from({ length: 100 }, (_, index) => botComment(`комментарий ${page}-${index}`))
+          : [botComment(`готово: ${REPO_URL}`)];
+      return new Response(JSON.stringify(items), { status: 200 });
+    }) as typeof fetch;
+    const result = await fetchCreateRepoStatus('token', 77, REPO, { fetchImpl });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.status.phase).toBe('done');
+    expect(result.status.repositoryUrlConfirmed).toBe(true);
+  });
 });
 
 describe('terminal-фазы и backoff опроса', () => {
