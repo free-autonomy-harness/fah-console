@@ -419,6 +419,10 @@ PORT=8787 python3 oauth_exchange_server.py
 - принимает только `POST /token` (form-encoded `code` и `redirect_uri`,
   JSON-ответы, `Cache-Control: no-store`) и `GET /healthz` для проверки;
 - CORS-allowlist по Origin (`EXCHANGE_ALLOWED_ORIGINS`), чужой Origin — 403;
+- allowlist `redirect_uri` из тела (`OAUTH_ALLOWED_REDIRECT_URIS`, точное
+  совпадение строк; по умолчанию `<origin из EXCHANGE_ALLOWED_ORIGINS>/fah-console/`),
+  чужой `redirect_uri` — 403 `redirect_uri_forbidden` без вызова GitHub;
+  пустой allowlist — fail-closed (отклоняются все);
 - пересылает в GitHub `grant_type=authorization_code` с `client_id` и
   `client_secret`, отдаёт клиенту токен либо ошибку GitHub как есть;
 - секрет и выданные токены не пишутся в логи; конфигурация только через
