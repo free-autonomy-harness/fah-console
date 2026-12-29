@@ -66,6 +66,38 @@ describe('audit8: слот провайдера вне контракта 1..MAX
     expect(result.snapshot.extraSecrets.map((item) => item.name)).toEqual([over]);
   });
 
+  it('слот _01 с ведущим нулём не считается слотом 1 и виден в extraSecrets', async () => {
+    const padded = keySlotSecretName(1).replace(/1$/, '01');
+    const result = await loadWithSecrets([padded]);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    // Раньше Number('01')=1 → maxDetectedSlot=1, keySource='numbered',
+    // но таблица смотрела _1 (unset), а _01 не попадал ни в slots, ни в
+    // extraSecrets — тот же класс «невидимого секрета», что P3.
+    expect(result.snapshot.extraSecrets.map((item) => item.name)).toEqual([padded]);
+    expect(result.snapshot.keySource).toBe('none');
+    expect(result.snapshot.slots.every((slot) => slot.set === false)).toBe(true);
+  });
+
+  it('слоты _0, _13 и _01 не являются слотами; _1 и _12 валидны', async () => {
+    const names = [
+      keySlotSecretName(0),
+      keySlotSecretName(MAX_KEY_SLOTS + 1),
+      keySlotSecretName(1).replace(/1$/, '01'),
+    ];
+    const result = await loadWithSecrets(names);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.snapshot.extraSecrets.map((item) => item.name)).toEqual(names);
+    expect(result.snapshot.keySource).toBe('none');
+    const valid = await loadWithSecrets([keySlotSecretName(1), keySlotSecretName(MAX_KEY_SLOTS)]);
+    expect(valid.ok).toBe(true);
+    if (!valid.ok) return;
+    expect(valid.snapshot.extraSecrets).toEqual([]);
+    expect(valid.snapshot.keySource).toBe('numbered');
+    expect(valid.snapshot.effectiveSlots).toBe(MAX_KEY_SLOTS);
+  });
+
   it('валидный слот 12 и нормальные слоты показываются как раньше', async () => {
     const first = keySlotSecretName(1);
     const last = keySlotSecretName(MAX_KEY_SLOTS);
@@ -91,5 +123,9 @@ describe('audit8: слот провайдера вне контракта 1..MAX
     expect(effectiveSlotCount(null, 2_000_000)).toBe(MAX_KEY_SLOTS);
     expect(effectiveSlotCount(999, 0)).toBe(MAX_KEY_SLOTS);
     expect(effectiveSlotCount(null, Number.POSITIVE_INFINITY)).toBe(1);
+    expect(effectiveSlotCount(Number.POSITIVE_INFINITY, 0)).toBe(1);
+    expect(effectiveSlotCount(Number.NaN, 0)).toBe(1);
+    expect(effectiveSlotCount(3.9, 0)).toBe(3);
+    expect(effectiveSlotCount(null, -5)).toBe(1);
   });
 });

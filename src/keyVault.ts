@@ -364,7 +364,10 @@ function slotIndexOf(secretName: string): number | null {
   if (secretName === SINGLE_KEY_NAME) return MIN_KEY_SLOTS;
   if (!secretName.startsWith(SLOT_NAME_PREFIX)) return null;
   const rest = secretName.slice(SLOT_NAME_PREFIX.length);
-  if (!/^\d+$/.test(rest)) return null;
+  // Строгий канонический номер слота 1..12 без ведущих нулей: `_01` не
+  // слот, а отдельное имя в extraSecrets (иначе Number('01')=1 даёт
+  // keySource='numbered' и «невидимый» секрет, который не видит таблица).
+  if (!/^(?:[1-9]|1[0-2])$/.test(rest)) return null;
   const slot = Number(rest);
   // Слот вне контракта 1..MAX_KEY_SLOTS (0, 13+, огромное/Infinity) не
   // является слотом: иначе maxDetectedSlot разворачивает таблицу UI на
