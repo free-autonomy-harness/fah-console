@@ -611,11 +611,15 @@ async function loadTargetRepo(
       timeoutMs,
     );
     // Тело читается под тем же таймаутом: зависший ответ тоже отменяется.
+    // Часть fetch-реализаций отклоняет чтение тела DOMException('AbortError')
+    // и на таймаут-сигнале — это таймаут (note + fallback), а не отмена
+    // вызывающей стороны, которую нужно пробрасывать.
     const source = await response.text();
     const manifest = parseTargetManifest(source, alias);
     return manifest.repo;
   } catch (cause) {
-    if (isAbort(cause)) throw cause;
+    if (signal?.aborted) throw cause;
+    if (isAbort(cause) && !isTimeoutAbort(combined.signal)) throw cause;
     return null;
   } finally {
     combined.cleanup();
@@ -793,7 +797,10 @@ export async function loadWorkflowInputsSchema(
     }
     return { schema: parsed, source: 'workflow', note: null };
   } catch (cause) {
-    if (isAbort(cause)) throw cause;
+    if (options.signal?.aborted) throw cause;
+    // Таймаут чтения тела может прийти как сырой AbortError от fetch-реализации:
+    // отличаем его по combined.signal (TimeoutError), внешнюю отмену пробрасываем.
+    if (isAbort(cause) && !isTimeoutAbort(combined.signal)) throw cause;
     const reason = isTimeoutAbort(combined.signal)
       ? `GitHub API не ответил за ${timeoutMs} мс`
       : asMessage(cause);
