@@ -157,3 +157,24 @@ export const MODEL_TEMPLATES: readonly ModelTemplate[] = [
     apiKeyFamily: 'NVIDIA_API_KEY',
   },
 ];
+
+/**
+ * Раздел «Бенчи»: реальные результаты Harness2 bench из живых прогонов
+ * агента. Источник — прогоны workflow `work / agent` (репозиторий work) и
+ * шаг с именем, начинающимся с `BENCH_STEP_PREFIX` в jobs прогона; ничего
+ * не выдумывается. Репозиторий берётся из канонической карты SHARED_REPOS
+ * (роль work), а не дублируется литералом.
+ */
+export const WORK_REPO = `${SHARED_REPO_OWNER}/${SHARED_REPOS.work}`;
+
+/** Ключ workflow агента в WORKFLOW_NAMES (runs.ts): «work / agent». */
+export const BENCH_WORKFLOW_KEY = 'agent' as const;
+
+/** Человеческое имя workflow агента (как в GitHub Actions UI). */
+export const BENCH_WORKFLOW_NAME = 'work / agent';
+
+/** Префикс имени шага бенча Harness2 в jobs прогона (post-publish). */
+export const BENCH_STEP_PREFIX = 'Bench report';
+
+/** Сколько последних прогонов агента показывает раздел «Бенчи». */
+export const BENCH_RUNS_LIMIT = 10;

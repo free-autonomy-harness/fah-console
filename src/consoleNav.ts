@@ -14,6 +14,7 @@ export type ConsoleSectionId =
   | 'home'
   | 'issues'
   | 'test-user'
+  | 'benches'
   | 'runs'
   | 'keys'
   | 'config'
@@ -43,6 +44,11 @@ export const SECTION_ITEMS: readonly ConsoleNavItem[] = [
     id: 'test-user',
     label: 'Тест-юзер',
     description: 'Ежедневные вердикты test-user и его прогоны.',
+  },
+  {
+    id: 'benches',
+    label: 'Бенчи',
+    description: 'Результаты Harness2 bench из живых прогонов агента.',
   },
   {
     id: 'runs',
@@ -75,6 +81,7 @@ const SECTION_CAPABILITY: Record<ConsoleSectionId, ConsoleCapability | null> = {
   home: null,
   issues: null,
   'test-user': null,
+  benches: null,
   runs: null,
   keys: 'manageKeys',
   config: null,

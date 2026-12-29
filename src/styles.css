@@ -1669,6 +1669,36 @@ textarea {
   font-size: 0.85rem;
 }
 
+.bench-item {
+  display: block;
+}
+
+.bench-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.4rem 0.75rem;
+  min-width: 0;
+}
+
+.bench-row a,
+.bench-title {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.bench-state-skipped {
+  color: #5f6b7a;
+  border-color: rgba(127, 127, 127, 0.5);
+}
+
+@media (prefers-color-scheme: dark) {
+  .bench-state-skipped {
+    color: #b8c4d0;
+  }
+}
+
 .test-user-runs {
   margin-top: 1rem;
 }

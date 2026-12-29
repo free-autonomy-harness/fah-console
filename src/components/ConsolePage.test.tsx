@@ -52,6 +52,7 @@ vi.mock('./RunbookChecklist', () => ({ RunbookChecklist: () => null }));
 vi.mock('./RunsSection', () => ({ RunsSection: () => null }));
 vi.mock('./SectionMenu', () => ({ SectionMenu: () => null }));
 vi.mock('./ConfigSection', () => ({ ConfigSection: () => null }));
+vi.mock('./BenchesResults', () => ({ BenchesResults: () => null }));
 vi.mock('./TestUserResults', () => ({ TestUserResults: () => null }));
 
 import { ConsolePage } from './ConsolePage';

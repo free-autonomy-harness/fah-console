@@ -27,17 +27,18 @@ const AUTHENTICATED = accessFor(AUTHENTICATED_SESSION);
  */
 
 describe('разделы консоли и правое меню', () => {
-  it('семь разделов в порядке меню, Главная первой', () => {
+  it('восемь разделов в порядке меню, Главная первой', () => {
     expect(SECTION_ITEMS.map((item) => item.label)).toEqual([
       'Главная',
       'Ишью',
       'Тест-юзер',
+      'Бенчи',
       'Прогоны',
       'Ключи провайдера',
       'Конфиг',
       'Оператору',
     ]);
-    expect(new Set(SECTION_ITEMS.map((item) => item.id)).size).toBe(7);
+    expect(new Set(SECTION_ITEMS.map((item) => item.id)).size).toBe(8);
     for (const item of SECTION_ITEMS) {
       expect(item.description.length).toBeGreaterThan(10);
       expect(sectionById(item.id)).toBe(item);
@@ -53,6 +54,7 @@ describe('разделы консоли и правое меню', () => {
       'home',
       'issues',
       'test-user',
+      'benches',
       'runs',
       'config',
     ]);
@@ -60,11 +62,12 @@ describe('разделы консоли и правое меню', () => {
     expect(visible.map((item) => item.id)).not.toContain('operator');
   });
 
-  it('авторизованный пользователь видит все семь разделов', () => {
+  it('авторизованный пользователь видит все восемь разделов', () => {
     expect(visibleNavItems(AUTHENTICATED).map((item) => item.id)).toEqual([
       'home',
       'issues',
       'test-user',
+      'benches',
       'runs',
       'keys',
       'config',
@@ -79,12 +82,13 @@ describe('разделы консоли и правое меню', () => {
     expect(html).toContain('Главная');
     expect(html).toContain('Ишью');
     expect(html).toContain('Тест-юзер');
+    expect(html).toContain('Бенчи');
     expect(html).toContain('Прогоны');
     expect(html).toContain('Конфиг');
     expect(html).not.toContain('data-section-button="keys"');
     expect(html).not.toContain('data-section-button="operator"');
     const items = html.match(/data-section-button=/g) ?? [];
-    expect(items).toHaveLength(5);
+    expect(items).toHaveLength(6);
   });
 
   it('hamburger-меню: кнопка ☰, ровно один активный пункт, порядок как в SECTION_ITEMS', () => {
@@ -102,7 +106,7 @@ describe('разделы консоли и правое меню', () => {
       expect(html).toContain(item.description);
     }
     const items = html.match(/data-section-button=/g) ?? [];
-    expect(items).toHaveLength(7);
+    expect(items).toHaveLength(8);
     expect(html.match(/aria-current="page"/g) ?? []).toHaveLength(1);
     expect(html).toContain('data-section-button="runs"');
   });
