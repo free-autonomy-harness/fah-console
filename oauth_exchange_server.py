@@ -44,6 +44,7 @@ allowlist — fail-closed: любой redirect_uri отклоняется 403.
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import sys
@@ -122,8 +123,29 @@ def exchange_code(code: str, redirect_uri: str) -> tuple[int, dict]:
             status = response.status
     except urlerror.HTTPError as cause:
         # GitHub отвечает ошибкой обмена тем же JSON-форматом.
-        raw = cause.read(MAX_BODY_BYTES)
         status = cause.code
+        try:
+            raw = cause.read(MAX_BODY_BYTES)
+        except http.client.HTTPException as read_error:
+            # Обрыв/обрезанное тело на 4xx: это не «GitHub недоступен», а
+            # некорректный ответ upstream — 502 без сырого traceback.
+            log(f"upstream invalid response (status {status}, {type(read_error).__name__})")
+            return 502, {
+                "error": "upstream_invalid_response",
+                "error_description": f"github token endpoint оборвал ответ (status {status})",
+            }
+        finally:
+            cause.close()
+    except http.client.HTTPException as cause:
+        # Сбой разбора ответа upstream (BadStatusLine, LineTooLong,
+        # IncompleteRead, неполный chunked): раньше вылетал сырым
+        # traceback из BaseHTTPRequestHandler → соединение рвалось без
+        # JSON-ответа, клиент получал сетевую ошибку вместо 502.
+        log(f"upstream invalid response: {type(cause).__name__}")
+        return 502, {
+            "error": "upstream_invalid_response",
+            "error_description": "github token endpoint вернул некорректный HTTP-ответ",
+        }
     except (urlerror.URLError, OSError, TimeoutError) as cause:
         log(f"upstream unreachable: {type(cause).__name__}")
         return 502, {"error": "upstream_unavailable", "error_description": "github.com недоступен"}

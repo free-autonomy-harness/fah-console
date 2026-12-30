@@ -488,18 +488,21 @@ export async function loadKeyVaultState(
     };
   }
 
-  const secretsResponse = await apiRequest(
-    `${GITHUB_API_URL}/repos/${KEY_VAULT_REPO}/actions/secrets?per_page=100`,
-    'GET',
-    'Чтение списка секретов',
-    accessToken,
-    { fetchImpl, signal, timeoutMs },
-  );
-  if (!secretsResponse.ok && secretsResponse.status !== 404) {
-    return toStateFailure(secretsResponse, true);
-  }
   const names = new Map<string, string | null>();
-  if (secretsResponse.ok) {
+  for (let page = 1; page <= MAX_SECRET_PAGES; page += 1) {
+    const secretsResponse = await apiRequest(
+      `${GITHUB_API_URL}/repos/${KEY_VAULT_REPO}/actions/secrets?per_page=${SECRETS_PAGE_SIZE}&page=${page}`,
+      'GET',
+      'Чтение списка секретов',
+      accessToken,
+      { fetchImpl, signal, timeoutMs },
+    );
+    if (!secretsResponse.ok) {
+      // GitHub отвечает 404 на список секретов при выключенных Actions —
+      // это пустой список, а не сбой; прочие ошибки (403/сеть/5xx) фатальны.
+      if (page === 1 && secretsResponse.status === 404) break;
+      return toStateFailure(secretsResponse, true);
+    }
     const payload = parseRecord(secretsResponse.text);
     if (payload === null) {
       return {
@@ -521,6 +524,10 @@ export async function loadKeyVaultState(
           : null;
       names.set(name, updatedAt);
     }
+    const totalCount = typeof payload.total_count === 'number' ? payload.total_count : null;
+    const hasMore =
+      totalCount === null ? list.length >= SECRETS_PAGE_SIZE : names.size < totalCount;
+    if (!hasMore || list.length === 0) break;
   }
 
   let slotCountRaw: string | null = null;
