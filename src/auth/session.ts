@@ -37,6 +37,8 @@ export function isSession(value: unknown): value is Session {
     Number.isFinite(record.userId) &&
     typeof record.login === 'string' &&
     record.login.length > 0 &&
+    (record.name === null || typeof record.name === 'string') &&
+    (record.avatarUrl === null || typeof record.avatarUrl === 'string') &&
     typeof record.accessToken === 'string' &&
     record.accessToken.length > 0 &&
     typeof record.scopes === 'string' &&
