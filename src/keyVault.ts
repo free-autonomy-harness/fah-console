@@ -364,17 +364,34 @@ function slotIndexOf(secretName: string): number | null {
   if (secretName === SINGLE_KEY_NAME) return MIN_KEY_SLOTS;
   if (!secretName.startsWith(SLOT_NAME_PREFIX)) return null;
   const rest = secretName.slice(SLOT_NAME_PREFIX.length);
-  return /^\d+$/.test(rest) ? Number(rest) : null;
+  // Строгий канонический номер слота 1..12 без ведущих нулей: `_01` не
+  // слот, а отдельное имя в extraSecrets (иначе Number('01')=1 даёт
+  // keySource='numbered' и «невидимый» секрет, который не видит таблица).
+  if (!/^(?:[1-9]|1[0-2])$/.test(rest)) return null;
+  const slot = Number(rest);
+  // Слот вне контракта 1..MAX_KEY_SLOTS (0, 13+, огромное/Infinity) не
+  // является слотом: иначе maxDetectedSlot разворачивает таблицу UI на
+  // произвольное число строк (`…_2000000` → 2 млн строк) или слот молча
+  // прячется. Такие имена попадают в extraSecrets как есть.
+  return Number.isSafeInteger(slot) && slot >= MIN_KEY_SLOTS && slot <= MAX_KEY_SLOTS ? slot : null;
 }
 
 /**
  * Количество слотов для отображения:
- * max(declaredCount ?? MIN_KEY_SLOTS, maxDetectedSlot, MIN_KEY_SLOTS).
+ * max(declaredCount ?? MIN_KEY_SLOTS, maxDetectedSlot, MIN_KEY_SLOTS), с
+ * потолком MAX_KEY_SLOTS (контракт validateSlotNumber/parseSlotCount).
  * Формула одинакова для admin и non-admin: без данных она даёт MIN_KEY_SLOTS.
  * Запись по-прежнему требует admin-доступа.
  */
 export function effectiveSlotCount(declaredCount: number | null, maxDetectedSlot: number): number {
-  return Math.max(declaredCount ?? MIN_KEY_SLOTS, maxDetectedSlot, MIN_KEY_SLOTS);
+  const declared =
+    declaredCount !== null && Number.isFinite(declaredCount)
+      ? Math.min(Math.max(Math.trunc(declaredCount), MIN_KEY_SLOTS), MAX_KEY_SLOTS)
+      : MIN_KEY_SLOTS;
+  const detected = Number.isFinite(maxDetectedSlot)
+    ? Math.min(Math.max(Math.trunc(maxDetectedSlot), 0), MAX_KEY_SLOTS)
+    : 0;
+  return Math.max(declared, detected, MIN_KEY_SLOTS);
 }
 
 /** Размер страницы списков Actions secrets (GitHub отдаёт максимум 100). */
