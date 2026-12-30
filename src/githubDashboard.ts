@@ -271,6 +271,19 @@ async function loadTasks(
   );
 }
 
+function commentsPageUrl(issueNumber: number, page: number): string {
+  const query = new URLSearchParams({ per_page: String(PAGE_SIZE), page: String(page) });
+  return `${GITHUB_API_URL}/repos/${CORE_REPO}/issues/${issueNumber}/comments?${query.toString()}`;
+}
+
+/**
+ * Комментарии issue читаются с конца: GitHub отдаёт их от старых к новым,
+ * а свежий harness-state/PR-комментарий — в хвосте. Первая страница решает,
+ * нужен ли хвост; последняя страница берётся из Link rel="last" (последние
+ * MAX_PAGES страниц, dedupe по id, как в createRepoStatus). Без Link после
+ * MAX_PAGES полных страниц проверяется следующая: короткая/пустая — конец
+ * списка, полная — молчаливого усечения нет, ошибка response.
+ */
 async function loadComments(
   issueNumber: number,
   accessToken: string | null,
@@ -278,21 +291,77 @@ async function loadComments(
   signal: AbortSignal | undefined,
   timeoutMs: number,
 ): Promise<unknown[]> {
-  const comments: unknown[] = [];
-  for (let page = 1; page <= MAX_PAGES; page += 1) {
-    const query = new URLSearchParams({ per_page: String(PAGE_SIZE), page: String(page) });
-    const payload = await requestJson(
-      `${GITHUB_API_URL}/repos/${CORE_REPO}/issues/${issueNumber}/comments?${query.toString()}`,
+  type Page = { items: unknown[]; link: string | null };
+  const fetchPage = async (page: number): Promise<Page> => {
+    const { payload, link } = await requestJsonWithLink(
+      commentsPageUrl(issueNumber, page),
       accessToken,
       fetchImpl,
       signal,
       timeoutMs,
     );
     if (!Array.isArray(payload)) throw new Error('unexpected comments payload');
-    comments.push(...payload);
-    if (payload.length < PAGE_SIZE) break;
+    return { items: payload, link };
+  };
+  const dedupe = (entries: unknown[]): unknown[] => {
+    const seen = new Set<string>();
+    const out: unknown[] = [];
+    for (const entry of entries) {
+      const id = isRecord(entry) ? entry.id : undefined;
+      if (typeof id === 'number' || typeof id === 'string') {
+        const key = String(id);
+        if (seen.has(key)) continue;
+        seen.add(key);
+      }
+      out.push(entry);
+    }
+    return out;
+  };
+
+  const first = await fetchPage(1);
+  if (first.items.length < PAGE_SIZE) return dedupe(first.items);
+
+  const lastPage = parseLastPageFromLinkHeader(first.link);
+  if (lastPage !== null && lastPage > 1) {
+    const startPage = Math.max(1, lastPage - MAX_PAGES + 1);
+    const items = startPage === 1 ? [...first.items] : [];
+    for (let page = Math.max(2, startPage); page <= lastPage; page += 1) {
+      const next = await fetchPage(page);
+      items.push(...next.items);
+      if (next.items.length < PAGE_SIZE) break;
+    }
+    return dedupe(items);
   }
-  return comments;
+
+  const items = [...first.items];
+  for (let page = 2; page <= MAX_PAGES; page += 1) {
+    const next = await fetchPage(page);
+    items.push(...next.items);
+    if (next.items.length < PAGE_SIZE) return dedupe(items);
+  }
+  const overflow = await fetchPage(MAX_PAGES + 1);
+  if (overflow.items.length < PAGE_SIZE) {
+    items.push(...overflow.items);
+    return dedupe(items);
+  }
+  throw new Error(`GitHub вернул больше ${MAX_PAGES * PAGE_SIZE} комментариев без Link rel="last".`);
+}
+
+/** Последняя страница из Link-заголовка GitHub (`rel="last"`); null — нет/битый. */
+function parseLastPageFromLinkHeader(linkHeader: string | null): number | null {
+  if (linkHeader === null || linkHeader === '') return null;
+  for (const segment of linkHeader.split(',')) {
+    if (!/;\s*rel="last"/.test(segment)) continue;
+    const match = /<([^>]+)>/.exec(segment);
+    if (match === null) continue;
+    try {
+      const page = Number(new URL(match[1]!).searchParams.get('page'));
+      if (Number.isInteger(page) && page > 0) return page;
+    } catch {
+      continue;
+    }
+  }
+  return null;
 }
 
 async function requestJson(
@@ -302,6 +371,16 @@ async function requestJson(
   signal: AbortSignal | undefined,
   timeoutMs: number,
 ): Promise<unknown> {
+  return (await requestJsonWithLink(url, accessToken, fetchImpl, signal, timeoutMs)).payload;
+}
+
+async function requestJsonWithLink(
+  url: string,
+  accessToken: string | null,
+  fetchImpl: typeof fetch,
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+): Promise<{ payload: unknown; link: string | null }> {
   const combined = fetchSignal(signal, timeoutMs);
   try {
     const response = await request(
@@ -313,9 +392,10 @@ async function requestJson(
       signal,
       timeoutMs,
     );
+    const link = response.headers?.get?.('link') ?? response.headers?.get?.('Link') ?? null;
     try {
       // Тело читается под тем же таймаутом: зависший ответ тоже отменяется.
-      return await response.json();
+      return { payload: await response.json(), link };
     } catch (cause) {
       throwBodyReadError(
         `GitHub вернул некорректный JSON${errorDetail(cause)}.`,
