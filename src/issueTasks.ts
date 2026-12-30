@@ -295,9 +295,16 @@ export async function createIssue(
     return malformedIssueResponse();
   }
   // html_url попадает в <a href>: принимаем только настоящий issue-URL этого
-  // номера на github.com (https, тот же фильтр, что в dashboard) — иначе
-  // fail-closed, как для любого другого malformed ответа.
-  if (parseIssueUrl(record.html_url, record.number) === null) {
+  // номера в запрошенном репозитории на github.com (https, тот же фильтр, что
+  // в dashboard + сверка owner/repo с черновиком, как в repositoryTasks) — иначе
+  // fail-closed, как для любого другого malformed ответа: чужой репозиторий в
+  // теле ответа не должен рендериться как ссылка на созданную issue.
+  const parsedIssueUrl = parseIssueUrl(record.html_url, record.number);
+  if (parsedIssueUrl === null) {
+    return malformedIssueResponse();
+  }
+  const parts = new URL(parsedIssueUrl).pathname.split('/').filter(Boolean);
+  if (`${parts[0]}/${parts[1]}`.toLowerCase() !== repo.toLowerCase()) {
     return malformedIssueResponse();
   }
 
@@ -305,7 +312,7 @@ export async function createIssue(
     ok: true,
     repo,
     issueNumber: record.number,
-    issueUrl: record.html_url,
+    issueUrl: `https://github.com/${repo}/issues/${record.number}`,
   };
 }
 
