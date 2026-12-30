@@ -23,6 +23,7 @@ import { KeyVaultPanel } from './KeyVaultPanel';
 import { RunbookChecklist } from './RunbookChecklist';
 import { RunsSection } from './RunsSection';
 import { SectionMenu } from './SectionMenu';
+import { BenchesResults } from './BenchesResults';
 import { TestUserResults } from './TestUserResults';
 
 interface ConsolePageProps {
@@ -423,6 +424,18 @@ export function ConsolePage({ session, onSignOut, onSignIn, onOperatorReauth, in
         <div id="section-test-user">
           <TestUserResults session={trustedSession} />
         </div>
+      )}
+
+      {activeSection === 'benches' && (
+        <section id="section-benches" aria-labelledby="benches-section-title">
+          <div className="section-heading">
+            <div>
+              <p className="eyebrow">Harness2 bench · живые прогоны агента</p>
+              <h2 id="benches-section-title">Бенчи</h2>
+            </div>
+          </div>
+          <BenchesResults session={trustedSession} />
+        </section>
       )}
 
       {activeSection === 'config' && (
