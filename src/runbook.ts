@@ -398,33 +398,80 @@ export async function loadRunbookViewerContext(
   if (!isAdmin) return { isAdmin: false, secretNames: null };
 
   // Только чтение списка имён секретов; значения GitHub не отдаёт никогда.
-  const secretsCombined = fetchSignal(signal, timeoutMs);
-  try {
-    signal?.throwIfAborted();
-    const secretsResponse = await fetchImpl(
-      `${GITHUB_API_URL}/repos/${KEY_VAULT_REPO}/actions/secrets?per_page=100`,
-      { method: 'GET', headers, signal: secretsCombined.signal },
-    );
-    if (!secretsResponse.ok) return { isAdmin: true, secretNames: null };
-    const payload: unknown = await secretsResponse.json();
-    const list =
-      typeof payload === 'object' && payload !== null && Array.isArray((payload as Record<string, unknown>).secrets)
-        ? (payload as { secrets: unknown[] }).secrets
-        : [];
-    const names = new Set<string>();
-    for (const item of list) {
-      if (typeof item === 'object' && item !== null) {
-        const name = (item as Record<string, unknown>).name;
-        if (typeof name === 'string' && name.trim() !== '') names.add(name.toUpperCase());
+  // Страницы читаются по Link rel="next" до конца (как в keyVault): при >100
+  // repo-секретах ключ со 2-й страницы иначе выглядел бы «нет в репозитории».
+  const secretNames = await loadViewerSecretNames(fetchImpl, headers, signal, timeoutMs);
+  return { isAdmin: true, secretNames };
+}
+
+/** Сколько страниц repo-секретов максимум читает контекст (100 × 20 = 2000). */
+export const VIEWER_SECRETS_PAGE_SIZE = 100;
+export const VIEWER_SECRETS_MAX_PAGES = 20;
+
+/**
+ * Читает имена repo-секретов постранично по Link rel="next". Любая ошибка,
+ * чужая/повторяющаяся ссылка пагинации или превышение лимита страниц
+ * возвращают null («список неизвестен»), а не усечённый набор: иначе UI
+ * показывал бы «нет в репозитории» для существующих секретов.
+ */
+async function loadViewerSecretNames(
+  fetchImpl: typeof fetch,
+  headers: Record<string, string>,
+  signal: AbortSignal | undefined,
+  timeoutMs: number,
+): Promise<Set<string> | null> {
+  const names = new Set<string>();
+  const visited = new Set<string>();
+  let nextUrl: string | null =
+    `${GITHUB_API_URL}/repos/${KEY_VAULT_REPO}/actions/secrets?per_page=${VIEWER_SECRETS_PAGE_SIZE}`;
+  for (let page = 1; nextUrl !== null; page += 1) {
+    if (page > VIEWER_SECRETS_MAX_PAGES || visited.has(nextUrl)) return null;
+    visited.add(nextUrl);
+    const combined = fetchSignal(signal, timeoutMs);
+    try {
+      signal?.throwIfAborted();
+      const response = await fetchImpl(nextUrl, {
+        method: 'GET',
+        headers,
+        signal: combined.signal,
+      });
+      if (!response.ok) return null;
+      const payload: unknown = await response.json();
+      const list =
+        typeof payload === 'object' && payload !== null && Array.isArray((payload as Record<string, unknown>).secrets)
+          ? (payload as { secrets: unknown[] }).secrets
+          : [];
+      for (const item of list) {
+        if (typeof item === 'object' && item !== null) {
+          const name = (item as Record<string, unknown>).name;
+          if (typeof name === 'string' && name.trim() !== '') names.add(name.toUpperCase());
+        }
       }
+      const link = response.headers?.get?.('link') ?? response.headers?.get?.('Link') ?? null;
+      const next = nextSecretsPageUrl(link);
+      if (next !== null && !next.startsWith(`${GITHUB_API_URL}/repos/${KEY_VAULT_REPO}/actions/secrets?`)) {
+        return null;
+      }
+      nextUrl = next;
+    } catch (cause) {
+      if (signal?.aborted) throw cause;
+      if (isTimeoutAbort(combined.signal)) return null;
+      if (cause instanceof Error && cause.name === 'AbortError') throw cause;
+      return null;
+    } finally {
+      combined.cleanup();
     }
-    return { isAdmin: true, secretNames: names };
-  } catch (cause) {
-    if (signal?.aborted) throw cause;
-    if (isTimeoutAbort(secretsCombined.signal)) return { isAdmin: true, secretNames: null };
-    if (cause instanceof Error && cause.name === 'AbortError') throw cause;
-    return { isAdmin: true, secretNames: null };
-  } finally {
-    secretsCombined.cleanup();
   }
+  return names;
+}
+
+/** Следующая страница из Link-заголовка GitHub (`<url>; rel="next"`). */
+function nextSecretsPageUrl(linkHeader: string | null): string | null {
+  if (linkHeader === null || linkHeader === '') return null;
+  for (const segment of linkHeader.split(',')) {
+    if (!/;\s*rel="next"/.test(segment)) continue;
+    const match = /<([^>]+)>/.exec(segment);
+    if (match !== null) return match[1]!;
+  }
+  return null;
 }
