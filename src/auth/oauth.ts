@@ -152,13 +152,15 @@ function asMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-function strField(json: Record<string, unknown>, key: string): string {
-  const value = json[key];
+function strField(json: unknown, key: string): string {
+  if (typeof json !== 'object' || json === null || Array.isArray(json)) return '';
+  const value = (json as Record<string, unknown>)[key];
   return typeof value === 'string' ? value : '';
 }
 
-function numField(json: Record<string, unknown>, key: string, fallback: number): number {
-  const value = json[key];
+function numField(json: unknown, key: string, fallback: number): number {
+  if (typeof json !== 'object' || json === null || Array.isArray(json)) return fallback;
+  const value = (json as Record<string, unknown>)[key];
   if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return value;
   if (typeof value === 'string' && value !== '' && Number.isFinite(Number(value))) {
     return Number(value);
@@ -433,6 +435,9 @@ export async function fetchGitHubProfile(
     throw new Error(`github /user request failed: ${asMessage(cause)}`);
   } finally {
     combined.cleanup();
+  }
+  if (typeof json !== 'object' || json === null || Array.isArray(json)) {
+    throw new Error('github /user returned unexpected payload');
   }
   const userId = typeof json.id === 'number' ? json.id : Number.NaN;
   const login = typeof json.login === 'string' ? json.login : '';

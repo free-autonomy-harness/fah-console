@@ -212,12 +212,13 @@ function asMessage(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-function strField(json: Record<string, unknown>, key: string): string {
-  const value = json[key];
+function strField(json: unknown, key: string): string {
+  if (typeof json !== 'object' || json === null || Array.isArray(json)) return '';
+  const value = (json as Record<string, unknown>)[key];
   return typeof value === 'string' ? value : '';
 }
 
-function errorText(json: Record<string, unknown>): string {
+function errorText(json: unknown): string {
   const description = strField(json, 'error_description');
   const error = strField(json, 'error');
   if (description !== '' && error !== '') return `${error}: ${description}`;

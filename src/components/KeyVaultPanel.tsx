@@ -124,6 +124,9 @@ export function KeyVaultPanel({ session, onOperatorReauth }: KeyVaultPanelProps)
   }
 
   function startAction(next: PendingAction): void {
+    // Смена действия — это другой секрет/слот: незавершённое значение из
+    // предыдущей формы не должно переноситься в новое подтверждение.
+    if (pending !== null && secretInputRef.current) secretInputRef.current.value = '';
     setResult({ phase: 'idle' });
     setReauthError(null);
     if (next.kind === 'rename') setToName(next.secretName);
