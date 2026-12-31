@@ -253,5 +253,105 @@ class RedirectUriAllowlistTests(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), "ok")
 
 
+class RawGitHubStub:
+    """Одноразовый сырой TCP-стаб GitHub: отдаёт заранее заданные байты ответа."""
+
+    def __init__(self, raw_response: bytes) -> None:
+        self.raw_response = raw_response
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(1)
+        self.port = self.sock.getsockname()[1]
+        self.thread = threading.Thread(target=self._serve, daemon=True)
+        self.thread.start()
+
+    def _serve(self) -> None:
+        try:
+            conn, _ = self.sock.accept()
+        except OSError:
+            return
+        try:
+            conn.recv(65536)
+            conn.sendall(self.raw_response)
+        except OSError:
+            pass
+        finally:
+            try:
+                conn.close()
+            except OSError:
+                pass
+            try:
+                self.sock.close()
+            except OSError:
+                pass
+
+    @property
+    def token_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}/login/oauth/access_token"
+
+    def close(self) -> None:
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+class UpstreamMalformedHttpTests(unittest.TestCase):
+    """Некорректный HTTP-ответ upstream обязан стать JSON 502, а не обрывом соединения."""
+
+    MALFORMED_RESPONSES = {
+        "bad-status-line": b"NOT HTTP AT ALL\r\n\r\n",
+        "bad-chunked": (
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+            b"Transfer-Encoding: chunked\r\nConnection: close\r\n\r\nZZZ\r\n"
+        ),
+        "huge-header-line": (
+            b"HTTP/1.1 200 OK\r\nX-Foo: " + b"a" * 100_000 + b"\r\nContent-Length: 0\r\n\r\n"
+        ),
+    }
+
+    def _start(self, stub: RawGitHubStub) -> ExchangeServerProcess:
+        self.addCleanup(stub.close)
+        server = ExchangeServerProcess(
+            {
+                "GITHUB_TOKEN_URL": stub.token_url,
+                "EXCHANGE_ALLOWED_ORIGINS": "https://console.example",
+                "OAUTH_ALLOWED_REDIRECT_URIS": ALLOWED_REDIRECT,
+            }
+        )
+        self.addCleanup(server.close)
+        return server
+
+    def test_malformed_upstream_http_returns_json_502_without_dropping_connection(self) -> None:
+        for label, raw in self.MALFORMED_RESPONSES.items():
+            with self.subTest(label=label):
+                stub = RawGitHubStub(raw)
+                server = self._start(stub)
+                status, payload = server.post_token(
+                    "good-code", ALLOWED_REDIRECT, origin="https://console.example"
+                )
+                self.assertEqual(status, 502, label)
+                self.assertEqual(payload["error"], "upstream_invalid_response", label)
+                # Сервер жив после сбоя upstream: следующий запрос обслуживается.
+                status2, payload2 = server.post_token(
+                    "good-code", OTHER_REDIRECT, origin="https://console.example"
+                )
+                self.assertEqual(status2, 403, label)
+                self.assertEqual(payload2["error"], "redirect_uri_forbidden", label)
+
+    def test_truncated_4xx_upstream_body_returns_json_502(self) -> None:
+        stub = RawGitHubStub(
+            b"HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\n"
+            b"Content-Length: 100\r\nConnection: close\r\n\r\n{\"error\":"
+        )
+        server = self._start(stub)
+        status, payload = server.post_token(
+            "good-code", ALLOWED_REDIRECT, origin="https://console.example"
+        )
+        self.assertEqual(status, 502)
+        self.assertEqual(payload["error"], "upstream_invalid_response")
+
+
 if __name__ == "__main__":
     unittest.main()
