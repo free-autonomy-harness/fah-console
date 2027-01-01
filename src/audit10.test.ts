@@ -122,6 +122,46 @@ describe('loadRunbookViewerContext: пагинация repo-секретов (au
     expect(context).toEqual({ isAdmin: true, secretNames: null });
     expect(secretsCalls).toBe(1);
   });
+
+  function paginatedSecretsFetch(totalPages: number): { fetchImpl: typeof fetch; getSecretsCalls: () => number } {
+    let secretsCalls = 0;
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.toString() === REPO_URL) {
+        return jsonResponse(200, JSON.stringify({ permissions: { admin: true } }));
+      }
+      if (url.pathname === `/repos/${KEY_VAULT_REPO}/actions/secrets`) {
+        secretsCalls += 1;
+        const page = Number(url.searchParams.get('page') ?? '1');
+        const headers: Record<string, string> = {};
+        if (page < totalPages) {
+          headers.Link = `<${SECRETS_URL}?per_page=100&page=${page + 1}>; rel="next"`;
+        }
+        return jsonResponse(200, JSON.stringify({ secrets: [secrets(`secret_page_${page}`)] }), headers);
+      }
+      return jsonResponse(404, '{"message":"Not Found"}');
+    }) as typeof fetch;
+    return { fetchImpl, getSecretsCalls: () => secretsCalls };
+  }
+
+  it('читает ровно 20 страниц (граница VIEWER_SECRETS_MAX_PAGES = 20)', async () => {
+    const { fetchImpl, getSecretsCalls } = paginatedSecretsFetch(20);
+    const context = await loadRunbookViewerContext('token-admin', { fetchImpl });
+
+    expect(context.isAdmin).toBe(true);
+    expect(context.secretNames).not.toBeNull();
+    expect(context.secretNames?.has('SECRET_PAGE_1')).toBe(true);
+    expect(context.secretNames?.has('SECRET_PAGE_20')).toBe(true);
+    expect(getSecretsCalls()).toBe(20);
+  });
+
+  it('превышение лимита 20 страниц (>20) → secretNames null, 21-я страница не запрашивается', async () => {
+    const { fetchImpl, getSecretsCalls } = paginatedSecretsFetch(21);
+    const context = await loadRunbookViewerContext('token-admin', { fetchImpl });
+
+    expect(context).toEqual({ isAdmin: true, secretNames: null });
+    expect(getSecretsCalls()).toBe(20);
+  });
 });
 
 describe('githubDashboard: комментарии читаются с конца (audit10)', () => {
