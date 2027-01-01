@@ -49,6 +49,19 @@ class GitHubStub:
         stub = self
 
         class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                stub.calls.append({"method": ["GET"]})
+                body = json.dumps({
+                    "access_token": "gho_test_token",
+                    "token_type": "bearer",
+                    "scope": "read:user public_repo",
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
             def do_POST(self) -> None:  # noqa: N802
                 length = int(self.headers.get("Content-Length", "0"))
                 raw = self.rfile.read(length).decode("utf-8", errors="replace")
@@ -351,6 +364,119 @@ class UpstreamMalformedHttpTests(unittest.TestCase):
         )
         self.assertEqual(status, 502)
         self.assertEqual(payload["error"], "upstream_invalid_response")
+
+
+class UpstreamRedirectAndSsrfTests(unittest.TestCase):
+    """Запрет редиректов, не-http(s) схем и утечек client_secret (audit12)."""
+
+    def test_upstream_redirect_is_not_followed_and_returns_502(self) -> None:
+        target_stub = GitHubStub()
+        self.addCleanup(target_stub.close)
+
+        for code, reason in (
+            (301, "Moved Permanently"),
+            (302, "Found"),
+            (303, "See Other"),
+            (307, "Temporary Redirect"),
+        ):
+            with self.subTest(status=code):
+                redirect_stub = RawGitHubStub(
+                    (
+                        f"HTTP/1.1 {code} {reason}\r\n"
+                        f"Location: {target_stub.token_url}\r\n"
+                        "Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    ).encode("ascii")
+                )
+                self.addCleanup(redirect_stub.close)
+
+                server = ExchangeServerProcess(
+                    {
+                        "GITHUB_TOKEN_URL": redirect_stub.token_url,
+                        "EXCHANGE_ALLOWED_ORIGINS": "https://console.example",
+                        "OAUTH_ALLOWED_REDIRECT_URIS": ALLOWED_REDIRECT,
+                    }
+                )
+                self.addCleanup(server.close)
+
+                status, payload = server.post_token(
+                    "good-code", ALLOWED_REDIRECT, origin="https://console.example"
+                )
+                self.assertEqual(status, 502)
+                self.assertEqual(payload["error"], "upstream_invalid_response")
+                # Цель редиректа не должна получить ни запрос, ни client_secret/code.
+                self.assertEqual(target_stub.calls, [])
+
+    def test_non_http_token_url_rejected_at_startup(self) -> None:
+        for bad_url, bind in (
+            ("file:///etc/passwd", "127.0.0.1"),
+            ("ftp://github.com/login/oauth/access_token", "127.0.0.1"),
+            ("http://github.com/login/oauth/access_token", "0.0.0.0"),
+        ):
+            with self.subTest(bad_url=bad_url, bind=bind):
+                env = os.environ.copy()
+                env.update({
+                    "GITHUB_CLIENT_ID": "test-client-id",
+                    "GITHUB_CLIENT_SECRET": "test-client-secret",
+                    "GITHUB_TOKEN_URL": bad_url,
+                    "BIND": bind,
+                })
+                proc = subprocess.run(
+                    [sys.executable, str(SERVER_SCRIPT)],
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 2)
+
+    def test_client_secret_redacted_in_upstream_error_and_handler_has_timeout(self) -> None:
+        secret = "test-client-secret"
+        body = json.dumps({
+            "error": "invalid_client",
+            "error_description": f"bad secret {secret}",
+        }).encode("utf-8")
+        stub = RawGitHubStub(
+            (
+                "HTTP/1.1 400 Bad Request\r\n"
+                "Content-Type: application/json\r\n"
+                f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+            ).encode("ascii")
+            + body
+        )
+        self.addCleanup(stub.close)
+        server = ExchangeServerProcess(
+            {
+                "GITHUB_TOKEN_URL": stub.token_url,
+                "GITHUB_CLIENT_SECRET": secret,
+                "EXCHANGE_ALLOWED_ORIGINS": "https://console.example",
+                "OAUTH_ALLOWED_REDIRECT_URIS": ALLOWED_REDIRECT,
+            }
+        )
+        self.addCleanup(server.close)
+        status, payload = server.post_token(
+            "good-code", ALLOWED_REDIRECT, origin="https://console.example"
+        )
+        self.assertEqual(status, 400)
+        self.assertNotIn(secret, payload.get("error_description", ""))
+        self.assertIn("***", payload.get("error_description", ""))
+
+        script = (
+            "import importlib.util, sys\n"
+            "spec = importlib.util.spec_from_file_location('srv', sys.argv[1])\n"
+            "srv = importlib.util.module_from_spec(spec)\n"
+            "spec.loader.exec_module(srv)\n"
+            "assert srv.ExchangeHandler.timeout == srv.UPSTREAM_TIMEOUT_SECONDS\n"
+            "print('ok')\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", script, str(SERVER_SCRIPT)],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "ok")
 
 
 if __name__ == "__main__":
