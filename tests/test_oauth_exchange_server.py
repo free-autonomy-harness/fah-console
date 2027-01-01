@@ -49,6 +49,19 @@ class GitHubStub:
         stub = self
 
         class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                stub.calls.append({"method": ["GET"]})
+                body = json.dumps({
+                    "access_token": "gho_test_token",
+                    "token_type": "bearer",
+                    "scope": "read:user public_repo",
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
             def do_POST(self) -> None:  # noqa: N802
                 length = int(self.headers.get("Content-Length", "0"))
                 raw = self.rfile.read(length).decode("utf-8", errors="replace")
@@ -360,31 +373,38 @@ class UpstreamRedirectAndSsrfTests(unittest.TestCase):
         target_stub = GitHubStub()
         self.addCleanup(target_stub.close)
 
-        redirect_stub = RawGitHubStub(
-            (
-                "HTTP/1.1 307 Temporary Redirect\r\n"
-                f"Location: {target_stub.token_url}\r\n"
-                "Content-Length: 0\r\nConnection: close\r\n\r\n"
-            ).encode("ascii")
-        )
-        self.addCleanup(redirect_stub.close)
+        for code, reason in (
+            (301, "Moved Permanently"),
+            (302, "Found"),
+            (303, "See Other"),
+            (307, "Temporary Redirect"),
+        ):
+            with self.subTest(status=code):
+                redirect_stub = RawGitHubStub(
+                    (
+                        f"HTTP/1.1 {code} {reason}\r\n"
+                        f"Location: {target_stub.token_url}\r\n"
+                        "Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    ).encode("ascii")
+                )
+                self.addCleanup(redirect_stub.close)
 
-        server = ExchangeServerProcess(
-            {
-                "GITHUB_TOKEN_URL": redirect_stub.token_url,
-                "EXCHANGE_ALLOWED_ORIGINS": "https://console.example",
-                "OAUTH_ALLOWED_REDIRECT_URIS": ALLOWED_REDIRECT,
-            }
-        )
-        self.addCleanup(server.close)
+                server = ExchangeServerProcess(
+                    {
+                        "GITHUB_TOKEN_URL": redirect_stub.token_url,
+                        "EXCHANGE_ALLOWED_ORIGINS": "https://console.example",
+                        "OAUTH_ALLOWED_REDIRECT_URIS": ALLOWED_REDIRECT,
+                    }
+                )
+                self.addCleanup(server.close)
 
-        status, payload = server.post_token(
-            "good-code", ALLOWED_REDIRECT, origin="https://console.example"
-        )
-        self.assertEqual(status, 502)
-        self.assertEqual(payload["error"], "upstream_invalid_response")
-        # Цель редиректа не должна получить ни client_secret, ни code.
-        self.assertEqual(target_stub.calls, [])
+                status, payload = server.post_token(
+                    "good-code", ALLOWED_REDIRECT, origin="https://console.example"
+                )
+                self.assertEqual(status, 502)
+                self.assertEqual(payload["error"], "upstream_invalid_response")
+                # Цель редиректа не должна получить ни запрос, ни client_secret/code.
+                self.assertEqual(target_stub.calls, [])
 
     def test_non_http_token_url_rejected_at_startup(self) -> None:
         for bad_url, bind in (
