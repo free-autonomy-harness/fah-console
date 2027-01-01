@@ -94,6 +94,35 @@ class ExchangeConfigError(RuntimeError):
     """Сервис нельзя запускать без client_id/client_secret."""
 
 
+class _NoRedirectHandler(urlrequest.HTTPRedirectHandler):
+    """Запрет HTTP-редиректов: client_secret и code не уходят на чужой хост."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        return None
+
+
+_UPSTREAM_OPENER = urlrequest.build_opener(_NoRedirectHandler)
+
+
+def is_valid_token_url(url: str, bind_address: str = BIND_ADDRESS) -> bool:
+    """Разрешены только https:// (и http:// лишь при локальном BIND=127.0.0.1)."""
+    parsed = urlparse.urlsplit(url.strip())
+    scheme = parsed.scheme.lower()
+    if parsed.netloc == "":
+        return False
+    if scheme == "https":
+        return True
+    if scheme == "http" and bind_address == "127.0.0.1":
+        return True
+    return False
+
+
+def _redact_secret(text: str) -> str:
+    if GITHUB_CLIENT_SECRET != "":
+        return text.replace(GITHUB_CLIENT_SECRET, "***")
+    return text
+
+
 def is_allowed_redirect_uri(redirect_uri: str) -> bool:
     """redirect_uri разрешён, только если он непустой и точно совпадает с allowlist."""
     if redirect_uri == "":
@@ -103,6 +132,12 @@ def is_allowed_redirect_uri(redirect_uri: str) -> bool:
 
 def exchange_code(code: str, redirect_uri: str) -> tuple[int, dict]:
     """Обмен code на токен у GitHub; возвращает (http_status, json_payload)."""
+    if not is_valid_token_url(GITHUB_TOKEN_URL, BIND_ADDRESS):
+        log("invalid GITHUB_TOKEN_URL scheme/host")
+        return 502, {
+            "error": "upstream_invalid_response",
+            "error_description": "некорректный адрес upstream token endpoint",
+        }
     form = {
         "client_id": GITHUB_CLIENT_ID,
         "client_secret": GITHUB_CLIENT_SECRET,
@@ -118,12 +153,20 @@ def exchange_code(code: str, redirect_uri: str) -> tuple[int, dict]:
         headers={"Accept": "application/json", "Content-Type": "application/x-www-form-urlencoded"},
     )
     try:
-        with urlrequest.urlopen(request, timeout=UPSTREAM_TIMEOUT_SECONDS) as response:
+        with _UPSTREAM_OPENER.open(request, timeout=UPSTREAM_TIMEOUT_SECONDS) as response:
             raw = response.read(MAX_BODY_BYTES)
             status = response.status
     except urlerror.HTTPError as cause:
-        # GitHub отвечает ошибкой обмена тем же JSON-форматом.
+        # GitHub отвечает ошибкой обмена тем же JSON-форматом; 3xx-редиректы
+        # не следуются (_NoRedirectHandler) и отклоняются fail-closed как 502.
         status = cause.code
+        if 300 <= status < 400:
+            cause.close()
+            log(f"upstream redirect rejected (status {status})")
+            return 502, {
+                "error": "upstream_invalid_response",
+                "error_description": f"github token endpoint вернул redirect (status {status})",
+            }
         try:
             raw = cause.read(MAX_BODY_BYTES)
         except http.client.HTTPException as read_error:
@@ -173,10 +216,12 @@ def exchange_code(code: str, redirect_uri: str) -> tuple[int, dict]:
     error = payload.get("error")
     if isinstance(error, str) and error != "":
         description = payload.get("error_description")
-        log(f"github rejected exchange: {error}")
+        safe_error = _redact_secret(error)
+        safe_description = _redact_secret(description) if isinstance(description, str) else ""
+        log(f"github rejected exchange: {safe_error}")
         return 400, {
-            "error": error,
-            "error_description": description if isinstance(description, str) else "",
+            "error": safe_error,
+            "error_description": safe_description,
         }
 
     log(f"upstream unexpected payload (status {status})")
@@ -189,6 +234,8 @@ def exchange_code(code: str, redirect_uri: str) -> tuple[int, dict]:
 class ExchangeHandler(BaseHTTPRequestHandler):
     server_version = "fah-console-oauth-exchange/1.0"
     protocol_version = "HTTP/1.1"
+    # Таймаут сокета входящего запроса: медленный клиент не держит поток вечно.
+    timeout = UPSTREAM_TIMEOUT_SECONDS
 
     def _cors_origin(self) -> str | None:
         origin = self.headers.get("Origin", "")
@@ -250,7 +297,11 @@ class ExchangeHandler(BaseHTTPRequestHandler):
         if length < 0 or length > MAX_BODY_BYTES:
             self._send_json(400, {"error": "invalid_request", "error_description": "Некорректный Content-Length"})
             return
-        raw = self.rfile.read(length) if length > 0 else b""
+        try:
+            raw = self.rfile.read(length) if length > 0 else b""
+        except (OSError, TimeoutError):
+            self._send_json(408, {"error": "invalid_request", "error_description": "Таймаут чтения тела запроса"})
+            return
         form = urlparse.parse_qs(raw.decode("utf-8", errors="replace"), keep_blank_values=True)
         code_values = form.get("code", [])
         code = code_values[0].strip() if code_values else ""
@@ -289,8 +340,11 @@ def main() -> int:
             file=sys.stderr,
         )
         return 2
-    if GITHUB_TOKEN_URL.startswith("http://") and BIND_ADDRESS != "127.0.0.1":
-        print("Небезопасно: http:// до GitHub допустим только для локальной отладки.", file=sys.stderr)
+    if not is_valid_token_url(GITHUB_TOKEN_URL, BIND_ADDRESS):
+        print(
+            "Небезопасно: GITHUB_TOKEN_URL должен быть https:// (http:// допустим только при BIND=127.0.0.1).",
+            file=sys.stderr,
+        )
         return 2
     server = ThreadingHTTPServer((BIND_ADDRESS, PORT), ExchangeHandler)
     server.daemon_threads = True
