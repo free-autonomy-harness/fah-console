@@ -23,3 +23,90 @@ jobs:
       - run: npm test
       - run: npm run typecheck
       - run: npm run build
+      # Python-тесты скрипта пробуждения merge-train (stdlib, без зависимостей).
+      - name: Wake script tests
+        run: python3 -m unittest discover -s tests -p "test_wake_train.py" -v
+
+  # Пробуждение merge-train (fah-manage-settings) после ci PR в fah-console.
+  # Живой разрыв автономии (2027-01-01): merge-train слушает workflow_run
+  # только СВОЕГО репозитория, а schedule */15 GitHub коалесцирует часами.
+  # PR в fah-console не будил train — ждал тика часами. После завершения ci
+  # на pull_request из этого же репозитория (форки исключены: их секреты
+  # недоступны) шлём advisory repository_dispatch producer-complete в manage:
+  # train сразу переоценивает каналы, решение apply/dry-run — за ним.
+  # Отдельный job (needs: test, always()): будить train полезно и после
+  # падения тестов — гейты manage сами смотрят на статусы ci. Все шаги
+  # fail-soft (continue-on-error / пустой токен → skip): сбой пробуждения не
+  # должен ронять CI, train разбудит schedule.
+  #
+  # Безопасность: ci на pull_request чекаутит код PR, а wake получает
+  # App-токен на manage-репо (contents: write). Поэтому wake-job НЕ
+  # чекаутит код PR вовсе: скрипт wake_train.py и fah.config.yml берутся из
+  # доверенного main (sparse checkout в .wake).
+  wake-train:
+    needs: [test]
+    if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        # Fail-soft: сбой checkout доверенного main не должен ронять CI —
+        # шаги ниже мягко пропустятся, train разбудит schedule.
+        continue-on-error: true
+        with:
+          ref: main
+          path: .wake
+          # Доверенные скрипт и конфиг из main; не-cone режим, чтобы
+          # sparse-checkout принял отдельный файл fah.config.yml.
+          sparse-checkout: |
+            /scripts/wake_train.py
+            /fah.config.yml
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Resolve manage repo (wake merge-train)
+        id: wake-manage
+        # Fail-soft: без конфига/валидного target'а токен не минтится.
+        continue-on-error: true
+        env:
+          # Канон резолва внешних репо: repo variable с дефолтом из
+          # fah.config.yml (repos.manage), owner — из конфига.
+          HARNESS_MANAGE_REPO: ${{ vars.HARNESS_MANAGE_REPO }}
+        run: python3 .wake/scripts/wake_train.py --print-target --config .wake/fah.config.yml >> "$GITHUB_OUTPUT"
+      - name: Wake token (dispatch to manage repo only)
+        id: wake-token
+        # App-токен только на manage-репо (имя без owner) и только
+        # contents: write — этого требует repository_dispatch. Пустой
+        # APP_ID/сбой выпуска → шаг мягко падает, wake пропускается.
+        if: steps.wake-manage.outputs.name != ''
+        continue-on-error: true
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2.2.2
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.wake-manage.outputs.name }}
+          permission-contents: write
+      - name: Wake merge-train (producer-complete, fail-soft)
+        id: wake
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          WAKE_TOKEN: ${{ steps.wake-token.outputs.token }}
+          WAKE_REPOSITORY: ${{ github.repository }}
+          WAKE_PR: ${{ github.event.pull_request.number }}
+          WAKE_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          WAKE_WORKFLOW: ci
+          WAKE_RUN_ID: ${{ github.run_id }}
+          WAKE_MANAGE_REPO: ${{ steps.wake-manage.outputs.repo }}
+        run: |
+          # Все значения — через env; интерполяции выражений в run нет,
+          # токен читается скриптом из env (--token-env), не из argv.
+          python3 .wake/scripts/wake_train.py \
+            --repository "$WAKE_REPOSITORY" \
+            --pr "$WAKE_PR" \
+            --head-sha "$WAKE_HEAD_SHA" \
+            --workflow "$WAKE_WORKFLOW" \
+            --run-id "$WAKE_RUN_ID" \
+            --repo "$WAKE_MANAGE_REPO" \
+            --config .wake/fah.config.yml \
+            --token-env WAKE_TOKEN
